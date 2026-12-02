@@ -31,10 +31,49 @@ Bytes qByteArrayToBytes(const QByteArray& bytes);
 QByteArray encodeTcpRejectPayload(const std::string& reason);
 bool decodeTcpRejectPayload(const QByteArray& payload, std::string& reason);
 
+QByteArray encodeTcpHeartbeatPayload(const QByteArray& body);
+bool decodeTcpHeartbeatPayload(const QByteArray& payload, QByteArray& body);
+QByteArray encodeTcpHeartbeatReplyPayload(const QByteArray& body,
+                                          const QByteArray& suffix);
+bool decodeTcpHeartbeatReplyPayload(const QByteArray& payload,
+                                    const QByteArray& suffix,
+                                    QByteArray& body);
+
 using TcpDataHandler =
     std::function<void(quint64 clientId, const QByteArray& payload)>;
 using TcpErrorHandler = std::function<void(const std::string& message)>;
 using TcpRejectHandler = std::function<void(const std::string& reason)>;
+
+inline constexpr const char* kTcpHeartbeatRequestMagic = "SHBQ";
+inline constexpr const char* kTcpHeartbeatReplyMagic = "SHBP";
+
+struct TcpHeartbeatOptions {
+    bool enabled = false;
+    std::uint32_t intervalMs = kDefaultHeartbeatIntervalMs;
+    std::uint32_t timeoutMultiplier = 3;
+    Bytes payload;
+    Bytes replySuffix = Bytes{'!', '!'};
+};
+
+enum class TcpHeartbeatStatus : std::uint8_t {
+    Reply = 0,
+    Timeout = 1
+};
+
+using TcpHeartbeatHandler =
+    std::function<void(TcpHeartbeatStatus status,
+                       const Bytes& payload,
+                       std::uint64_t rttUs,
+                       std::uint32_t missed)>;
+
+struct TcpHeartbeatState {
+    bool enabled = false;
+    bool alive = false;
+    std::uint64_t lastSentUs = 0;
+    std::uint64_t lastReplyUs = 0;
+    std::uint64_t lastRttUs = 0;
+    std::uint32_t missed = 0;
+};
 
 class ITcpControlChannel {
 public:
@@ -69,6 +108,11 @@ public:
     void setDataHandler(TcpDataHandler handler) override;
     void setErrorHandler(TcpErrorHandler handler) override;
 
+    void setHeartbeatReplyEnabled(bool enabled);
+    bool heartbeatReplyEnabled() const;
+    void setHeartbeatReplySuffix(const Bytes& suffix);
+    Bytes heartbeatReplySuffix() const;
+
     void setMaxFrameBytes(quint32 maxBytes);
     void setMaxClientCount(std::size_t count);
     void setMaxPendingFramesPerClient(std::size_t frames);
@@ -100,6 +144,12 @@ public:
     void setDataHandler(TcpDataHandler handler) override;
     void setErrorHandler(TcpErrorHandler handler) override;
     void setRejectHandler(TcpRejectHandler handler);
+
+    void setHeartbeatOptions(const TcpHeartbeatOptions& options);
+    TcpHeartbeatOptions heartbeatOptions() const;
+    void setHeartbeatHandler(TcpHeartbeatHandler handler);
+    bool sendHeartbeatNow();
+    TcpHeartbeatState heartbeatState() const;
 
     void setMaxFrameBytes(quint32 maxBytes);
     bool isConnected() const;

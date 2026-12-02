@@ -48,6 +48,27 @@ struct CloudTransportConfig {
     std::map<std::string, std::string> headers;
     int timeoutMs = 5000;
     bool enableTls = false;
+    std::uint8_t qos = 0;
+    std::uint16_t maxInFlight = 64;
+    std::size_t maxQueuedPublishes = 4096;
+    int ackTimeoutMs = 1000;
+    std::string persistDirectory;
+};
+
+struct CloudTransportStats {
+    std::uint64_t accepted = 0;
+    std::uint64_t rejected = 0;
+    std::uint64_t published = 0;
+    std::uint64_t acked = 0;
+    std::uint64_t retransmitted = 0;
+    std::uint64_t received = 0;
+    std::uint64_t rateLimited = 0;
+    std::uint64_t persisted = 0;
+    std::uint64_t expired = 0;
+    std::size_t queued = 0;
+    std::size_t inFlight = 0;
+    bool healthy = false;
+    double latencyMs = 0.0;
 };
 
 struct CloudPublishResult {
@@ -59,6 +80,7 @@ struct CloudPublishResult {
 
 using CloudMessageHandler =
     std::function<void(const std::string& topic, const Bytes& payload)>;
+using CloudErrorHandler = std::function<void(const std::string& message)>;
 
 class ICloudTransport {
 public:
@@ -76,6 +98,12 @@ public:
 
     virtual bool healthy() const = 0;
     virtual double latencyMs() const = 0;
+    virtual CloudTransportStats stats() const {
+        CloudTransportStats result;
+        result.healthy = healthy();
+        result.latencyMs = latencyMs();
+        return result;
+    }
 
     CloudProtocol transportType() const { return protocol(); }
 };
@@ -143,6 +171,7 @@ public:
     void close() override;
     bool healthy() const override;
     double latencyMs() const override;
+    CloudTransportStats stats() const override;
 
 private:
     std::unique_ptr<MqttCloudTransportPrivate> d_;
@@ -167,9 +196,36 @@ public:
     void close() override;
     bool healthy() const override;
     double latencyMs() const override;
+    CloudTransportStats stats() const override;
 
 private:
     std::unique_ptr<WebSocketCloudTransportPrivate> d_;
+};
+
+class WebSocketCloudServerPrivate;
+
+class WebSocketCloudServer final : public QObject {
+public:
+    explicit WebSocketCloudServer(QObject* parent = nullptr);
+    ~WebSocketCloudServer() override;
+
+    bool listen(const std::string& host, quint16 port,
+                std::size_t maxClients);
+    quint16 serverPort() const;
+    int clientCount() const;
+    std::size_t maxClientCount() const;
+
+    bool publish(const std::string& topic, const Bytes& payload);
+    void setDataHandler(CloudMessageHandler handler);
+    void setErrorHandler(CloudErrorHandler handler);
+    void setMaxFrameBytes(quint32 maxBytes);
+    void close();
+    bool healthy() const;
+    double latencyMs() const;
+    CloudTransportStats stats() const;
+
+private:
+    std::unique_ptr<WebSocketCloudServerPrivate> d_;
 };
 
 class UnsupportedCloudTransport final : public ICloudTransport {

@@ -1,5 +1,6 @@
 #include "network_protocol_tests.h"
 
+#include <atomic>
 #include <cassert>
 #include <iostream>
 #include <memory>
@@ -188,6 +189,64 @@ void testTcpSlowClientIsolation() {
     assert(server.clientCount() == 0);
 }
 
+void testTcpHeartbeatReply() {
+    TcpServerChannel server;
+    std::atomic<int> businessFrames{0};
+    server.setDataHandler(
+        [&businessFrames](quint64, const QByteArray&) { ++businessFrames; });
+    assert(server.start(19402));
+    assert(server.heartbeatReplyEnabled());
+
+    const Bytes payload{'p', 'i', 'n', 'g'};
+    TcpClientChannel client;
+    TcpHeartbeatOptions options;
+    options.enabled = true;
+    options.intervalMs = 15000;
+    options.timeoutMultiplier = 3;
+    options.payload = payload;
+    options.replySuffix = Bytes{'!', '!'};
+    client.setHeartbeatOptions(options);
+
+    bool replied = false;
+    Bytes repliedPayload;
+    client.setHeartbeatHandler(
+        [&replied, &repliedPayload, payload](TcpHeartbeatStatus status,
+                                             const Bytes& value,
+                                             std::uint64_t rttUs,
+                                             std::uint32_t missed) {
+            if (status == TcpHeartbeatStatus::Reply && missed == 0 &&
+                value == payload) {
+                replied = true;
+                repliedPayload = value;
+                (void)rttUs;
+            }
+        });
+
+    assert(client.connectTo("127.0.0.1", server.serverPort()));
+    assert(client.sendHeartbeatNow());
+
+    QElapsedTimer timer;
+    timer.start();
+    while (!replied && timer.elapsed() < 1000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+
+    assert(replied);
+    assert(repliedPayload == payload);
+    const auto state = client.heartbeatState();
+    assert(state.enabled);
+    assert(state.alive);
+    assert(state.lastSentUs != 0);
+    assert(state.lastReplyUs >= state.lastSentUs);
+    assert(state.missed == 0);
+
+    pumpEvents(50);
+    assert(businessFrames.load() == 0);
+
+    client.close();
+    server.close();
+}
+
 void testHeartbeatReply() {
     LocalServer server;
     assert(server.start(19401));
@@ -249,6 +308,7 @@ void runNetworkProtocolTests() {
     testFactoryAndUnsupported();
     testTcpClientLimitAndReject();
     testTcpSlowClientIsolation();
+    testTcpHeartbeatReply();
     testHeartbeatReply();
 
     std::cout << "Network protocol tests passed" << std::endl;

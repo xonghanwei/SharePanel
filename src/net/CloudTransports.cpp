@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <utility>
 
@@ -15,6 +16,10 @@
 #include <QSslSocket>
 #include <QTimer>
 #include <QUrl>
+#include <QWebSocket>
+#include <QWebSocketServer>
+
+#include "SharePanel/Persistence/OutboxInbox.h"
 
 namespace sc {
 namespace netdetail {
@@ -431,14 +436,35 @@ double HttpCloudTransport::latencyMs() const {
 
 class MqttCloudTransportPrivate final : public QObject {
 public:
+    struct PendingPublish {
+        std::string envelopeId;
+        quint16 packetId = 0;
+        QByteArray payload;
+        int attempts = 0;
+        std::uint64_t nextRetryUs = 0;
+    };
+
     MqttCloudTransportPrivate(CloudTransportConfig config, QObject* parent)
         : QObject(parent), config(std::move(config)) {
+        this->config.qos = this->config.qos > 1 ? 0 : this->config.qos;
+        this->config.maxInFlight = std::max<std::uint16_t>(
+            this->config.maxInFlight, 1);
+        this->config.ackTimeoutMs = std::max(100, this->config.ackTimeoutMs);
+        if (this->config.persistDirectory.empty()) {
+            this->config.persistDirectory = "sharepanel_mqtt_outbox";
+        }
+        outbox = std::make_unique<persistence::FileOutboxInbox>(
+            std::filesystem::path(this->config.persistDirectory));
+
         pingTimer.setInterval(std::max(1000, this->config.timeoutMs));
+        retryTimer.setInterval(100);
         QObject::connect(&pingTimer, &QTimer::timeout, this, [this]() {
             if (socket.state() == QAbstractSocket::ConnectedState) {
                 socket.write(QByteArray::fromHex("C000"));
             }
         });
+        QObject::connect(&retryTimer, &QTimer::timeout, this,
+                         [this]() { retryInFlight(); });
         QObject::connect(&socket, &QTcpSocket::readyRead, this,
                          [this]() { onReadyRead(); });
     }
@@ -447,13 +473,36 @@ public:
     QSslSocket socket;
     QByteArray buffer;
     QTimer pingTimer;
+    QTimer retryTimer;
     std::atomic<bool> connected{false};
     std::atomic<double> latencyMs{0.0};
     mutable std::mutex mutex_;
     std::vector<std::pair<std::string, CloudMessageHandler>> subscribers_;
+    QHash<quint16, PendingPublish> inFlight;
+    std::deque<PendingPublish> waiting;
+    quint16 nextPacketIdValue = 1;
+    std::unique_ptr<persistence::FileOutboxInbox> outbox;
+
+    std::atomic<std::uint64_t> accepted{0};
+    std::atomic<std::uint64_t> published{0};
+    std::atomic<std::uint64_t> acked{0};
+    std::atomic<std::uint64_t> retransmitted{0};
+    std::atomic<std::uint64_t> received{0};
+    std::atomic<std::uint64_t> rateLimited{0};
+    std::atomic<std::uint64_t> persisted{0};
+    std::atomic<std::uint64_t> expired{0};
+
+    static std::uint64_t nowUs() {
+        using clock = std::chrono::steady_clock;
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                clock::now().time_since_epoch())
+                .count());
+    }
 
     QByteArray connectPacket() const {
         QByteArray variable;
+        netdetail::appendBe16(variable, 4);
         variable.append("MQTT", 4);
         variable.push_back(static_cast<char>(4));
         variable.push_back(static_cast<char>(0x02));
@@ -478,12 +527,33 @@ public:
     }
 
     static QByteArray publishPacket(const std::string& topic,
-                                    const QByteArray& payload) {
+                                    const QByteArray& payload,
+                                    std::uint8_t qos = 0,
+                                    quint16 packetId = 0,
+                                    bool dup = false) {
         QByteArray body;
         netdetail::appendMqttString(body, QByteArray::fromStdString(topic));
+        if (qos > 0) {
+            netdetail::appendBe16(body, packetId);
+        }
         body.append(payload);
+
         QByteArray packet;
-        packet.push_back(static_cast<char>(0x30));
+        if (qos == 0) {
+            packet.push_back(static_cast<char>(0x30));
+        } else {
+            packet.push_back(static_cast<char>(dup ? 0x3A : 0x32));
+        }
+        packet.append(netdetail::encodeMqttLength(body.size()));
+        packet.append(body);
+        return packet;
+    }
+
+    static QByteArray pubackPacket(quint16 packetId) {
+        QByteArray body;
+        netdetail::appendBe16(body, packetId);
+        QByteArray packet;
+        packet.push_back(static_cast<char>(0x40));
         packet.append(netdetail::encodeMqttLength(body.size()));
         packet.append(body);
         return packet;
@@ -513,13 +583,120 @@ public:
         return accepted;
     }
 
+    quint16 takePacketId() {
+        for (quint16 attempts = 0; attempts < 0xFFFF; ++attempts) {
+            quint16 id = nextPacketIdValue++;
+            if (nextPacketIdValue == 0) {
+                nextPacketIdValue = 1;
+            }
+            if (id != 0 && !inFlight.contains(id)) {
+                return id;
+            }
+        }
+        return 0;
+    }
+
+    std::uint64_t retryDelayUs(int attempts) const {
+        const auto shift = static_cast<unsigned>(std::min(attempts, 5));
+        const auto factor = static_cast<std::uint64_t>(1) << shift;
+        const auto delayMs = std::min<std::uint64_t>(
+            static_cast<std::uint64_t>(config.ackTimeoutMs) * factor, 30000);
+        return delayMs * 1000ull;
+    }
+
+    bool persistPublish(const std::string& envelopeId,
+                        const QByteArray& payload) {
+        persistence::SyncRecord record;
+        record.envelopeId = envelopeId;
+        record.streamKey = config.topic;
+        record.payload = netdetail::toBytes(payload);
+        record.createdUs = nowUs();
+        record.flags = config.qos;
+
+        const auto status = outbox->enqueue(record);
+        if (status == persistence::PersistenceStatus::Ok) {
+            ++persisted;
+            return true;
+        }
+        return status == persistence::PersistenceStatus::Duplicate;
+    }
+
+    bool writePublish(const PendingPublish& pending, bool dup) {
+        const QByteArray packet = publishPacket(
+            config.topic, pending.payload, config.qos, pending.packetId, dup);
+        return socket.write(packet) > 0;
+    }
+
+    void promoteWaiting() {
+        while (inFlight.size() < config.maxInFlight && !waiting.empty()) {
+            PendingPublish pending = waiting.front();
+            waiting.pop_front();
+            pending.packetId = takePacketId();
+            if (pending.packetId == 0) {
+                waiting.push_front(pending);
+                return;
+            }
+            pending.nextRetryUs = nowUs() +
+                static_cast<std::uint64_t>(config.ackTimeoutMs) * 1000ull;
+            if (!writePublish(pending, false)) {
+                waiting.push_front(pending);
+                return;
+            }
+            ++published;
+            inFlight.insert(pending.packetId, pending);
+        }
+    }
+
+    void reloadOutbox() {
+        const auto result = outbox->peek(0);
+        if (!result.ok()) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        waiting.clear();
+        for (const auto& record : result.value) {
+            PendingPublish pending;
+            pending.envelopeId = record.envelopeId;
+            pending.payload = netdetail::toQByteArray(record.payload);
+            pending.attempts = record.attempts;
+            waiting.push_back(pending);
+        }
+        promoteWaiting();
+    }
+
+    void retryInFlight() {
+        if (!connected.load()) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto currentUs = nowUs();
+        for (auto it = inFlight.begin(); it != inFlight.end(); ++it) {
+            auto& pending = *it;
+            if (currentUs < pending.nextRetryUs) {
+                continue;
+            }
+            if (!writePublish(pending, true)) {
+                continue;
+            }
+            ++pending.attempts;
+            outbox->markAttempted(pending.envelopeId, nowUs());
+            ++retransmitted;
+            pending.nextRetryUs = nowUs() + retryDelayUs(pending.attempts);
+        }
+        promoteWaiting();
+    }
+
     void onReadyRead() {
+        if (!connected.load()) {
+            return;
+        }
         buffer.append(socket.readAll());
-        while (true) {
-            qsizetype pos = 0;
+        while (buffer.size() >= 2) {
+            qsizetype pos = 1;
             qint64 remaining = 0;
             if (!netdetail::decodeMqttLength(buffer, pos, remaining) ||
-                remaining < 0 || remaining > buffer.size() - pos) {
+                remaining < 0 || pos > buffer.size() ||
+                remaining > buffer.size() - pos) {
                 return;
             }
             const unsigned char header = static_cast<unsigned char>(buffer[0]);
@@ -527,26 +704,42 @@ public:
             const qsizetype frameSize = bodyPos + static_cast<qsizetype>(remaining);
             const QByteArray body = buffer.mid(bodyPos, static_cast<qsizetype>(remaining));
             buffer.remove(0, frameSize);
-            handlePublish(header, body);
+
+            const unsigned char type = header & 0xF0;
+            if (type == 0x30) {
+                handlePublish(header, body);
+            } else if (type == 0x40) {
+                handlePuback(body);
+            }
         }
     }
 
     void handlePublish(unsigned char header, const QByteArray& body) {
-        if ((header & 0xF0) != 0x30) {
-            return;
-        }
         qsizetype pos = 0;
         QByteArray topic;
         if (!netdetail::takeMqttString(body, pos, topic)) {
             return;
         }
+
         const int qos = (header >> 1) & 0x03;
+        quint16 packetId = 0;
         if (qos > 0) {
+            if (pos + 2 > body.size()) {
+                return;
+            }
+            packetId = static_cast<quint16>(
+                (static_cast<unsigned char>(body[pos]) << 8) |
+                static_cast<unsigned char>(body[pos + 1]));
             pos += 2;
+            if (qos == 1 && connected.load()) {
+                socket.write(pubackPacket(packetId));
+            }
         }
         if (pos > body.size()) {
             return;
         }
+
+        ++received;
         const Bytes payload = netdetail::toBytes(body.mid(pos));
         const std::string topicText = QString::fromUtf8(topic).toStdString();
         std::vector<std::pair<std::string, CloudMessageHandler>> handlers;
@@ -555,6 +748,46 @@ public:
             handlers = subscribers_;
         }
         netdetail::dispatch(handlers, topicText, payload);
+    }
+
+    void handlePuback(const QByteArray& body) {
+        if (body.size() < 2) {
+            return;
+        }
+        const quint16 packetId = static_cast<quint16>(
+            (static_cast<unsigned char>(body[0]) << 8) |
+            static_cast<unsigned char>(body[1]));
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = inFlight.find(packetId);
+        if (it == inFlight.end()) {
+            return;
+        }
+        const std::string envelopeId = it->envelopeId;
+        inFlight.erase(it);
+        outbox->remove(envelopeId);
+        ++acked;
+        promoteWaiting();
+    }
+
+    CloudTransportStats statsSnapshot() const {
+        CloudTransportStats result;
+        result.accepted = accepted.load();
+        result.published = published.load();
+        result.acked = acked.load();
+        result.retransmitted = retransmitted.load();
+        result.received = received.load();
+        result.rateLimited = rateLimited.load();
+        result.persisted = persisted.load();
+        result.expired = expired.load();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            result.queued = waiting.size();
+            result.inFlight = inFlight.size();
+        }
+        result.healthy = connected.load();
+        result.latencyMs = latencyMs.load();
+        return result;
     }
 };
 
@@ -608,6 +841,8 @@ VoidResult MqttCloudTransport::connect() {
             d_->connected.store(true);
             d_->latencyMs.store(static_cast<double>(elapsed.elapsed()));
             d_->pingTimer.start();
+            d_->retryTimer.start();
+            d_->reloadOutbox();
             return netdetail::voidOk();
         }
     }
@@ -630,17 +865,66 @@ CloudPublishResult MqttCloudTransport::publish(const std::string& envelopeId,
         return netdetail::publishError(ErrorCode::NotConnected,
                                        "mqtt transport is not connected");
     }
-    const std::string topic = envelopeId.empty() ? d_->config.topic : envelopeId;
-    if (topic.empty()) {
+    if (d_->config.topic.empty()) {
         return netdetail::publishError(ErrorCode::InvalidArgument,
                                        "mqtt topic is empty");
     }
-    const QByteArray packet = MqttCloudTransportPrivate::publishPacket(
-        topic, netdetail::toQByteArray(payload));
-    if (d_->socket.write(packet) <= 0) {
-        return netdetail::publishError(ErrorCode::InternalError,
-                                       "mqtt socket write failed");
+
+    const QByteArray wire = netdetail::toQByteArray(payload);
+    if (d_->config.qos == 0) {
+        const QByteArray packet = MqttCloudTransportPrivate::publishPacket(
+            d_->config.topic, wire);
+        if (d_->socket.write(packet) <= 0) {
+            return netdetail::publishError(ErrorCode::InternalError,
+                                           "mqtt socket write failed");
+        }
+        ++d_->accepted;
+        ++d_->published;
+        return netdetail::publishOk();
     }
+
+    const std::string id = envelopeId.empty()
+                               ? "mqtt-" +
+                                     std::to_string(
+                                         MqttCloudTransportPrivate::nowUs())
+                               : envelopeId;
+
+    std::lock_guard<std::mutex> lock(d_->mutex_);
+    if (d_->inFlight.size() >= d_->config.maxInFlight &&
+        d_->waiting.size() >= d_->config.maxQueuedPublishes) {
+        ++d_->rateLimited;
+        return netdetail::publishError(ErrorCode::RateLimited,
+                                       "mqtt in-flight window is full");
+    }
+
+    if (!d_->persistPublish(id, wire)) {
+        return netdetail::publishError(ErrorCode::PersistenceFailed,
+                                       "mqtt outbox enqueue failed");
+    }
+    ++d_->accepted;
+
+    MqttCloudTransportPrivate::PendingPublish pending;
+    pending.envelopeId = id;
+    pending.payload = wire;
+    if (d_->inFlight.size() >= d_->config.maxInFlight) {
+        d_->waiting.push_back(pending);
+        return netdetail::publishOk();
+    }
+
+    pending.packetId = d_->takePacketId();
+    if (pending.packetId == 0) {
+        return netdetail::publishError(ErrorCode::RateLimited,
+                                       "no mqtt packet id available");
+    }
+    pending.nextRetryUs =
+        MqttCloudTransportPrivate::nowUs() +
+        static_cast<std::uint64_t>(d_->config.ackTimeoutMs) * 1000ull;
+    if (!d_->writePublish(pending, false)) {
+        d_->waiting.push_back(pending);
+        return netdetail::publishOk();
+    }
+    ++d_->published;
+    d_->inFlight.insert(pending.packetId, pending);
     return netdetail::publishOk();
 }
 
@@ -664,9 +948,15 @@ bool MqttCloudTransport::subscribe(const std::string& topicPrefix,
 
 void MqttCloudTransport::close() {
     d_->pingTimer.stop();
+    d_->retryTimer.stop();
     d_->socket.abort();
     d_->buffer.clear();
     d_->connected.store(false);
+    {
+        std::lock_guard<std::mutex> lock(d_->mutex_);
+        d_->inFlight.clear();
+        d_->waiting.clear();
+    }
 }
 
 bool MqttCloudTransport::healthy() const {
@@ -676,6 +966,10 @@ bool MqttCloudTransport::healthy() const {
 
 double MqttCloudTransport::latencyMs() const {
     return d_->latencyMs.load();
+}
+
+CloudTransportStats MqttCloudTransport::stats() const {
+    return d_->statsSnapshot();
 }
 
 class WebSocketCloudTransportPrivate final : public QObject {
@@ -691,6 +985,9 @@ public:
     QByteArray buffer;
     std::atomic<bool> connected{false};
     std::atomic<double> latencyMs{0.0};
+    std::atomic<std::uint64_t> accepted{0};
+    std::atomic<std::uint64_t> published{0};
+    std::atomic<std::uint64_t> received{0};
     mutable std::mutex mutex_;
     std::vector<std::pair<std::string, CloudMessageHandler>> subscribers_;
 
@@ -749,6 +1046,9 @@ public:
     }
 
     void onReadyRead() {
+        if (!connected.load()) {
+            return;
+        }
         buffer.append(socket.readAll());
         while (buffer.size() >= 2) {
             const int opcode = static_cast<unsigned char>(buffer[0]) & 0x0F;
@@ -809,6 +1109,7 @@ public:
     }
 
     void handleApplicationPayload(const QByteArray& payload) {
+        ++received;
         if (payload.size() < 2) {
             return;
         }
@@ -876,16 +1177,24 @@ VoidResult WebSocketCloudTransport::connect() {
 
     QElapsedTimer elapsed;
     elapsed.start();
-    while (elapsed.elapsed() < timeoutMs) {
-        if (!d_->socket.waitForReadyRead(timeoutMs - elapsed.elapsed())) {
-            break;
-        }
-        d_->buffer.append(d_->socket.readAll());
-        if (d_->verifyHandshake(d_->buffer)) {
-            d_->connected.store(true);
-            d_->latencyMs.store(static_cast<double>(elapsed.elapsed()));
-            return netdetail::voidOk();
-        }
+    QEventLoop waitLoop;
+    QTimer timeoutTimer;
+    timeoutTimer.setSingleShot(true);
+    QObject::connect(&timeoutTimer, &QTimer::timeout, &waitLoop,
+                     &QEventLoop::quit);
+    QObject::connect(&d_->socket, &QTcpSocket::readyRead, &waitLoop,
+                     [this, &waitLoop]() {
+                         d_->buffer.append(d_->socket.readAll());
+                         if (d_->verifyHandshake(d_->buffer)) {
+                             d_->connected.store(true);
+                             waitLoop.quit();
+                         }
+                     });
+    timeoutTimer.start(timeoutMs);
+    waitLoop.exec();
+    if (d_->connected.load()) {
+        d_->latencyMs.store(static_cast<double>(elapsed.elapsed()));
+        return netdetail::voidOk();
     }
     return netdetail::voidError(ErrorCode::Timeout);
 }
@@ -907,13 +1216,15 @@ CloudPublishResult WebSocketCloudTransport::publish(
         return netdetail::publishError(ErrorCode::NotConnected,
                                        "websocket transport is not connected");
     }
-    const std::string topic = envelopeId.empty() ? d_->config.topic : envelopeId;
+    (void)envelopeId;
     const QByteArray frame = WebSocketCloudTransportPrivate::applicationFrame(
-        topic, netdetail::toQByteArray(payload));
+        d_->config.topic, netdetail::toQByteArray(payload));
     if (d_->socket.write(frame) <= 0) {
         return netdetail::publishError(ErrorCode::InternalError,
                                        "websocket socket write failed");
     }
+    ++d_->accepted;
+    ++d_->published;
     return netdetail::publishOk();
 }
 
@@ -948,6 +1259,206 @@ bool WebSocketCloudTransport::healthy() const {
 
 double WebSocketCloudTransport::latencyMs() const {
     return d_->latencyMs.load();
+}
+
+CloudTransportStats WebSocketCloudTransport::stats() const {
+    CloudTransportStats result;
+    result.accepted = d_->accepted.load();
+    result.published = d_->published.load();
+    result.received = d_->received.load();
+    result.healthy = healthy();
+    result.latencyMs = latencyMs();
+    return result;
+}
+
+class WebSocketCloudServerPrivate final : public QObject {
+public:
+    explicit WebSocketCloudServerPrivate(QObject* parent)
+        : QObject(parent),
+          server(QStringLiteral("SharePanelCloudServer"),
+                 QWebSocketServer::NonSecureMode, this) {
+        connect(&server, &QWebSocketServer::newConnection, this,
+                [this]() { onNewConnection(); });
+        connect(&server, &QWebSocketServer::acceptError, this,
+                [this](QAbstractSocket::SocketError) {
+                    if (errorHandler) {
+                        errorHandler(server.errorString().toStdString());
+                    }
+                });
+    }
+
+    QWebSocketServer server;
+    QList<QWebSocket*> clients;
+    CloudMessageHandler dataHandler;
+    CloudErrorHandler errorHandler;
+    quint32 maxFrameBytes = 16u * 1024u * 1024u;
+    std::size_t maxClients = 35;
+    std::atomic<std::uint64_t> accepted{0};
+    std::atomic<std::uint64_t> rejected{0};
+    std::atomic<std::uint64_t> published{0};
+    std::atomic<std::uint64_t> received{0};
+    std::atomic<std::uint64_t> delivered{0};
+    std::atomic<double> latencyMs{0.0};
+
+    bool listen(const std::string& host, quint16 port, std::size_t limit) {
+        maxClients = std::max<std::size_t>(limit, 1);
+        const QHostAddress address = host.empty() || host == "0.0.0.0"
+                                         ? QHostAddress::Any
+                                         : QHostAddress(QString::fromStdString(host));
+        return server.listen(address, port);
+    }
+
+    void onNewConnection() {
+        while (server.hasPendingConnections()) {
+            QWebSocket* socket = server.nextPendingConnection();
+            if (!socket) {
+                continue;
+            }
+            if (static_cast<std::size_t>(clients.size()) >= maxClients) {
+                ++rejected;
+                socket->close(
+                    static_cast<QWebSocketProtocol::CloseCode>(1013),
+                    QStringLiteral("server is full"));
+                socket->deleteLater();
+                continue;
+            }
+            clients.push_back(socket);
+            ++accepted;
+            connect(socket, &QWebSocket::disconnected, this,
+                    [this, socket]() {
+                        clients.removeAll(socket);
+                        socket->deleteLater();
+                    });
+            connect(socket, &QWebSocket::binaryMessageReceived, this,
+                    [this, socket](const QByteArray& message) {
+                        handleBinary(socket, message);
+                    });
+        }
+    }
+
+    void handleBinary(QWebSocket* sender, const QByteArray& message) {
+        if (message.isEmpty() || message.size() > static_cast<qsizetype>(maxFrameBytes)) {
+            return;
+        }
+
+        if (message.size() >= 2) {
+            const auto topicLength = static_cast<quint16>(
+                (static_cast<unsigned char>(message[0]) << 8) |
+                static_cast<unsigned char>(message[1]));
+            if (message.size() >= 2 + topicLength) {
+                const std::string topic = QString::fromUtf8(
+                    message.constData() + 2, topicLength).toStdString();
+                const Bytes payload = netdetail::toBytes(
+                    message.mid(2 + static_cast<qsizetype>(topicLength)));
+                ++received;
+                if (dataHandler) {
+                    dataHandler(topic, payload);
+                }
+            }
+        }
+
+        ++published;
+        for (QWebSocket* client : clients) {
+            if (client && client->isValid()) {
+                client->sendBinaryMessage(message);
+                ++delivered;
+            }
+        }
+        (void)sender;
+    }
+
+    void close() {
+        for (QWebSocket* client : clients) {
+            if (client) {
+                client->close();
+            }
+        }
+        clients.clear();
+        server.close();
+    }
+
+    CloudTransportStats statsSnapshot() const {
+        CloudTransportStats result;
+        result.accepted = accepted.load();
+        result.rejected = rejected.load();
+        result.rateLimited = rejected.load();
+        result.published = published.load();
+        result.received = received.load();
+        result.healthy = server.isListening();
+        result.latencyMs = latencyMs.load();
+        return result;
+    }
+};
+
+WebSocketCloudServer::WebSocketCloudServer(QObject* parent)
+    : QObject(parent),
+      d_(std::make_unique<WebSocketCloudServerPrivate>(this)) {}
+
+WebSocketCloudServer::~WebSocketCloudServer() {
+    close();
+}
+
+bool WebSocketCloudServer::listen(const std::string& host, quint16 port,
+                                  std::size_t maxClients) {
+    return d_->listen(host, port, maxClients);
+}
+
+quint16 WebSocketCloudServer::serverPort() const {
+    return d_->server.serverPort();
+}
+
+int WebSocketCloudServer::clientCount() const {
+    return d_->clients.size();
+}
+
+std::size_t WebSocketCloudServer::maxClientCount() const {
+    return d_->maxClients;
+}
+
+bool WebSocketCloudServer::publish(const std::string& topic,
+                                   const Bytes& payload) {
+    QByteArray body;
+    const auto size = static_cast<quint16>(std::min<std::size_t>(
+        topic.size(), std::numeric_limits<quint16>::max()));
+    netdetail::appendBe16(body, size);
+    body.append(QByteArray::fromStdString(topic).constData(), size);
+    body.append(netdetail::toQByteArray(payload));
+    for (QWebSocket* client : d_->clients) {
+        if (client && client->isValid()) {
+            client->sendBinaryMessage(body);
+            ++d_->delivered;
+        }
+    }
+    ++d_->published;
+    return true;
+}
+
+void WebSocketCloudServer::setDataHandler(CloudMessageHandler handler) {
+    d_->dataHandler = std::move(handler);
+}
+
+void WebSocketCloudServer::setErrorHandler(CloudErrorHandler handler) {
+    d_->errorHandler = std::move(handler);
+}
+
+void WebSocketCloudServer::setMaxFrameBytes(quint32 maxBytes) {
+    d_->maxFrameBytes = maxBytes;
+}
+
+void WebSocketCloudServer::close() {
+    d_->close();
+}
+
+bool WebSocketCloudServer::healthy() const {
+    return d_->server.isListening();
+}
+
+double WebSocketCloudServer::latencyMs() const {
+    return d_->latencyMs.load();
+}
+
+CloudTransportStats WebSocketCloudServer::stats() const {
+    return d_->statsSnapshot();
 }
 
 UnsupportedCloudTransport::UnsupportedCloudTransport(CloudProtocol type,

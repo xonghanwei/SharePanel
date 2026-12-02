@@ -3,8 +3,8 @@
 | 项目 | 内容 |
 |---|---|
 | 文档名称 | SHarePanel S/C 通讯框架开发文档 |
-| 版本 | v1.31 |
-| 日期 | 2026-12-01 |
+| 版本 | v1.35 |
+| 日期 | 2026-12-02 |
 | 状态 | 基线稿 |
 | 适用范围 | 局域网 S/C 通讯、云同步、多平台客户端、高密度必达验收 |
 | 技术基线 | Qt6、C++17/20、CMake、TCP、UDP、MQTT、WebSocket、HTTP |
@@ -154,6 +154,10 @@
 | FR-050 | 带心跳稳定性测试 | P0 | 35 客户端在业务/空闲交替窗口下启用心跳的长时间稳定性验证 |
 | FR-051 | 载荷数据集编解码器 | P0 | 面向使用者的自定义负荷数据集接口、默认 TLV 实现、SDK 注入与完整数据集发送 |
 | FR-052 | SDK 发送队列 | P0 | SDK 内部管理重复、延迟和间隔发送，提供入队、取消、暂停、恢复与统计 |
+| FR-053 | TCP 心跳保活 | P0 | TCP 控制帧心跳、服务端后缀回应、客户端空闲触发与连接状态识别 |
+| FR-054 | SDK MQTT 客户端/服务端 | P0 | SDK 暴露 MQTT 发布/订阅句柄，复用云传输与信封模型，支持收发密度验证 |
+| FR-055 | MQTT QoS1 必达机制 | P0 | PUBACK、in-flight 窗口、持久化重投、退避重试和背压拒绝 |
+| FR-056 | SDK WebSocket 客户端/服务端 | P0 | WebSocket 发布订阅句柄、服务端广播、35 终端 25ms 密度验证 |
 
 ---
 
@@ -1440,7 +1444,7 @@ ClientGuid = SHA256(canonicalString)
 
 1. ACK/NACK 的重传由 `retransmitDue(nowUs)` 显式驱动，尚未绑定后台定时器线程；上层应用按调度周期调用即可。
 2. `TcpControlChannel` 的 socket 保持在所属线程，尚未实现真正的 TCP 多线程池或 I/O shard。
-3. MQTT 实现限定 QoS 0；QoS 1/2、持久化会话和共享订阅不在本版本范围。
+3. MQTT 支持 QoS 0 与 QoS 1；QoS 2、持久化会话和共享订阅不在本版本范围。
 4. WebSocket 实现处理基础未分片帧；扩展帧、分片消息和业务鉴权由上层协议补充。
 5. `FileOutboxInbox` 是文件型 journal 实现；SQLite/PAL 适配接口仍可由平台层注入替换。
 
@@ -3139,6 +3143,187 @@ heartbeat enabled=true alive=true missed=0
 2. `sdk_send_queue` 示例以 5 次、300ms 间隔演示队列发送，并输出队列统计。
 3. 用户场景可直接使用 `enqueue(payload, {100, 3000, 0})` 完成“100 次、每 3 秒一次”的发送，无需外部循环控制。
 4. MSVC Debug 全量构建通过；`SharePanelCoreTests` 通过。
+
+## 10.25 TCP 心跳保活
+
+本节落实 `FR-053`。此前心跳仅存在于 UDP 协议栈，本次为 TCP 通道补齐应用层保活和连接识别。
+
+### 10.25.1 控制帧格式
+
+TCP 心跳在 `TcpFrame` 的 payload 内使用独立魔数，避免与业务帧混淆：
+
+| 类型 | 格式 |
+|---|---|
+| 心跳请求 | `SHBQ` + 使用者自定义 payload |
+| 心跳回应 | `SHBP` + 原始 payload + 后缀 |
+
+默认后缀为 `!!`，可通过服务端 options 和句柄修改。客户端校验后缀后剥离，再把原始 payload 回调给使用者。
+
+### 10.25.2 接口与行为
+
+1. 底层 `TcpClientChannel` 新增 `TcpHeartbeatOptions`、`TcpHeartbeatStatus`、`TcpHeartbeatHandler`、`TcpHeartbeatState`。
+2. 底层 `TcpServerChannel` 新增 `setHeartbeatReplyEnabled()`、`setHeartbeatReplySuffix()` 及对应 getter。
+3. SDK 的 `TcpClientOptions`、`TcpServerOptions` 与 UDP 共用 `HeartbeatOptions`、`HeartbeatHandler`、`HeartbeatState` 类型，由 `SharePanelSdk.cpp` 做类型转换。
+4. SDK 句柄新增 TCP 心跳配置、手动发送和状态查询接口。
+5. 自动心跳由 `QTimer` 在客户端线程内调度；业务 `send()` 会刷新空闲计时。
+6. 默认与最小间隔均为 15000ms，低于最小值时自动提升。
+7. 心跳帧不会进入使用者的 `TcpDataHandler`；`close()` 会停止心跳定时器。
+
+### 10.25.3 验证结果
+
+1. `testTcpHeartbeatReply()` 验证服务端回包、后缀剥离、RTT、missed、alive 状态，以及心跳不进入业务回调。
+2. `sdk_tcp_heartbeat` 示例通过 `sendHeartbeatNow()` 在 300ms 间隔下演示短时效果，并输出 TCP 心跳状态。
+3. MSVC Debug 全量构建通过；`SharePanelCoreTests` 通过。
+
+## 10.26 SDK MQTT 客户端与服务端
+
+本节落实 `FR-054`。MQTT 接入遵循现有云传输分层，不新增平行协议栈：
+
+```text
+SDK MqttClientHandle / MqttServerHandle
+  -> ICloudTransport / MqttCloudTransport
+  -> CloudEnvelope 编码与解码
+  -> broker 上的 topic 发布/订阅
+```
+
+### 10.26.1 SDK 接口
+
+1. `MqttOptions` 统一配置 `brokerUri`、`clientId`、`topic`、`subscribeTopic`、`timeoutMs`、`enableTls`。
+2. `MqttClientOptions` 与 `MqttServerOptions` 是 `MqttOptions` 的别名。
+3. `MqttClientHandle` 与 `MqttServerHandle` 是 `MqttHandle` 的别名；MQTT 是 broker 中转模型，客户端/服务端共享发布、订阅和统计能力。
+4. `SharePanelSdk::connectMqttClient()` 和 `startMqttServer()` 分别创建客户端/服务端端点。
+5. 句柄提供 `setDataHandler()`、`publish()`、`stats()`、`healthy()`、`close()`、`raw()`。
+6. `MqttStats` 记录发布数、接收数、字节数、解码失败数、健康状态和连接时延。
+
+### 10.26.2 关键修正
+
+1. `MqttCloudTransport::connect()` 的 CONNECT 报文补齐协议名长度字段，解决 Mosquitto 直接断开连接的问题。
+2. `MqttCloudTransport::onReadyRead()` 从剩余长度字段开始解析 PUBLISH，修复 received 始终为 0 的问题。
+3. CONNECT 握手期间不允许 `readyRead` 提前消费 CONNACK。
+4. MQTT 发布统一使用 `CloudTransportConfig::topic`，不再把 `envelopeId` 当作 topic。
+5. SDK 发布内容使用 `CloudEnvelope` 封装，订阅端先解码信封再回调业务 payload。
+
+### 10.26.3 设计符合性结论
+
+1. 符合现有 `ICloudTransport` 抽象：MQTT 只是 `CloudProtocol::Mqtt` 的具体传输实现。
+2. 符合现有信封模型：云端消息仍使用 `CloudEnvelope` 统一携带版本、类型和 CRC。
+3. 符合 SDK 门面风格：使用者只接触 options、handle、Result 和 stats，不直接处理 MQTT 报文。
+4. 当前底层支持 MQTT 3.1.1 QoS 0 与 QoS 1；QoS 2、持久会话和共享订阅不在本版本范围。
+5. QoS 1 已具备 ACK、in-flight 窗口、持久化重投、退避重试与背压拒绝，满足必达型设计的基本条件。
+
+### 10.26.4 MinGW 构建与密度验证
+
+按用户要求，本轮不使用 MSVC，改用 Qt MinGW：
+
+- Qt：`C:/Qt/6.12.0/mingw_64`
+- 编译器：`C:/Qt/Tools/mingw1310_64`
+- 生成器：`MinGW Makefiles`
+- 全量构建通过；`ctest --test-dir build-mingw` 为 `1/1` 通过。
+
+新增 `SharePanelLoadProbeMqtt`，本机 Mosquitto `127.0.0.1:1883` 实测：
+
+| 场景 | 数量 | payload | 发送 | 接收 | 丢失 | 送达率 | 平均时延 | 速率 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5ms 间隔，QoS1 窗口 64 | 500 | 256B | 500 | 500 | 0 | 100% | 约 1.57ms | 约 66.8 msg/s |
+| 突发，QoS1 窗口 64 | 5000 | 256B | 5000 | 5000 | 0 | 100% | 约 49ms | 约 987 msg/s |
+| 背压，窗口 1/队列 2 | 50 | 64B | 3 | 3 | 0 | 接受消息 100% | 约 2.15ms | - |
+
+测试命令：
+
+```powershell
+$env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
+.\build-mingw\SharePanelLoadProbeMqtt.exe --qos 1 --count 500 --interval-ms 5 --payload-bytes 256 --drain-ms 5000 --max-in-flight 64 --ack-timeout-ms 1000
+.\build-mingw\SharePanelLoadProbeMqtt.exe --qos 1 --count 50 --interval-ms 0 --payload-bytes 64 --drain-ms 5000 --max-in-flight 1 --max-queued 2 --ack-timeout-ms 200
+```
+
+## 10.27 MQTT QoS1 必达机制
+
+本节落实 `FR-055`，在既有 MQTT QoS0 通道上补齐必达能力。
+
+### 10.27.1 协议与状态机
+
+1. QoS1 PUBLISH 固定首字节为 `0x32`，重投时使用 `0x3A` 设置 DUP 标志。
+2. PUBLISH 可变头在 topic 后追加 2 字节 packetId。
+3. 收到服务端 PUBACK（`0x40`）后按 packetId 删除 in-flight 记录并清理 outbox。
+4. 每 100ms 检查一次在途消息；超过 ACK 超时后按指数退避重投，上限 30 秒。
+5. 对端不回 PUBACK 时，消息持续保留在 outbox，直到 ACK 或人工清理。
+
+### 10.27.2 窗口、背压与持久化
+
+| 机制 | 实现 |
+|---|---|
+| in-flight 窗口 | `maxInFlight` 限制未确认消息数 |
+| 背压队列 | 窗口满时进入有界 `waiting` 队列 |
+| 拒绝 | 窗口和队列都满时返回 `ErrorCode::RateLimited`，SDK 映射为 `Status::Busy` |
+| 持久化 | QoS1 消息先写入 `FileOutboxInbox`，PUBACK 后 `remove()` |
+| 重连恢复 | `connect()` 成功后 `reloadOutbox()` 并重新进入发送窗口 |
+| 去重 | SDK 按 `CloudEnvelope::envelopeId` 去重，避免重投重复回调业务层 |
+
+### 10.27.3 验证结果
+
+1. QoS1 500 条、5ms 间隔：`clientAcked=500`、`retransmitted=0`、`inFlight=0`。
+2. 背压场景：`maxInFlight=1`、`maxQueuedPublishes=2`、突发 50 条，接受 3 条、拒绝 47 条，`clientRateLimited=47`。
+3. 无 PUBACK 故障注入：1 条 QoS1 消息在 2 秒内重投 3 次，outbox 仍保留 1 条记录。
+4. MinGW 全量构建通过；`ctest --test-dir build-mingw` 为 `1/1` 通过。
+5. 结论：当前设计已具备“ACK + 窗口 + 持久化重投 + 背压”的必达基础；QoS2、持久会话与共享订阅仍属于后续扩展。
+
+## 10.28 SDK WebSocket 客户端与服务端
+
+本节落实 `FR-056`。WebSocket 作为云通道协议接入，复用 `CloudEnvelope` 封装；服务端基于 Qt 的 `QWebSocketServer`，客户端沿用既有握手和帧编解码实现。
+
+### 10.28.1 SDK 接口
+
+1. `WebSocketOptions` 统一配置 `url`、`topic`、`subscribeTopic`、`timeoutMs`、`maxClients` 和 `maxFrameBytes`。
+2. `WebSocketClientOptions` / `WebSocketServerOptions` 是 `WebSocketOptions` 的别名。
+3. `WebSocketClientHandle` / `WebSocketServerHandle` 是 `WebSocketHandle` 的别名。
+4. `SharePanelSdk::connectWebSocketClient()` 和 `startWebSocketServer()` 创建端点。
+5. 句柄提供 `setDataHandler()`、`publish()`、`stats()`、`healthy()`、`clientCount()` 和 `close()`。
+6. CMake 增加 `Qt6::WebSockets` 组件，并链接到 `SharePanelNet`、`SharePanelSdk` 和密度探针。
+
+### 10.28.2 关键修正
+
+1. WebSocket 客户端 publish 统一使用配置 topic，不再把 `envelopeId` 当 topic。
+2. 客户端握手期间禁止帧解析器提前消费 HTTP 101 响应。
+3. 握手等待从阻塞 `waitForReadyRead` 改为事件循环，使同线程服务端可以处理接入。
+4. 服务端统一广播收到的应用帧，SDK 句柄只做信封解码和用户回调，避免重复广播。
+5. SDK 按 `CloudEnvelope::envelopeId` 去重。
+
+### 10.28.3 35 终端 25ms 验证
+
+新增 `SharePanelLoadProbeWebSocket`，命令：
+
+```powershell
+$env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
+.\build-mingw\SharePanelLoadProbeWebSocket.exe --clients 35 --count 20 --interval-ms 25 --payload-bytes 256 --drain-ms 5000
+```
+
+实测结果：
+
+| 指标 | 结果 |
+|---|---:|
+| 终端数量 | 35，接入 35，拒绝 0 |
+| 每终端发送次数 | 20 |
+| 配置间隔 | 25ms |
+| 实测平均间隔 | 25ms |
+| 总发送 | 700，失败 0 |
+| 服务端接收 | 700 |
+| 每终端接收 | 700 |
+| 总接收 | 24500 |
+| 送达率 | 100% |
+| 解码失败 | 0 |
+| 发送速率 | 约 125.8 msg/s |
+| 广播接收速率 | 约 4404 msg/s |
+| 平均端到端时延 | 约 4.12ms |
+
+发送侧使用绝对 deadline 调度，抵消每轮 35 终端广播造成的节拍漂移，使实测平均间隔回到 25ms。
+
+### 10.28.4 结论
+
+1. 35 个终端并发接入满足。
+2. 25ms 平均发送间隔满足。
+3. 服务端广播模式下 700 条发送对应 24500 条接收，送达率 100%。
+4. WebSocket 接入符合现有 `ICloudTransport + CloudEnvelope + SDK Handle` 设计。
+5. 当前仍不支持 WebSocket 分片帧、permessage-deflate 扩展和业务鉴权；如需可继续在现有分层上扩展。
 
 ---
 

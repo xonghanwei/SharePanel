@@ -33,6 +33,8 @@
 - 创建业务载荷、编码/解码完整消息。
 - 注入使用者自定义载荷数据集编解码器，支持自定义通讯格式。
 - 通过内置发送队列管理重复、延迟和间隔发送。
+- 通过 MQTT 客户端/服务端句柄发布、订阅并统计云通道收发密度。
+- 通过 WebSocket 客户端/服务端句柄广播发布并验证 35 终端高密度收发。
 - 读取运行时指标与连接统计。
 - 统一返回 `Result`，避免调用方直接处理底层布尔返回值差异。
 
@@ -1050,6 +1052,266 @@ if (taskId == 0) {
 4. `pause()` 只暂停调度，不删除任务；`clear()` 才删除任务。
 5. 任务完成后自动出队；`stats().pending` 表示尚未完成的任务数。
 6. 完整可运行示例见 `examples/sdk/sdk_send_queue.cpp`。
+
+### 6.9 进阶用法：TCP 心跳保活
+
+TCP 通道也提供 SDK 层心跳，不再只限于 UDP。TCP 心跳使用独立控制帧，不会进入业务 `dataHandler`。
+
+| 方向 | 帧格式 |
+|---|---|
+| 客户端请求 | `SHBQ` + 使用者自定义 payload |
+| 服务端回应 | `SHBP` + 原始 payload + 2 字节后缀 |
+
+默认后缀为 `!!`。客户端收到回包后校验并剥离后缀，再通过回调返回原始 payload。
+
+配置项：
+
+- 服务端：`TcpServerOptions::heartbeatReplyEnabled`、`TcpServerOptions::heartbeatReplySuffix`
+- 客户端：`TcpClientOptions::heartbeat`、`TcpClientOptions::heartbeatHandler`
+- 句柄：
+  - `TcpServerHandle::setHeartbeatReplyEnabled()` / `heartbeatReplyEnabled()`
+  - `TcpServerHandle::setHeartbeatReplySuffix()` / `heartbeatReplySuffix()`
+  - `TcpClientHandle::setHeartbeatOptions()` / `heartbeatOptions()`
+  - `TcpClientHandle::setHeartbeatHandler()`
+  - `TcpClientHandle::sendHeartbeatNow()`
+  - `TcpClientHandle::heartbeatState()`
+
+`HeartbeatOptions`、`HeartbeatHandler`、`HeartbeatState` 与 UDP 共用，默认和最小间隔同样是 15000ms。
+
+```cpp
+sc::sdk::TcpServerOptions serverOptions;
+serverOptions.port = 19009;
+serverOptions.heartbeatReplyEnabled = true;
+serverOptions.heartbeatReplySuffix = sc::Bytes{'!', '!'};
+
+sc::sdk::TcpServerHandle server;
+auto serverResult = sc::sdk::SharePanelSdk::startTcpServer(serverOptions,
+                                                           &server);
+
+sc::sdk::TcpClientOptions clientOptions;
+clientOptions.host = "127.0.0.1";
+clientOptions.port = serverOptions.port;
+clientOptions.heartbeat.enabled = true;
+clientOptions.heartbeat.intervalMs = 15000;
+clientOptions.heartbeat.payload =
+    sc::sdk::SharePanelSdk::makePayload(std::string("tcp-ping"));
+clientOptions.heartbeat.replySuffix = sc::Bytes{'!', '!'};
+clientOptions.heartbeatHandler =
+    [](sc::sdk::HeartbeatStatus status, const sc::Bytes& payload,
+       std::uint64_t rttUs, std::uint32_t missed) {
+        if (status == sc::sdk::HeartbeatStatus::Reply) {
+            // 使用原始 payload 和 rttUs 更新连接状态
+        }
+    };
+
+sc::sdk::TcpClientHandle client;
+auto clientResult = sc::sdk::SharePanelSdk::connectTcpClient(clientOptions,
+                                                             &client);
+client.sendHeartbeatNow();
+```
+
+行为约定：
+
+1. 自动心跳只在业务空闲时触发；业务 `send()` 会刷新空闲计时。
+2. 心跳帧由服务端识别并回包，不会触发使用者的 `TcpDataHandler`。
+3. `sendHeartbeatNow()` 用于立即探测，适合短时演示或主动检查。
+4. 回包后缀不匹配时回调不会触发，心跳状态不会刷新。
+5. `TcpClientHandle::close()` 会停止心跳定时器。
+6. 完整可运行示例见 `examples/sdk/sdk_tcp_heartbeat.cpp`。
+
+### 6.10 进阶用法：MQTT 客户端与服务端
+
+SDK 现在把 MQTT 作为云通道协议接入UDP/TCP之外的能力，复用现有 `ICloudTransport` + `CloudEnvelope` 设计：
+
+- `MqttCloudTransport` 负责 broker TCP/TLS 连接、MQTT 3.1.1 报文和订阅分发。
+- `CloudEnvelope` 负责 SDK 内部消息封装、版本和 CRC 校验。
+- `MqttHandle` 负责连接、订阅、发布、回调、统计和生命周期。
+- 使用者只面对 `MqttClientHandle` / `MqttServerHandle`，不需要手写 MQTT 报文。
+
+> `MqttClientHandle` 和 `MqttServerHandle` 是同一实现 `MqttHandle` 的别名。MQTT 是 broker 中转的发布/订阅模型，客户端和服务端的主要差异是业务角色和 clientId，控制面能力相同。
+
+配置结构：
+
+| 字段 | 说明 |
+|---|---|
+| `brokerUri` | broker 地址，默认 `tcp://127.0.0.1:1883` |
+| `clientId` | MQTT clientId；为空时由底层使用默认 ID |
+| `topic` | 发布主题，同时作为默认订阅主题 |
+| `subscribeTopic` | 订阅主题；为空时使用 `topic` |
+| `timeoutMs` | 连接超时 |
+| `enableTls` | 是否使用 TLS |
+| `qos` | 发布 QoS：`0` 或 `1`，默认 `0` |
+| `maxInFlight` | QoS1 最大在途 PUBACK 数量，默认 64 |
+| `maxQueuedPublishes` | 窗口满时最多排队的消息数，默认 4096 |
+| `ackTimeoutMs` | PUBACK 超时和首次重投间隔，默认 1000ms |
+| `persistDirectory` | QoS1 outbox 目录；为空时使用 `sharepanel_mqtt_outbox` |
+
+创建 QoS1 服务端订阅端和客户端发布端：
+
+```cpp
+using namespace sc::sdk;
+
+MqttServerOptions serverOptions;
+serverOptions.brokerUri = "tcp://127.0.0.1:1883";
+serverOptions.clientId = "my-server";
+serverOptions.topic = "sharepanel/demo";
+serverOptions.qos = 1;
+serverOptions.maxInFlight = 64;
+serverOptions.ackTimeoutMs = 1000;
+serverOptions.persistDirectory = "mqtt-outbox-server";
+
+MqttServerHandle server;
+auto serverResult = SharePanelSdk::startMqttServer(serverOptions, &server);
+server.setDataHandler([](const sc::Bytes& payload) {
+    // 收到经 CloudEnvelope 解包后的业务 payload
+});
+
+MqttClientOptions clientOptions;
+clientOptions.brokerUri = "tcp://127.0.0.1:1883";
+clientOptions.clientId = "my-client";
+clientOptions.topic = "sharepanel/demo";
+clientOptions.qos = 1;
+clientOptions.maxInFlight = 64;
+clientOptions.maxQueuedPublishes = 4096;
+clientOptions.ackTimeoutMs = 1000;
+clientOptions.persistDirectory = "mqtt-outbox-client";
+
+MqttClientHandle client;
+auto clientResult = SharePanelSdk::connectMqttClient(clientOptions, &client);
+auto result = client.publish(std::string("hello mqtt"));
+if (result.status == Status::Busy) {
+    // in-flight 窗口和背压队列都满，稍后重试
+}
+```
+
+句柄接口：
+
+- `setDataHandler()`
+- `publish(const Bytes&)` / `publish(const std::string&)`
+- `stats()`
+- `healthy()`
+- `close()`
+- `raw()`
+
+`MqttStats` 提供 `published`、`publishBytes`、`received`、`receiveBytes`、`decodeFailures`、`accepted`、`acked`、`retransmitted`、`rateLimited`、`persisted`、`queued`、`inFlight`、`healthy` 和 `latencyMs`。
+
+行为约定：
+
+1. 发布统一使用 `topic`，不再把 `envelopeId` 当作 MQTT topic。
+2. 订阅默认使用 `subscribeTopic`；为空时使用 `topic`。
+3. 收到的 MQTT 帧先经 `CloudEnvelope` 解码，再交给使用者的 `dataHandler`；按 `envelopeId` 去重，避免 QoS1 重投重复回调。
+4. QoS0 为 fire-and-forget，写 socket 成功即返回。
+5. QoS1 为每个发布分配 packetId，等待 PUBACK；超时后以 DUP 标志重投，退避上限 30 秒。
+6. QoS1 消息先写入文件 outbox；收到 PUBACK 后删除。断线重连会自动恢复未确认消息。
+7. QoS1 采用 in-flight 窗口 + 有界等待队列背压；两者都满时 `publish()` 返回 `Status::Busy`，底层错误码为 `RateLimited`。
+8. `close()` 会断开 MQTT 连接并停止 ACK 重试；磁盘 outbox 保留。
+
+密度测试工具：
+
+```powershell
+$env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
+.\build-mingw\SharePanelLoadProbeMqtt.exe --qos 1 --count 500 --interval-ms 5 --payload-bytes 256 --drain-ms 5000 --max-in-flight 64 --ack-timeout-ms 1000
+.\build-mingw\SharePanelLoadProbeMqtt.exe --qos 1 --count 50 --interval-ms 0 --payload-bytes 64 --drain-ms 5000 --max-in-flight 1 --max-queued 2 --ack-timeout-ms 200
+```
+
+本机 Mosquitto `127.0.0.1:1883` 上的 QoS1 实测结果：
+
+| 场景 | 数量 | payload | 结果 | ACK | 送达率 | 平均时延 |
+|---|---:|---:|---|---:|---:|---:|
+| 5ms 间隔，窗口 64 | 500 | 256B | 500/500，0 丢失 | 500 | 100% | 约 1.57ms |
+| 突发发送 | 5000 | 256B | 5000/5000，0 丢失 | 5000 | 100% | 约 49ms |
+| 背压测试，窗口 1/队列 2 | 50 | 64B | 3 接受、47 拒绝 | 3 | 接受消息 100% | 约 2.15ms |
+
+无 PUBACK 故障注入结果：1 条 QoS1 消息在 2 秒内重投 3 次，outbox 仍保留 1 条记录；重连后可继续重投。
+
+结论：MQTT 接入符合当前设计，走的是既有云传输抽象与信封模型；QoS1 下已具备 ACK、in-flight 窗口、持久化重投和背压，满足必达型设计的基本条件。仍需 QoS2、持久会话和共享订阅时，可继续在当前分层上扩展。
+
+### 6.11 进阶用法：WebSocket 客户端与服务端
+
+WebSocket 通道复用 `CloudEnvelope` 和 `ICloudTransport` 抽象，SDK 提供独立的客户端/服务端句柄。服务端基于 `QWebSocketServer`，因此 CMake 需要链接 `Qt6::WebSockets`。
+
+配置结构：
+
+| 字段 | 说明 |
+|---|---|
+| `url` | WebSocket 地址，默认 `ws://127.0.0.1:19010` |
+| `topic` | 发布主题 |
+| `subscribeTopic` | 订阅主题，为空时使用 `topic` |
+| `timeoutMs` | 客户端握手超时 |
+| `maxClients` | 服务端最大接入终端数，默认 35 |
+| `maxFrameBytes` | 单帧最大字节数 |
+
+创建服务端和客户端：
+
+```cpp
+using namespace sc::sdk;
+
+WebSocketServerOptions serverOptions;
+serverOptions.url = "ws://127.0.0.1:19010";
+serverOptions.topic = "sharepanel/demo";
+serverOptions.maxClients = 35;
+
+WebSocketServerHandle server;
+auto serverResult = SharePanelSdk::startWebSocketServer(serverOptions, &server);
+server.setDataHandler([](const sc::Bytes& payload) {
+    // 服务端收到的业务 payload
+});
+
+WebSocketClientOptions clientOptions;
+clientOptions.url = "ws://127.0.0.1:19010";
+clientOptions.topic = "sharepanel/demo";
+clientOptions.subscribeTopic = "sharepanel/demo";
+
+WebSocketClientHandle client;
+auto clientResult = SharePanelSdk::connectWebSocketClient(clientOptions,
+                                                           &client);
+client.setDataHandler([](const sc::Bytes& payload) {
+    // 收到其他终端或自身广播的消息
+});
+client.publish(std::string("hello websocket"));
+```
+
+句柄接口：
+
+- `setDataHandler()`
+- `publish(const Bytes&)` / `publish(const std::string&)`
+- `stats()`
+- `healthy()`
+- `clientCount()`，仅服务端有效
+- `close()`
+
+行为约定：
+
+1. 客户端发布统一使用 `topic`，不把 `envelopeId` 当作主题。
+2. 服务端接收消息后向所有已连接终端广播原始云信封帧。
+3. SDK 按 `CloudEnvelope::envelopeId` 去重，服务端和客户端都只回调一次业务层。
+4. `stats()` 提供发布、接收、接入终端数、拒绝数、健康状态和时延。
+5. 服务端 `maxClients` 控制终端数量，超过时拒绝新连接并计入 `rejected`。
+
+密度测试工具：
+
+```powershell
+$env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
+.\build-mingw\SharePanelLoadProbeWebSocket.exe --clients 35 --count 20 --interval-ms 25 --payload-bytes 256 --drain-ms 5000
+```
+
+本机实测：
+
+| 指标 | 结果 |
+|---|---:|
+| 终端数量 | 35 |
+| 每终端发送次数 | 20 |
+| 配置间隔 | 25ms |
+| 实测平均间隔 | 25ms |
+| 总发送 | 700 |
+| 服务端接收 | 700 |
+| 每终端接收 | 700 |
+| 总接收 | 24500 |
+| 送达率 | 100% |
+| 服务端拒绝连接 | 0 |
+| 解码失败 | 0 |
+
+结论：WebSocket 接入符合当前设计，35 个终端数量和 25ms 平均发送间隔均满足；服务端广播模式下总接收量为 `发送量 × 终端数`。测试工具采用绝对 deadline 调度，抵消单轮广播耗时带来的节拍漂移。
 
 ---
 

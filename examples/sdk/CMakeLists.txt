@@ -7,6 +7,7 @@ set(SHAREPANEL_SDK_EXAMPLES
     sdk_heartbeat
     sdk_payload_codec
     sdk_send_queue
+    sdk_tcp_heartbeat
 )
 
 foreach(example IN LISTS SHAREPANEL_SDK_EXAMPLES)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -21,6 +22,8 @@
 
 namespace sc {
 
+class ICloudTransport;
+class WebSocketCloudServer;
 class LocalClient;
 class LocalServer;
 class TcpClientChannel;
@@ -36,7 +39,8 @@ enum class Status : std::uint8_t {
     ConnectFailed = 4,
     ConnectionRejected = 5,
     SendFailed = 6,
-    InternalError = 7
+    InternalError = 7,
+    Busy = 8
 };
 
 const char* statusName(Status status);
@@ -220,6 +224,131 @@ struct TcpServerStats {
     std::size_t pendingWriteBytes = 0;
 };
 
+struct MqttOptions {
+    std::string brokerUri = "tcp://127.0.0.1:1883";
+    std::string clientId;
+    std::string topic = "sharepanel/mqtt";
+    std::string subscribeTopic;
+    int timeoutMs = 5000;
+    bool enableTls = false;
+    std::uint8_t qos = 0;
+    std::uint16_t maxInFlight = 64;
+    std::size_t maxQueuedPublishes = 4096;
+    int ackTimeoutMs = 1000;
+    std::string persistDirectory;
+};
+
+using MqttClientOptions = MqttOptions;
+using MqttServerOptions = MqttOptions;
+using MqttDataHandler = std::function<void(const Bytes& payload)>;
+
+struct MqttStats {
+    std::uint64_t published = 0;
+    std::uint64_t publishBytes = 0;
+    std::uint64_t received = 0;
+    std::uint64_t receiveBytes = 0;
+    std::uint64_t decodeFailures = 0;
+    std::uint64_t accepted = 0;
+    std::uint64_t acked = 0;
+    std::uint64_t retransmitted = 0;
+    std::uint64_t rateLimited = 0;
+    std::uint64_t persisted = 0;
+    std::uint64_t expired = 0;
+    std::size_t queued = 0;
+    std::size_t inFlight = 0;
+    bool healthy = false;
+    double latencyMs = 0.0;
+};
+
+class MqttHandle {
+public:
+    MqttHandle() = default;
+
+    void setDataHandler(MqttDataHandler handler);
+    Result publish(const Bytes& payload);
+    Result publish(const std::string& text);
+    MqttStats stats() const;
+    bool healthy() const;
+    Result close();
+    ICloudTransport* raw() const;
+    explicit operator bool() const { return impl_ != nullptr; }
+
+private:
+    struct State;
+
+    friend class SharePanelSdk;
+    explicit MqttHandle(std::shared_ptr<ICloudTransport> impl,
+                        std::string publishTopic,
+                        std::string subscribeTopic);
+
+    std::shared_ptr<ICloudTransport> impl_;
+    std::shared_ptr<State> state_;
+    std::string publishTopic_;
+    std::string subscribeTopic_;
+};
+
+using MqttClientHandle = MqttHandle;
+using MqttServerHandle = MqttHandle;
+
+struct WebSocketOptions {
+    std::string url = "ws://127.0.0.1:19010";
+    std::string topic = "sharepanel/ws";
+    std::string subscribeTopic;
+    int timeoutMs = 5000;
+    std::size_t maxClients = 35;
+    quint32 maxFrameBytes = 16u * 1024u * 1024u;
+};
+
+using WebSocketClientOptions = WebSocketOptions;
+using WebSocketServerOptions = WebSocketOptions;
+using WebSocketDataHandler = std::function<void(const Bytes& payload)>;
+
+struct WebSocketStats {
+    std::uint64_t published = 0;
+    std::uint64_t publishBytes = 0;
+    std::uint64_t received = 0;
+    std::uint64_t receiveBytes = 0;
+    std::uint64_t decodeFailures = 0;
+    std::uint64_t accepted = 0;
+    std::uint64_t rejected = 0;
+    std::uint64_t rateLimited = 0;
+    int clientCount = 0;
+    bool healthy = false;
+    double latencyMs = 0.0;
+};
+
+class WebSocketHandle {
+public:
+    WebSocketHandle() = default;
+
+    void setDataHandler(WebSocketDataHandler handler);
+    Result publish(const Bytes& payload);
+    Result publish(const std::string& text);
+    WebSocketStats stats() const;
+    bool healthy() const;
+    int clientCount() const;
+    Result close();
+    explicit operator bool() const { return client_ || server_; }
+
+private:
+    struct State;
+
+    friend class SharePanelSdk;
+    WebSocketHandle(std::shared_ptr<ICloudTransport> client,
+                    std::shared_ptr<WebSocketCloudServer> server,
+                    std::string publishTopic,
+                    std::string subscribeTopic);
+
+    std::shared_ptr<ICloudTransport> client_;
+    std::shared_ptr<WebSocketCloudServer> server_;
+    std::shared_ptr<State> state_;
+    std::string publishTopic_;
+    std::string subscribeTopic_;
+};
+
+using WebSocketClientHandle = WebSocketHandle;
+using WebSocketServerHandle = WebSocketHandle;
+
 using LogHandler = std::function<void(const std::string& line)>;
 using ServerMessageHandler =
     std::function<void(const Message& message, const std::string& host,
@@ -261,6 +390,8 @@ struct TcpServerOptions {
     quint32 maxFrameBytes = 16u * 1024u * 1024u;
     std::size_t maxPendingFramesPerClient = 16384;
     std::size_t maxPendingBytesPerClient = 64u * 1024u * 1024u;
+    bool heartbeatReplyEnabled = true;
+    Bytes heartbeatReplySuffix = Bytes{'!', '!'};
     TcpDataHandler dataHandler;
     TcpErrorHandler errorHandler;
 };
@@ -269,9 +400,11 @@ struct TcpClientOptions {
     std::string host = "127.0.0.1";
     std::uint16_t port = 0;
     quint32 maxFrameBytes = 16u * 1024u * 1024u;
+    HeartbeatOptions heartbeat;
     TcpDataHandler dataHandler;
     TcpErrorHandler errorHandler;
     TcpRejectHandler rejectHandler;
+    HeartbeatHandler heartbeatHandler;
 };
 
 class ServerHandle {
@@ -366,6 +499,10 @@ public:
 
     void setDataHandler(TcpDataHandler handler);
     void setErrorHandler(TcpErrorHandler handler);
+    void setHeartbeatReplyEnabled(bool enabled);
+    bool heartbeatReplyEnabled() const;
+    void setHeartbeatReplySuffix(const Bytes& suffix);
+    Bytes heartbeatReplySuffix() const;
     Result broadcast(const Bytes& payload);
     Result close();
     TcpServerStats stats() const;
@@ -385,6 +522,11 @@ public:
     void setDataHandler(TcpDataHandler handler);
     void setErrorHandler(TcpErrorHandler handler);
     void setRejectHandler(TcpRejectHandler handler);
+    void setHeartbeatOptions(const HeartbeatOptions& options);
+    HeartbeatOptions heartbeatOptions() const;
+    void setHeartbeatHandler(HeartbeatHandler handler);
+    bool sendHeartbeatNow();
+    HeartbeatState heartbeatState() const;
     Result send(const Bytes& payload);
     Result close();
     bool isConnected() const;
@@ -418,6 +560,16 @@ public:
                                  TcpServerHandle* out);
     static Result connectTcpClient(const TcpClientOptions& options,
                                    TcpClientHandle* out);
+
+    static Result startMqttServer(const MqttServerOptions& options,
+                                  MqttServerHandle* out);
+    static Result connectMqttClient(const MqttClientOptions& options,
+                                    MqttClientHandle* out);
+
+    static Result startWebSocketServer(const WebSocketServerOptions& options,
+                                       WebSocketServerHandle* out);
+    static Result connectWebSocketClient(const WebSocketClientOptions& options,
+                                         WebSocketClientHandle* out);
 
     static Bytes makePayload(const Bytes& body);
     static Bytes makePayload(const std::string& text);

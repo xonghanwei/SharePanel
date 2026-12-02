@@ -1,12 +1,18 @@
 #include "SharePanel/SDK/SharePanelSdk.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <mutex>
+#include <unordered_set>
 #include <utility>
 
+#include <QUrl>
+
 #include "SharePanel/Core/BusinessPayloadCodec.h"
+#include "SharePanel/Core/CloudEnvelope.h"
 #include "SharePanel/Core/ProtocolCodec.h"
+#include "SharePanel/Net/CloudTransports.h"
 #include "SharePanel/Net/LocalClient.h"
 #include "SharePanel/Net/LocalServer.h"
 #include "SharePanel/Net/TcpControlChannel.h"
@@ -118,6 +124,31 @@ HeartbeatStatus toSdkHeartbeatStatus(LocalClient::HeartbeatStatus status) {
                : HeartbeatStatus::Reply;
 }
 
+TcpHeartbeatOptions toTcpHeartbeat(const HeartbeatOptions& options) {
+    TcpHeartbeatOptions tcp;
+    tcp.enabled = options.enabled;
+    tcp.intervalMs = options.intervalMs;
+    tcp.timeoutMultiplier = options.timeoutMultiplier;
+    tcp.payload = options.payload;
+    tcp.replySuffix = options.replySuffix;
+    return tcp;
+}
+
+HeartbeatOptions toSdkHeartbeat(const TcpHeartbeatOptions& options) {
+    HeartbeatOptions sdk;
+    sdk.enabled = options.enabled;
+    sdk.intervalMs = options.intervalMs;
+    sdk.timeoutMultiplier = options.timeoutMultiplier;
+    sdk.payload = options.payload;
+    sdk.replySuffix = options.replySuffix;
+    return sdk;
+}
+
+HeartbeatStatus toSdkHeartbeatStatus(TcpHeartbeatStatus status) {
+    return status == TcpHeartbeatStatus::Timeout ? HeartbeatStatus::Timeout
+                                                 : HeartbeatStatus::Reply;
+}
+
 RejectReason toSdkReject(LocalClient::ConnectionRejectReason reason) {
     return reason == LocalClient::ConnectionRejectReason::ClientLimitReached
                ? RejectReason::ClientLimitReached
@@ -144,6 +175,7 @@ const char* statusName(Status status) {
     case Status::ConnectionRejected: return "ConnectionRejected";
     case Status::SendFailed: return "SendFailed";
     case Status::InternalError: return "InternalError";
+    case Status::Busy: return "Busy";
     }
     return "Unknown";
 }
@@ -476,6 +508,26 @@ void TcpServerHandle::setErrorHandler(TcpErrorHandler handler) {
     }
 }
 
+void TcpServerHandle::setHeartbeatReplyEnabled(bool enabled) {
+    if (impl_) {
+        impl_->setHeartbeatReplyEnabled(enabled);
+    }
+}
+
+bool TcpServerHandle::heartbeatReplyEnabled() const {
+    return impl_ ? impl_->heartbeatReplyEnabled() : true;
+}
+
+void TcpServerHandle::setHeartbeatReplySuffix(const Bytes& suffix) {
+    if (impl_) {
+        impl_->setHeartbeatReplySuffix(suffix);
+    }
+}
+
+Bytes TcpServerHandle::heartbeatReplySuffix() const {
+    return impl_ ? impl_->heartbeatReplySuffix() : Bytes{};
+}
+
 Result TcpServerHandle::broadcast(const Bytes& payload) {
     if (!impl_) {
         return failure("TcpServerHandle", Status::NotStarted,
@@ -541,6 +593,49 @@ void TcpClientHandle::setRejectHandler(TcpRejectHandler handler) {
     }
 }
 
+void TcpClientHandle::setHeartbeatOptions(const HeartbeatOptions& options) {
+    if (impl_) {
+        impl_->setHeartbeatOptions(toTcpHeartbeat(options));
+    }
+}
+
+HeartbeatOptions TcpClientHandle::heartbeatOptions() const {
+    return impl_ ? toSdkHeartbeat(impl_->heartbeatOptions())
+                 : HeartbeatOptions{};
+}
+
+void TcpClientHandle::setHeartbeatHandler(HeartbeatHandler handler) {
+    if (!impl_) {
+        return;
+    }
+    impl_->setHeartbeatHandler(
+        [handler](TcpHeartbeatStatus status, const Bytes& payload,
+                  std::uint64_t rttUs, std::uint32_t missed) {
+            if (handler) {
+                handler(toSdkHeartbeatStatus(status), payload, rttUs, missed);
+            }
+        });
+}
+
+bool TcpClientHandle::sendHeartbeatNow() {
+    return impl_ && impl_->sendHeartbeatNow();
+}
+
+HeartbeatState TcpClientHandle::heartbeatState() const {
+    HeartbeatState state;
+    if (!impl_) {
+        return state;
+    }
+    const auto local = impl_->heartbeatState();
+    state.enabled = local.enabled;
+    state.alive = local.alive;
+    state.lastSentUs = local.lastSentUs;
+    state.lastReplyUs = local.lastReplyUs;
+    state.lastRttUs = local.lastRttUs;
+    state.missed = local.missed;
+    return state;
+}
+
 Result TcpClientHandle::send(const Bytes& payload) {
     if (!impl_) {
         return failure("TcpClientHandle", Status::NotStarted,
@@ -576,6 +671,547 @@ std::string TcpClientHandle::rejectionReason() const {
 
 TcpClientChannel* TcpClientHandle::raw() const {
     return impl_ ? impl_.get() : nullptr;
+}
+
+struct MqttHandle::State {
+    MqttDataHandler dataHandler;
+    std::mutex envelopeMutex;
+    std::unordered_set<std::string> seenEnvelopeIds;
+    std::atomic<std::uint64_t> published{0};
+    std::atomic<std::uint64_t> publishBytes{0};
+    std::atomic<std::uint64_t> received{0};
+    std::atomic<std::uint64_t> receiveBytes{0};
+    std::atomic<std::uint64_t> decodeFailures{0};
+};
+
+namespace {
+
+std::uint64_t nowUs() {
+    using clock = std::chrono::steady_clock;
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            clock::now().time_since_epoch())
+            .count());
+}
+
+std::uint64_t nextEnvelopeIdNumber() {
+    static std::atomic<std::uint64_t> counter{0};
+    return counter.fetch_add(1) + 1;
+}
+
+CloudTransportConfig makeMqttConfig(const MqttOptions& options) {
+    CloudTransportConfig config;
+    config.type = CloudProtocol::Mqtt;
+    config.endpoint = options.brokerUri;
+    config.topic = options.topic;
+    config.timeoutMs = options.timeoutMs;
+    config.enableTls = options.enableTls;
+    config.qos = options.qos;
+    config.maxInFlight = options.maxInFlight;
+    config.maxQueuedPublishes = options.maxQueuedPublishes;
+    config.ackTimeoutMs = options.ackTimeoutMs;
+    config.persistDirectory = options.persistDirectory;
+    if (!options.clientId.empty()) {
+        config.headers["clientId"] = options.clientId;
+    }
+    return config;
+}
+
+bool encodeCloudMessage(const Bytes& payload, TransportType transport,
+                        Bytes* out, std::string* error,
+                        std::string* envelopeIdOut) {
+    if (!out) {
+        if (error) {
+            *error = "out must not be null";
+        }
+        return false;
+    }
+
+    CloudEnvelope envelope;
+    const auto number = nextEnvelopeIdNumber();
+    envelope.transportType = transport;
+    envelope.envelopeId = "sp-cloud-" + std::to_string(number);
+    envelope.envelopeIdNum = number;
+    envelope.timestampUs = nowUs();
+    envelope.logicalPayload = payload;
+
+    const auto encoded = encodeCloudEnvelope(envelope);
+    if (!encoded.ok()) {
+        if (error) {
+            *error = errorName(encoded.error);
+        }
+        return false;
+    }
+    *out = encoded.value;
+    if (envelopeIdOut) {
+        *envelopeIdOut = envelope.envelopeId;
+    }
+    return true;
+}
+
+bool encodeMqttMessage(const Bytes& payload, Bytes* out, std::string* error,
+                       std::string* envelopeIdOut) {
+    return encodeCloudMessage(payload, TransportType::Mqtt, out, error,
+                              envelopeIdOut);
+}
+
+std::string mqttSubscribeTopic(const MqttOptions& options) {
+    return options.subscribeTopic.empty() ? options.topic
+                                          : options.subscribeTopic;
+}
+
+Result connectMqttTransport(const MqttOptions& options,
+                            std::shared_ptr<ICloudTransport>* out,
+                            const char* component) {
+    if (!out) {
+        return failure(component, Status::InvalidArgument,
+                       "transport output must not be null");
+    }
+    if (options.topic.empty()) {
+        return failure(component, Status::InvalidArgument,
+                       "mqtt topic must not be empty");
+    }
+
+    auto transport = std::make_shared<MqttCloudTransport>(makeMqttConfig(options));
+    const auto connected = transport->connect();
+    if (!connected.ok()) {
+        return failure(component, Status::ConnectFailed,
+                       errorName(connected.error));
+    }
+
+    *out = std::move(transport);
+    return {};
+}
+
+} // namespace
+
+MqttHandle::MqttHandle(std::shared_ptr<ICloudTransport> impl,
+                       std::string publishTopic,
+                       std::string subscribeTopic)
+    : impl_(std::move(impl)),
+      state_(std::make_shared<State>()),
+      publishTopic_(std::move(publishTopic)),
+      subscribeTopic_(std::move(subscribeTopic)) {
+    if (!impl_) {
+        return;
+    }
+    auto state = state_;
+    impl_->subscribe(subscribeTopic_,
+                     [state](const std::string&, const Bytes& payload) {
+                         const auto decoded = decodeCloudEnvelope(payload);
+                         if (!decoded.ok()) {
+                             ++state->decodeFailures;
+                             return;
+                         }
+                         {
+                             std::lock_guard<std::mutex> lock(
+                                 state->envelopeMutex);
+                             if (!state->seenEnvelopeIds.insert(
+                                      decoded.value.envelopeId)
+                                      .second) {
+                                 return;
+                             }
+                         }
+                         ++state->received;
+                         state->receiveBytes +=
+                             decoded.value.logicalPayload.size();
+                         if (state->dataHandler) {
+                             state->dataHandler(decoded.value.logicalPayload);
+                         }
+                     });
+}
+
+void MqttHandle::setDataHandler(MqttDataHandler handler) {
+    if (state_) {
+        state_->dataHandler = std::move(handler);
+    }
+}
+
+Result MqttHandle::publish(const Bytes& payload) {
+    if (!impl_) {
+        return failure("MqttHandle", Status::NotStarted,
+                       "mqtt handle is empty");
+    }
+
+    Bytes wire;
+    std::string error;
+    std::string envelopeId;
+    if (!encodeMqttMessage(payload, &wire, &error, &envelopeId)) {
+        return failure("MqttHandle", Status::InternalError, error);
+    }
+
+    const auto published = impl_->publish(envelopeId, wire);
+    if (!published.ok()) {
+        const auto status = published.error == ErrorCode::RateLimited
+                                ? Status::Busy
+                                : Status::SendFailed;
+        return failure("MqttHandle", status, published.message);
+    }
+
+    if (state_) {
+        ++state_->published;
+        state_->publishBytes += payload.size();
+    }
+    return {};
+}
+
+Result MqttHandle::publish(const std::string& text) {
+    Bytes payload(text.size());
+    if (!text.empty()) {
+        std::memcpy(payload.data(), text.data(), text.size());
+    }
+    return publish(payload);
+}
+
+MqttStats MqttHandle::stats() const {
+    MqttStats stats;
+    if (state_) {
+        stats.published = state_->published.load();
+        stats.publishBytes = state_->publishBytes.load();
+        stats.received = state_->received.load();
+        stats.receiveBytes = state_->receiveBytes.load();
+        stats.decodeFailures = state_->decodeFailures.load();
+    }
+    if (impl_) {
+        const auto transport = impl_->stats();
+        stats.accepted = transport.accepted;
+        stats.acked = transport.acked;
+        stats.retransmitted = transport.retransmitted;
+        stats.rateLimited = transport.rateLimited;
+        stats.persisted = transport.persisted;
+        stats.expired = transport.expired;
+        stats.queued = transport.queued;
+        stats.inFlight = transport.inFlight;
+        stats.healthy = transport.healthy;
+        stats.latencyMs = transport.latencyMs;
+    }
+    return stats;
+}
+
+bool MqttHandle::healthy() const {
+    return impl_ && impl_->healthy();
+}
+
+Result MqttHandle::close() {
+    if (!impl_) {
+        return failure("MqttHandle", Status::NotStarted,
+                       "mqtt handle is empty");
+    }
+    impl_->close();
+    return {};
+}
+
+ICloudTransport* MqttHandle::raw() const {
+    return impl_ ? impl_.get() : nullptr;
+}
+
+Result SharePanelSdk::startMqttServer(const MqttServerOptions& options,
+                                      MqttServerHandle* out) {
+    if (!out) {
+        return failure("SharePanelSdk", Status::InvalidArgument,
+                       "out must not be null");
+    }
+    *out = MqttServerHandle{};
+
+    std::shared_ptr<ICloudTransport> transport;
+    auto result = connectMqttTransport(options, &transport, "MqttServer");
+    if (!result.ok()) {
+        return result;
+    }
+
+    *out = MqttHandle(std::move(transport), options.topic,
+                      mqttSubscribeTopic(options));
+    return {};
+}
+
+Result SharePanelSdk::connectMqttClient(const MqttClientOptions& options,
+                                        MqttClientHandle* out) {
+    if (!out) {
+        return failure("SharePanelSdk", Status::InvalidArgument,
+                       "out must not be null");
+    }
+    *out = MqttClientHandle{};
+
+    std::shared_ptr<ICloudTransport> transport;
+    auto result = connectMqttTransport(options, &transport, "MqttClient");
+    if (!result.ok()) {
+        return result;
+    }
+
+    *out = MqttHandle(std::move(transport), options.topic,
+                      mqttSubscribeTopic(options));
+    return {};
+}
+
+struct WebSocketHandle::State {
+    WebSocketDataHandler dataHandler;
+    std::mutex envelopeMutex;
+    std::unordered_set<std::string> seenEnvelopeIds;
+    std::atomic<std::uint64_t> published{0};
+    std::atomic<std::uint64_t> publishBytes{0};
+    std::atomic<std::uint64_t> received{0};
+    std::atomic<std::uint64_t> receiveBytes{0};
+    std::atomic<std::uint64_t> decodeFailures{0};
+};
+
+namespace {
+
+CloudTransportConfig makeWebSocketConfig(const WebSocketOptions& options) {
+    CloudTransportConfig config;
+    config.type = CloudProtocol::WebSocket;
+    config.endpoint = options.url;
+    config.topic = options.topic;
+    config.timeoutMs = options.timeoutMs;
+    return config;
+}
+
+std::string webSocketSubscribeTopic(const WebSocketOptions& options) {
+    return options.subscribeTopic.empty() ? options.topic
+                                          : options.subscribeTopic;
+}
+
+bool parseWebSocketListenAddress(const std::string& url,
+                                  std::string* host, quint16* port,
+                                  std::string* error) {
+    const QUrl parsed(QString::fromStdString(url));
+    if (!parsed.isValid() || parsed.host().isEmpty()) {
+        if (error) {
+            *error = "invalid websocket url";
+        }
+        return false;
+    }
+    if (host) {
+        *host = parsed.host().toStdString();
+    }
+    if (port) {
+        const int defaultPort = parsed.scheme() == QStringLiteral("wss") ? 443 : 80;
+        const int value = parsed.port(defaultPort);
+        *port = static_cast<quint16>(value);
+    }
+    return true;
+}
+
+} // namespace
+
+WebSocketHandle::WebSocketHandle(std::shared_ptr<ICloudTransport> client,
+                                 std::shared_ptr<WebSocketCloudServer> server,
+                                 std::string publishTopic,
+                                 std::string subscribeTopic)
+    : client_(std::move(client)),
+      server_(std::move(server)),
+      state_(std::make_shared<State>()),
+      publishTopic_(std::move(publishTopic)),
+      subscribeTopic_(std::move(subscribeTopic)) {
+    auto state = state_;
+
+    if (client_) {
+        client_->subscribe(subscribeTopic_,
+                           [state](const std::string&, const Bytes& payload) {
+                               const auto decoded = decodeCloudEnvelope(payload);
+                               if (!decoded.ok()) {
+                                   ++state->decodeFailures;
+                                   return;
+                               }
+                               {
+                                   std::lock_guard<std::mutex> lock(
+                                       state->envelopeMutex);
+                                   if (!state->seenEnvelopeIds.insert(
+                                            decoded.value.envelopeId)
+                                            .second) {
+                                       return;
+                                   }
+                               }
+                               ++state->received;
+                               state->receiveBytes +=
+                                   decoded.value.logicalPayload.size();
+                               if (state->dataHandler) {
+                                   state->dataHandler(
+                                       decoded.value.logicalPayload);
+                               }
+                           });
+    }
+
+    if (server_) {
+        server_->setDataHandler(
+            [state](const std::string&, const Bytes& payload) {
+                ++state->received;
+                state->receiveBytes += payload.size();
+                const auto decoded = decodeCloudEnvelope(payload);
+                if (!decoded.ok()) {
+                    ++state->decodeFailures;
+                    return;
+                }
+                std::lock_guard<std::mutex> lock(state->envelopeMutex);
+                state->seenEnvelopeIds.insert(decoded.value.envelopeId);
+                if (state->dataHandler) {
+                    state->dataHandler(decoded.value.logicalPayload);
+                }
+            });
+    }
+}
+
+void WebSocketHandle::setDataHandler(WebSocketDataHandler handler) {
+    if (state_) {
+        state_->dataHandler = std::move(handler);
+    }
+}
+
+Result WebSocketHandle::publish(const Bytes& payload) {
+    if (!client_ && !server_) {
+        return failure("WebSocketHandle", Status::NotStarted,
+                       "websocket handle is empty");
+    }
+
+    Bytes wire;
+    std::string error;
+    std::string envelopeId;
+    if (!encodeCloudMessage(payload, TransportType::WebSocket, &wire, &error,
+                            &envelopeId)) {
+        return failure("WebSocketHandle", Status::InternalError, error);
+    }
+
+    CloudPublishResult published;
+    if (client_) {
+        published = client_->publish(envelopeId, wire);
+    } else {
+        if (server_->publish(publishTopic_, wire)) {
+            published.accepted = true;
+            published.error = ErrorCode::Ok;
+        } else {
+            published.error = ErrorCode::InternalError;
+            published.message = "websocket publish failed";
+        }
+    }
+    if (!published.ok()) {
+        const auto status = published.error == ErrorCode::RateLimited
+                                ? Status::Busy
+                                : Status::SendFailed;
+        return failure("WebSocketHandle", status, published.message);
+    }
+
+    if (state_) {
+        ++state_->published;
+        state_->publishBytes += payload.size();
+    }
+    return {};
+}
+
+Result WebSocketHandle::publish(const std::string& text) {
+    Bytes payload(text.size());
+    if (!text.empty()) {
+        std::memcpy(payload.data(), text.data(), text.size());
+    }
+    return publish(payload);
+}
+
+WebSocketStats WebSocketHandle::stats() const {
+    WebSocketStats stats;
+    if (state_) {
+        stats.published = state_->published.load();
+        stats.publishBytes = state_->publishBytes.load();
+        stats.received = state_->received.load();
+        stats.receiveBytes = state_->receiveBytes.load();
+        stats.decodeFailures = state_->decodeFailures.load();
+    }
+
+    if (client_) {
+        const auto transport = client_->stats();
+        stats.accepted = transport.accepted;
+        stats.rejected = transport.rejected;
+        stats.rateLimited = transport.rateLimited;
+        stats.published = transport.published;
+        stats.received = transport.received;
+        stats.healthy = transport.healthy;
+        stats.latencyMs = transport.latencyMs;
+    } else if (server_) {
+        const auto transport = server_->stats();
+        stats.accepted = transport.accepted;
+        stats.rejected = transport.rejected;
+        stats.rateLimited = transport.rateLimited;
+        stats.published = transport.published;
+        stats.received = transport.received;
+        stats.clientCount = server_->clientCount();
+        stats.healthy = transport.healthy;
+        stats.latencyMs = transport.latencyMs;
+    }
+    return stats;
+}
+
+bool WebSocketHandle::healthy() const {
+    return client_ ? client_->healthy() : (server_ && server_->healthy());
+}
+
+int WebSocketHandle::clientCount() const {
+    return server_ ? server_->clientCount() : 0;
+}
+
+Result WebSocketHandle::close() {
+    if (client_) {
+        client_->close();
+        return {};
+    }
+    if (server_) {
+        server_->close();
+        return {};
+    }
+    return failure("WebSocketHandle", Status::NotStarted,
+                   "websocket handle is empty");
+}
+
+Result SharePanelSdk::startWebSocketServer(const WebSocketServerOptions& options,
+                                           WebSocketServerHandle* out) {
+    if (!out) {
+        return failure("SharePanelSdk", Status::InvalidArgument,
+                       "out must not be null");
+    }
+    *out = WebSocketServerHandle{};
+
+    std::string host;
+    quint16 port = 0;
+    std::string error;
+    if (!parseWebSocketListenAddress(options.url, &host, &port, &error)) {
+        return failure("SharePanelSdk", Status::InvalidArgument, error);
+    }
+    if (options.topic.empty()) {
+        return failure("SharePanelSdk", Status::InvalidArgument,
+                       "websocket topic must not be empty");
+    }
+
+    auto server = std::make_shared<WebSocketCloudServer>();
+    server->setMaxFrameBytes(options.maxFrameBytes);
+    if (!server->listen(host, port, options.maxClients)) {
+        return failure("SharePanelSdk", Status::ConnectFailed,
+                       "websocket server listen failed");
+    }
+
+    *out = WebSocketHandle(nullptr, server, options.topic,
+                           webSocketSubscribeTopic(options));
+    return {};
+}
+
+Result SharePanelSdk::connectWebSocketClient(
+    const WebSocketClientOptions& options, WebSocketClientHandle* out) {
+    if (!out) {
+        return failure("SharePanelSdk", Status::InvalidArgument,
+                       "out must not be null");
+    }
+    *out = WebSocketClientHandle{};
+    if (options.topic.empty()) {
+        return failure("SharePanelSdk", Status::InvalidArgument,
+                       "websocket topic must not be empty");
+    }
+
+    auto client =
+        std::make_shared<WebSocketCloudTransport>(makeWebSocketConfig(options));
+    const auto connected = client->connect();
+    if (!connected.ok()) {
+        return failure("SharePanelSdk", Status::ConnectFailed,
+                       errorName(connected.error));
+    }
+
+    *out = WebSocketHandle(client, nullptr, options.topic,
+                           webSocketSubscribeTopic(options));
+    return {};
 }
 
 const char* SharePanelSdk::version() {
@@ -687,6 +1323,8 @@ Result SharePanelSdk::startTcpServer(const TcpServerOptions& options,
     server->setMaxFrameBytes(options.maxFrameBytes);
     server->setMaxPendingFramesPerClient(options.maxPendingFramesPerClient);
     server->setMaxPendingBytesPerClient(options.maxPendingBytesPerClient);
+    server->setHeartbeatReplyEnabled(options.heartbeatReplyEnabled);
+    server->setHeartbeatReplySuffix(options.heartbeatReplySuffix);
     if (options.dataHandler) {
         server->setDataHandler(
             [handler = options.dataHandler](quint64 clientId,
@@ -729,6 +1367,17 @@ Result SharePanelSdk::connectTcpClient(const TcpClientOptions& options,
     client->setErrorHandler(
         makeTcpErrorHandler("TcpClient", options.errorHandler));
     client->setRejectHandler(makeTcpRejectHandler(options.rejectHandler));
+    client->setHeartbeatOptions(toTcpHeartbeat(options.heartbeat));
+    if (options.heartbeatHandler) {
+        auto heartbeatHandler = options.heartbeatHandler;
+        client->setHeartbeatHandler(
+            [heartbeatHandler](TcpHeartbeatStatus status,
+                               const Bytes& payload, std::uint64_t rttUs,
+                               std::uint32_t missed) {
+                heartbeatHandler(toSdkHeartbeatStatus(status), payload, rttUs,
+                                 missed);
+            });
+    }
     if (!client->connectTo(options.host, options.port)) {
         return failure("TcpClient", Status::ConnectFailed,
                        "tcp client connect failed");

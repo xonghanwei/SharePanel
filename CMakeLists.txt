@@ -9,7 +9,7 @@ set(CMAKE_AUTOMOC OFF)
 set(CMAKE_AUTOUIC OFF)
 set(CMAKE_AUTORCC OFF)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Network Widgets Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Network WebSockets Widgets Test)
 
 include(CMakePackageConfigHelpers)
 
@@ -78,6 +78,7 @@ target_link_libraries(SharePanelNet
         SharePanelCore
         Qt6::Core
         Qt6::Network
+        Qt6::WebSockets
 )
 
 add_library(SharePanelSdk STATIC
@@ -95,6 +96,7 @@ target_link_libraries(SharePanelSdk
         SharePanelCore
         Qt6::Core
         Qt6::Network
+        Qt6::WebSockets
 )
 
 add_executable(SharePanelTestUI
@@ -141,6 +143,27 @@ target_link_libraries(SharePanelLoadProbeTcp
         SharePanelNet
         Qt6::Core
         Qt6::Network
+)
+
+add_executable(SharePanelLoadProbeMqtt
+    tools/load_probe_mqtt/main.cpp
+)
+target_link_libraries(SharePanelLoadProbeMqtt
+    PRIVATE
+        SharePanelSdk
+        Qt6::Core
+        Qt6::Network
+)
+
+add_executable(SharePanelLoadProbeWebSocket
+    tools/load_probe_websocket/main.cpp
+)
+target_link_libraries(SharePanelLoadProbeWebSocket
+    PRIVATE
+        SharePanelSdk
+        Qt6::Core
+        Qt6::Network
+        Qt6::WebSockets
 )
 
 install(TARGETS SharePanelCore SharePanelNet SharePanelSdk

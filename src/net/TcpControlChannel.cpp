@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <deque>
 #include <utility>
@@ -83,6 +84,50 @@ bool decodeTcpRejectPayload(const QByteArray& payload, std::string& reason) {
     return true;
 }
 
+std::uint64_t nowUs() {
+    using clock = std::chrono::steady_clock;
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            clock::now().time_since_epoch())
+            .count());
+}
+
+QByteArray encodeTcpHeartbeatPayload(const QByteArray& body) {
+    QByteArray payload(kTcpHeartbeatRequestMagic);
+    payload.append(body);
+    return payload;
+}
+
+bool decodeTcpHeartbeatPayload(const QByteArray& payload, QByteArray& body) {
+    const QByteArray magic(kTcpHeartbeatRequestMagic);
+    if (!payload.startsWith(magic)) {
+        return false;
+    }
+    body = payload.mid(magic.size());
+    return true;
+}
+
+QByteArray encodeTcpHeartbeatReplyPayload(const QByteArray& body,
+                                          const QByteArray& suffix) {
+    QByteArray payload(kTcpHeartbeatReplyMagic);
+    payload.append(body);
+    payload.append(suffix);
+    return payload;
+}
+
+bool decodeTcpHeartbeatReplyPayload(const QByteArray& payload,
+                                    const QByteArray& suffix,
+                                    QByteArray& body) {
+    const QByteArray magic(kTcpHeartbeatReplyMagic);
+    if (!payload.startsWith(magic) || payload.size() < magic.size() + suffix.size() ||
+        !payload.endsWith(suffix)) {
+        return false;
+    }
+    body = payload.mid(magic.size(),
+                       payload.size() - magic.size() - suffix.size());
+    return true;
+}
+
 class TcpServerChannelPrivate final : public QObject {
 public:
     explicit TcpServerChannelPrivate(QObject* parent)
@@ -115,6 +160,8 @@ public:
     bool flushScheduled = false;
     TcpDataHandler dataHandler;
     TcpErrorHandler errorHandler;
+    bool heartbeatReplyEnabled = true;
+    QByteArray heartbeatReplySuffix = QByteArray("!!");
 
     void reportError(const QString& message) {
         if (errorHandler) {
@@ -180,6 +227,20 @@ public:
             }
             const QByteArray payload = buffer.mid(4, static_cast<qsizetype>(length));
             buffer.remove(0, static_cast<qsizetype>(4 + length));
+
+            QByteArray heartbeatBody;
+            if (decodeTcpHeartbeatPayload(payload, heartbeatBody)) {
+                if (heartbeatReplyEnabled) {
+                    enqueueFrame(socket, TcpFrame::encode(
+                                             encodeTcpHeartbeatReplyPayload(
+                                                 heartbeatBody,
+                                                 heartbeatReplySuffix)));
+                }
+                continue;
+            }
+            if (payload.startsWith(kTcpHeartbeatReplyMagic)) {
+                continue;
+            }
             if (dataHandler) {
                 dataHandler(id, payload);
             }
@@ -328,6 +389,22 @@ void TcpServerChannel::setErrorHandler(TcpErrorHandler handler) {
     d_->errorHandler = std::move(handler);
 }
 
+void TcpServerChannel::setHeartbeatReplyEnabled(bool enabled) {
+    d_->heartbeatReplyEnabled = enabled;
+}
+
+bool TcpServerChannel::heartbeatReplyEnabled() const {
+    return d_->heartbeatReplyEnabled;
+}
+
+void TcpServerChannel::setHeartbeatReplySuffix(const Bytes& suffix) {
+    d_->heartbeatReplySuffix = bytesToQByteArray(suffix);
+}
+
+Bytes TcpServerChannel::heartbeatReplySuffix() const {
+    return qByteArrayToBytes(d_->heartbeatReplySuffix);
+}
+
 void TcpServerChannel::setMaxFrameBytes(quint32 maxBytes) {
     d_->maxFrameBytes = maxBytes == 0 ? kDefaultMaxFrameBytes : maxBytes;
 }
@@ -371,7 +448,11 @@ std::size_t TcpServerChannel::pendingWriteBytes() const {
 class TcpClientChannelPrivate final : public QObject {
 public:
     explicit TcpClientChannelPrivate(QObject* parent)
-        : QObject(parent), maxFrameBytes(kDefaultMaxFrameBytes) {}
+        : QObject(parent), maxFrameBytes(kDefaultMaxFrameBytes) {
+        heartbeatTimer.setTimerType(Qt::PreciseTimer);
+        connect(&heartbeatTimer, &QTimer::timeout, this,
+                [this]() { checkHeartbeat(); });
+    }
 
     QTcpSocket socket;
     QByteArray buffer;
@@ -381,11 +462,130 @@ public:
     TcpDataHandler dataHandler;
     TcpErrorHandler errorHandler;
     TcpRejectHandler rejectHandler;
+    QTimer heartbeatTimer;
+    TcpHeartbeatOptions heartbeatOptions;
+    TcpHeartbeatHandler heartbeatHandler;
+    std::uint64_t lastBusinessSendUs = 0;
+    std::uint64_t lastHeartbeatSendUs = 0;
+    std::uint64_t lastHeartbeatReplyUs = 0;
+    std::uint64_t lastHeartbeatRttUs = 0;
+    std::uint32_t missedHeartbeats = 0;
+    bool heartbeatTimeoutNotified = false;
 
     void reportError(const QString& message) {
         if (errorHandler) {
             errorHandler(message.toStdString());
         }
+    }
+
+    bool isConnected() const {
+        return socket.state() == QAbstractSocket::ConnectedState;
+    }
+
+    void applyHeartbeatTimer() {
+        if (heartbeatOptions.enabled && isConnected()) {
+            heartbeatTimer.start(1000);
+        } else {
+            heartbeatTimer.stop();
+        }
+    }
+
+    void resetHeartbeatState() {
+        lastBusinessSendUs = 0;
+        lastHeartbeatSendUs = 0;
+        lastHeartbeatReplyUs = 0;
+        lastHeartbeatRttUs = 0;
+        missedHeartbeats = 0;
+        heartbeatTimeoutNotified = false;
+    }
+
+    void touchBusinessSend() {
+        if (isConnected()) {
+            lastBusinessSendUs = nowUs();
+        }
+    }
+
+    void checkHeartbeat() {
+        if (!heartbeatOptions.enabled || !isConnected() || rejected.load()) {
+            return;
+        }
+        const auto currentUs = nowUs();
+        auto anchorUs = std::max(lastBusinessSendUs, lastHeartbeatSendUs);
+        if (anchorUs == 0) {
+            anchorUs = currentUs;
+            lastBusinessSendUs = currentUs;
+        }
+        const auto dueUs = anchorUs +
+            static_cast<std::uint64_t>(heartbeatOptions.intervalMs) * 1000ull;
+        if (currentUs >= dueUs) {
+            sendHeartbeatNow();
+        }
+    }
+
+    bool sendHeartbeatNow() {
+        if (!isConnected() || rejected.load()) {
+            return false;
+        }
+
+        const QByteArray payload = encodeTcpHeartbeatPayload(
+            bytesToQByteArray(heartbeatOptions.payload));
+        const QByteArray frame = TcpFrame::encode(payload);
+        if (socket.write(frame) != static_cast<qint64>(frame.size())) {
+            return false;
+        }
+        socket.flush();
+
+        const auto sentUs = nowUs();
+        const auto previousSendUs = lastHeartbeatSendUs;
+        lastHeartbeatSendUs = sentUs;
+        if (previousSendUs != 0 && lastHeartbeatReplyUs < previousSendUs) {
+            const auto missed = ++missedHeartbeats;
+            if (missed >= heartbeatOptions.timeoutMultiplier &&
+                !heartbeatTimeoutNotified) {
+                heartbeatTimeoutNotified = true;
+                if (heartbeatHandler) {
+                    heartbeatHandler(TcpHeartbeatStatus::Timeout, Bytes{}, 0,
+                                     missed);
+                }
+            }
+        }
+        return true;
+    }
+
+    void handleHeartbeatReply(const QByteArray& payload,
+                              std::uint64_t receiveUs) {
+        const QByteArray suffix = bytesToQByteArray(heartbeatOptions.replySuffix);
+        QByteArray body;
+        if (!decodeTcpHeartbeatReplyPayload(payload, suffix, body)) {
+            return;
+        }
+
+        const auto sentUs = lastHeartbeatSendUs;
+        const auto rttUs = sentUs == 0 || receiveUs < sentUs
+                               ? 0
+                               : receiveUs - sentUs;
+        lastHeartbeatReplyUs = receiveUs;
+        lastHeartbeatRttUs = rttUs;
+        missedHeartbeats = 0;
+        heartbeatTimeoutNotified = false;
+
+        if (heartbeatHandler) {
+            heartbeatHandler(TcpHeartbeatStatus::Reply,
+                             qByteArrayToBytes(body), rttUs, 0);
+        }
+    }
+
+    TcpHeartbeatState heartbeatState() const {
+        TcpHeartbeatState state;
+        state.enabled = heartbeatOptions.enabled;
+        state.alive = state.enabled && isConnected() &&
+                      lastHeartbeatSendUs != 0 &&
+                      lastHeartbeatReplyUs >= lastHeartbeatSendUs;
+        state.lastSentUs = lastHeartbeatSendUs;
+        state.lastReplyUs = lastHeartbeatReplyUs;
+        state.lastRttUs = lastHeartbeatRttUs;
+        state.missed = missedHeartbeats;
+        return state;
     }
 
     void onReadyRead() {
@@ -416,6 +616,11 @@ public:
                 return;
             }
 
+            if (payload.startsWith(kTcpHeartbeatReplyMagic)) {
+                handleHeartbeatReply(payload, nowUs());
+                continue;
+            }
+
             if (dataHandler) {
                 dataHandler(0, payload);
             }
@@ -437,11 +642,14 @@ bool TcpClientChannel::connectTo(const std::string& host, quint16 port) {
     d_->buffer.clear();
     d_->rejected.store(false);
     d_->rejectionReason.clear();
+    d_->resetHeartbeatState();
+    d_->heartbeatTimer.stop();
     d_->socket.connectToHost(QString::fromStdString(host), port);
     if (!d_->socket.waitForConnected(3000)) {
         d_->reportError(d_->socket.errorString());
         return false;
     }
+    d_->applyHeartbeatTimer();
     return true;
 }
 
@@ -451,6 +659,7 @@ bool TcpClientChannel::send(const QByteArray& bytes) {
     }
     d_->socket.write(TcpFrame::encode(bytes));
     d_->socket.flush();
+    d_->touchBusinessSend();
     return true;
 }
 
@@ -460,6 +669,7 @@ bool TcpClientChannel::broadcast(const QByteArray& bytes) {
 
 void TcpClientChannel::close() {
     if (d_) {
+        d_->heartbeatTimer.stop();
         d_->socket.abort();
         d_->buffer.clear();
     }
@@ -475,6 +685,33 @@ void TcpClientChannel::setErrorHandler(TcpErrorHandler handler) {
 
 void TcpClientChannel::setRejectHandler(TcpRejectHandler handler) {
     d_->rejectHandler = std::move(handler);
+}
+
+void TcpClientChannel::setHeartbeatOptions(const TcpHeartbeatOptions& options) {
+    TcpHeartbeatOptions normalized = options;
+    normalized.intervalMs =
+        std::max<std::uint32_t>(normalized.intervalMs,
+                                kMinHeartbeatIntervalMs);
+    normalized.timeoutMultiplier = std::max<std::uint32_t>(
+        normalized.timeoutMultiplier, 1);
+    d_->heartbeatOptions = std::move(normalized);
+    d_->applyHeartbeatTimer();
+}
+
+TcpHeartbeatOptions TcpClientChannel::heartbeatOptions() const {
+    return d_->heartbeatOptions;
+}
+
+void TcpClientChannel::setHeartbeatHandler(TcpHeartbeatHandler handler) {
+    d_->heartbeatHandler = std::move(handler);
+}
+
+bool TcpClientChannel::sendHeartbeatNow() {
+    return d_->sendHeartbeatNow();
+}
+
+TcpHeartbeatState TcpClientChannel::heartbeatState() const {
+    return d_->heartbeatState();
 }
 
 void TcpClientChannel::setMaxFrameBytes(quint32 maxBytes) {
