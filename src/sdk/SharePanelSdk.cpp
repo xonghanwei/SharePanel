@@ -528,6 +528,20 @@ Bytes TcpServerHandle::heartbeatReplySuffix() const {
     return impl_ ? impl_->heartbeatReplySuffix() : Bytes{};
 }
 
+Result TcpServerHandle::sendTo(std::uint64_t clientId, const Bytes& payload) {
+    if (!impl_) {
+        return failure("TcpServerHandle", Status::NotStarted,
+                       "tcp server handle is empty");
+    }
+    if (!impl_->sendToClient(static_cast<quint64>(clientId),
+                             bytesToQByteArray(payload))) {
+        return failure("TcpServerHandle", Status::InvalidArgument,
+                       "tcp client " + std::to_string(clientId) +
+                           " is not connected");
+    }
+    return {};
+}
+
 Result TcpServerHandle::broadcast(const Bytes& payload) {
     if (!impl_) {
         return failure("TcpServerHandle", Status::NotStarted,

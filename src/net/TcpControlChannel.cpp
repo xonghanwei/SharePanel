@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QMutex>
 #include <QPointer>
+#include <QThread>
 #include <QTimer>
 
 namespace sc {
@@ -325,6 +326,15 @@ public:
         }
     }
 
+    bool writeToClient(quint64 clientId, const QByteArray& frame) {
+        auto it = sockets.find(clientId);
+        if (it == sockets.end() || !it.value()) {
+            return false;
+        }
+        enqueueFrame(it.value(), frame);
+        return true;
+    }
+
     std::size_t totalPendingBytes() const {
         std::size_t total = 0;
         for (auto it = pendingByteCounts.constBegin();
@@ -362,6 +372,21 @@ bool TcpServerChannel::broadcast(const QByteArray& bytes) {
     QMetaObject::invokeMethod(d_.get(), [this, frame]() { d_->writeAll(frame); },
                               Qt::QueuedConnection);
     return true;
+}
+
+bool TcpServerChannel::sendToClient(quint64 clientId, const QByteArray& bytes) {
+    const QByteArray frame = TcpFrame::encode(bytes);
+    if (QThread::currentThread() == d_->thread()) {
+        return d_->writeToClient(clientId, frame);
+    }
+
+    bool accepted = false;
+    QMetaObject::invokeMethod(d_.get(),
+                              [this, clientId, frame, &accepted]() {
+                                  accepted = d_->writeToClient(clientId, frame);
+                              },
+                              Qt::BlockingQueuedConnection);
+    return accepted;
 }
 
 void TcpServerChannel::close() {

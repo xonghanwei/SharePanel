@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 文档名称 | SHarePanel S/C 通讯框架开发文档 |
-| 版本 | v1.35 |
+| 版本 | v1.36 |
 | 日期 | 2026-12-02 |
 | 状态 | 基线稿 |
 | 适用范围 | 局域网 S/C 通讯、云同步、多平台客户端、高密度必达验收 |
@@ -158,6 +158,7 @@
 | FR-054 | SDK MQTT 客户端/服务端 | P0 | SDK 暴露 MQTT 发布/订阅句柄，复用云传输与信封模型，支持收发密度验证 |
 | FR-055 | MQTT QoS1 必达机制 | P0 | PUBACK、in-flight 窗口、持久化重投、退避重试和背压拒绝 |
 | FR-056 | SDK WebSocket 客户端/服务端 | P0 | WebSocket 发布订阅句柄、服务端广播、35 终端 25ms 密度验证 |
+| FR-057 | TCP 服务端定向单播 | P0 | 服务端按 clientId 向指定 TCP 客户端发送，SDK 暴露 Result 接口并验证只对目标送达 |
 
 ---
 
@@ -1430,7 +1431,7 @@ ClientGuid = SHA256(canonicalString)
 | Core | `CloudEnvelope` | 完成 | 云端消息编解码，头部与整体 CRC32C、版本和长度校验 |
 | Core | `DataTransformChain`、`RleTransform`、`NullCipher` | 完成 | 云消息变换链；`NullCipher` 仅占位，不提供安全性 |
 | Persistence | `FileOutboxInbox` | 完成 | 云消息 outbox/inbox，原子写入与幂等记录 |
-| Transport | `TcpControlChannel` | 完成 | 4 字节大端长度帧、服务端广播、客户端发送 |
+| Transport | `TcpControlChannel` | 完成 | 4 字节大端长度帧、服务端全广播/定向单播、客户端发送 |
 | Transport | `UdpDataChannel` | 完成 | 既有 UDP 数据面，保留原分片/重组与转发流程 |
 | Cloud | `LoopbackCloudTransport` | 完成 | 本地闭环、主题前缀匹配和后备切换测试 |
 | Cloud | `HttpCloudTransport` | 完成 | HTTP POST 发布、请求头、超时与状态码判定 |
@@ -3325,6 +3326,27 @@ $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
 4. WebSocket 接入符合现有 `ICloudTransport + CloudEnvelope + SDK Handle` 设计。
 5. 当前仍不支持 WebSocket 分片帧、permessage-deflate 扩展和业务鉴权；如需可继续在现有分层上扩展。
 
+## 10.29 TCP 服务端定向单播
+
+本节落实 `FR-057`。此前 TCP 服务端 `send()` 与 `broadcast()` 等价，只能向所有连接扇出；本次补齐服务端到指定客户端的单播接口。
+
+### 10.29.1 接口与行为
+
+1. 底层：`TcpServerChannel::sendToClient(quint64 clientId, const QByteArray& bytes)`。
+2. SDK：`TcpServerHandle::sendTo(std::uint64_t clientId, const Bytes& payload)`。
+3. `clientId` 来自服务端 `TcpDataHandler` 的第一个参数，由服务端为每条连接分配，连接断开后失效。
+4. 发送时按 `clientId` 查找 socket，复用逐 socket 写队列、`enqueueFrame()` 和背压隔离，不经过广播路径。
+5. 目标不存在或连接已断开时底层返回 `false`，SDK 返回 `Status::InvalidArgument`，不会投递给其他客户端。
+6. 跨线程调用通过 `BlockingQueuedConnection` 切换回 socket 所属线程，避免跨线程操作 `QTcpSocket`。
+
+### 10.29.2 验证结果
+
+1. `testTcpServerSendToClient()` 验证两台客户端在线时，只有目标客户端收到单播帧，另一台接收为空，且无效 `clientId` 返回失败。
+2. `testTcpSdkServerSendTo()` 验证 SDK 句柄按服务端回调中的 `clientId` 定向回包，另一台客户端未收到，且无效目标返回失败状态。
+3. `sdk_tcp_unicast` 示例演示来源客户端回包，目标名已加入 `examples/sdk/CMakeLists.txt`。
+4. `SDK_USAGE.md` 已补充接口、错误语义、示例清单和预期输出。
+5. Qt MinGW 全量构建通过；`ctest --test-dir build-mingw` 为 `1/1` 通过；示例实际输出仅来源客户端收到 `hello tcp unicast`。
+
 ---
 
 # 11. 开发计划与要求
@@ -3410,6 +3432,7 @@ $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
 | FR-041 | Net/LoadProbe | M7 | 256B/512B/1KB × 3 轮多载荷压测、10.13 |
 | FR-042 | Net/LoadProbe | M7 | 25ms 间隔 35 客户端稳定性测算、10.14 |
 | FR-043 | Net/LocalClient/LoadProbe | M4/M7 | 接收队列、处理线程、单调时钟 pacing、10.15 |
+| FR-057 | Net/TcpControlChannel/SDK | M3/M5 | testTcpServerSendToClient、testTcpSdkServerSendTo、sdk_tcp_unicast |
 | FR-011/028/029/030 | Acceptance | M4/M7 | TC-A-001~012、D0~D5 |
 | FR-004~008 | Transport/Routing | M3 | TC-I-001~011 |
 | FR-009~012 | Reliability/Flow | M4 | D2/D3/D4 |
@@ -3476,3 +3499,4 @@ $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
 | v1.18 | 2026-11-30 | 新增 FR-041 35 客户端多载荷多轮压力测试：256B/512B/1KB 各 3 轮，单线程与多线程 pacing 对照；明确严格必达建议 256B、512B 为近必达实用上限、1KB 不建议用于 35 客户端 |
 | v1.19 | 2026-11-30 | 新增 FR-042 25ms 间隔稳定性测算：35 客户端、256B/512B/1KB 各 3 轮；多线程 pacing 三种载荷均 3/3 轮 100% 送达，平均间隔约 28ms；单线程 256B 稳定、512B 偶发抖动、1KB 不稳定 |
 | v1.20 | 2026-11-30 | 新增 FR-043 客户端收发解耦：UDP 回调改为入队，新增处理线程、队列溢出保护、原子连接状态与优先权锁；多线程 pacing 改为单调时钟截止时间，平均间隔改善到约 25.5ms；MinGW/MSVC 编译与测试通过 |
+| v1.36 | 2026-12-02 | 新增 FR-057：TCP 服务端按 `clientId` 定向单播；底层增加 `sendToClient`，SDK 增加 `TcpServerHandle::sendTo`；补充单播单测、示例和文档；使用 Qt MinGW 构建与测试验证 |

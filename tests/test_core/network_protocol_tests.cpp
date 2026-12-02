@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cassert>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -15,6 +16,7 @@
 #include "SharePanel/Net/LocalClient.h"
 #include "SharePanel/Net/LocalServer.h"
 #include "SharePanel/Net/TcpControlChannel.h"
+#include "SharePanel/SDK/SharePanelSdk.h"
 
 namespace sc::tests {
 namespace {
@@ -131,6 +133,18 @@ void pumpEvents(int ms) {
     }
 }
 
+std::string bytesText(const Bytes& bytes) {
+    return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
+void waitUntil(const std::function<bool()>& condition, int timeoutMs) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!condition() && timer.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+}
+
 void testTcpClientLimitAndReject() {
     TcpServerChannel server;
     assert(server.maxClientCount() == kMaxClientCount);
@@ -187,6 +201,112 @@ void testTcpSlowClientIsolation() {
     assert(server.slowClientDisconnectCount() >= 1);
     pumpEvents(150);
     assert(server.clientCount() == 0);
+}
+
+void testTcpServerSendToClient() {
+    TcpServerChannel server;
+    std::atomic<quint64> senderId{0};
+    server.setDataHandler([&senderId](quint64 clientId,
+                                      const QByteArray& payload) {
+        if (payload == QByteArray("ping")) {
+            senderId.store(clientId);
+        }
+    });
+    assert(server.start(0));
+
+    TcpClientChannel alice;
+    TcpClientChannel bob;
+    QByteArray aliceReceived;
+    QByteArray bobReceived;
+    alice.setDataHandler(
+        [&aliceReceived](quint64, const QByteArray& payload) {
+            aliceReceived = payload;
+        });
+    bob.setDataHandler([&bobReceived](quint64, const QByteArray& payload) {
+        bobReceived = payload;
+    });
+
+    assert(alice.connectTo("127.0.0.1", server.serverPort()));
+    assert(bob.connectTo("127.0.0.1", server.serverPort()));
+    pumpEvents(50);
+    assert(server.clientCount() == 2);
+
+    assert(alice.send(QByteArray("ping")));
+    waitUntil([&senderId]() { return senderId.load() != 0; }, 1000);
+    assert(senderId.load() != 0);
+
+    assert(server.sendToClient(senderId.load(), QByteArray("unicast")));
+    pumpEvents(200);
+    assert(aliceReceived == QByteArray("unicast"));
+    assert(bobReceived.isEmpty());
+    assert(!server.sendToClient(9999999, QByteArray("missing")));
+
+    alice.close();
+    bob.close();
+    server.close();
+}
+
+void testTcpSdkServerSendTo() {
+    using namespace sc::sdk;
+
+    TcpServerHandle server;
+    TcpServerOptions serverOptions;
+    serverOptions.port = 19403;
+    std::atomic<std::uint64_t> senderId{0};
+    bool unicastResult = false;
+    serverOptions.dataHandler =
+        [&server, &senderId, &unicastResult](std::uint64_t clientId,
+                                             const Bytes& payload) {
+            if (bytesText(payload) != "ping") {
+                return;
+            }
+            senderId.store(clientId);
+            const sdk::Result result =
+                server.sendTo(clientId, SharePanelSdk::makePayload(
+                                            std::string("sdk unicast")));
+            unicastResult = result.ok();
+        };
+
+    const sdk::Result started =
+        SharePanelSdk::startTcpServer(serverOptions, &server);
+    assert(started.ok());
+
+    TcpClientOptions aliceOptions;
+    aliceOptions.port = serverOptions.port;
+    TcpClientOptions bobOptions;
+    bobOptions.port = serverOptions.port;
+    std::string aliceReceived;
+    std::string bobReceived;
+    aliceOptions.dataHandler =
+        [&aliceReceived](std::uint64_t, const Bytes& payload) {
+            aliceReceived = bytesText(payload);
+        };
+    bobOptions.dataHandler =
+        [&bobReceived](std::uint64_t, const Bytes& payload) {
+            bobReceived = bytesText(payload);
+        };
+
+    TcpClientHandle alice;
+    TcpClientHandle bob;
+    assert(SharePanelSdk::connectTcpClient(aliceOptions, &alice).ok());
+    assert(SharePanelSdk::connectTcpClient(bobOptions, &bob).ok());
+    pumpEvents(50);
+    assert(server.stats().clientCount == 2);
+
+    assert(alice.send(SharePanelSdk::makePayload(std::string("ping"))).ok());
+    waitUntil([&senderId]() { return senderId.load() != 0; }, 1000);
+    assert(senderId.load() != 0);
+    pumpEvents(200);
+
+    assert(unicastResult);
+    assert(aliceReceived == "sdk unicast");
+    assert(bobReceived.empty());
+    assert(!server.sendTo(9999999, SharePanelSdk::makePayload(
+                                       std::string("missing"))).ok());
+
+    alice.close();
+    bob.close();
+    assert(server.close().ok());
 }
 
 void testTcpHeartbeatReply() {
@@ -308,6 +428,8 @@ void runNetworkProtocolTests() {
     testFactoryAndUnsupported();
     testTcpClientLimitAndReject();
     testTcpSlowClientIsolation();
+    testTcpServerSendToClient();
+    testTcpSdkServerSendTo();
     testTcpHeartbeatReply();
     testHeartbeatReply();
 

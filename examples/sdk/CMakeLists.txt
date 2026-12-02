@@ -2,6 +2,7 @@ set(SHAREPANEL_SDK_EXAMPLES
     sdk_udp_unicast
     sdk_udp_broadcast
     sdk_tcp_fanout
+    sdk_tcp_unicast
     sdk_tcp_limit
     sdk_unified_log
     sdk_heartbeat

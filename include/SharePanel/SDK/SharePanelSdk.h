@@ -503,6 +503,7 @@ public:
     bool heartbeatReplyEnabled() const;
     void setHeartbeatReplySuffix(const Bytes& suffix);
     Bytes heartbeatReplySuffix() const;
+    Result sendTo(std::uint64_t clientId, const Bytes& payload);
     Result broadcast(const Bytes& payload);
     Result close();
     TcpServerStats stats() const;

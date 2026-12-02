@@ -20,7 +20,7 @@
 | 层次 | 组件 | 职责 |
 |---|---|---|
 | SDK 门面层 | `SharePanelSdk`、`ServerHandle`、`ClientHandle`、`TcpServerHandle`、`TcpClientHandle` | 对外暴露统一 API、配置结构、结果类型和句柄 |
-| 网络层 | `LocalServer`、`LocalClient`、`TcpServerChannel`、`TcpClientChannel` | UDP 服务端/客户端、TCP 全广播通道、准入与拒绝 |
+| 网络层 | `LocalServer`、`LocalClient`、`TcpServerChannel`、`TcpClientChannel` | UDP 服务端/客户端、TCP 全广播与定向单播通道、准入与拒绝 |
 | 核心层 | `ProtocolCodec`、`BusinessPayloadCodec`、`Message`、`MetricsCollector` | 消息编解码、业务载荷封装、指标统计 |
 | 支撑层 | `identity`、`flow`、`persistence`、`forward`、`load` | 身份生成、优先级、持久化、转发与负荷编解码 |
 
@@ -28,7 +28,7 @@
 
 - 启动/停止 UDP 服务端。
 - 创建 UDP 客户端，支持单播、广播、ACK/NACK、优先级和分组。
-- 启动/关闭 TCP 服务端全广播通道。
+- 启动/关闭 TCP 服务端全广播通道，并按服务端分配的 `clientId` 定向单播。
 - 创建 TCP 客户端，支持显式拒绝状态与原因查询。
 - 创建业务载荷、编码/解码完整消息。
 - 注入使用者自定义载荷数据集编解码器，支持自定义通讯格式。
@@ -319,6 +319,7 @@ struct Result {
 examples/sdk/sdk_udp_unicast.cpp
 examples/sdk/sdk_udp_broadcast.cpp
 examples/sdk/sdk_tcp_fanout.cpp
+examples/sdk/sdk_tcp_unicast.cpp
 examples/sdk/sdk_tcp_limit.cpp
 ```
 
@@ -328,6 +329,7 @@ examples/sdk/sdk_tcp_limit.cpp
 sdk_udp_unicast
 sdk_udp_broadcast
 sdk_tcp_fanout
+sdk_tcp_unicast
 sdk_tcp_limit
 ```
 
@@ -636,6 +638,37 @@ tcp server clients=2 rejected=0 slowDisconnects=0
 ```
 
 效果说明：TCP 服务端收到 client 1 的帧后广播给所有连接，client 2 收到相同载荷。
+
+### 6.3.1 TCP 服务端定向单播
+
+服务端 `TcpDataHandler` 收到的 `clientId` 是该连接在服务端内的唯一编号，可用于定向回包：
+
+```cpp
+serverOptions.dataHandler = [&server](std::uint64_t clientId,
+                                      const sc::Bytes& payload) {
+    auto result = server.sendTo(clientId, payload);
+    if (!result.ok()) {
+        std::cerr << "sendTo failed: " << result.message << std::endl;
+    }
+};
+```
+
+底层接口为 `TcpServerChannel::sendToClient(quint64 clientId, const QByteArray& bytes)`；SDK 接口为 `TcpServerHandle::sendTo(std::uint64_t clientId, const Bytes& payload)`。目标连接不存在时返回 `Status::InvalidArgument`，不会投递给其他客户端。
+
+可运行示例：
+
+```text
+examples/sdk/sdk_tcp_unicast.cpp
+sdk_tcp_unicast
+```
+
+预期输出只出现来源客户端回包：
+
+```text
+server received from client 1: hello tcp unicast
+server sendTo result=Ok
+alice received: hello tcp unicast
+```
 
 ### 6.4 进阶用法：TCP 客户端上限与显式拒绝
 

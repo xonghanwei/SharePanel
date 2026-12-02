@@ -83,6 +83,11 @@ public:
     virtual bool connectTo(const std::string& host, quint16 port) = 0;
     virtual bool send(const QByteArray& bytes) = 0;
     virtual bool broadcast(const QByteArray& bytes) = 0;
+    virtual bool sendToClient(quint64 clientId, const QByteArray& bytes) {
+        Q_UNUSED(clientId);
+        Q_UNUSED(bytes);
+        return false;
+    }
     virtual void close() = 0;
 
     virtual void setDataHandler(TcpDataHandler handler) = 0;
@@ -90,6 +95,9 @@ public:
 
     bool send(const Bytes& bytes) { return send(bytesToQByteArray(bytes)); }
     bool broadcast(const Bytes& bytes) { return broadcast(bytesToQByteArray(bytes)); }
+    bool sendToClient(quint64 clientId, const Bytes& bytes) {
+        return sendToClient(clientId, bytesToQByteArray(bytes));
+    }
 };
 
 class TcpServerChannelPrivate;
@@ -99,10 +107,13 @@ public:
     explicit TcpServerChannel(QObject* parent = nullptr);
     ~TcpServerChannel() override;
 
+    using ITcpControlChannel::sendToClient;
+
     bool start(quint16 port) override;
     bool connectTo(const std::string&, quint16) override { return false; }
     bool send(const QByteArray& bytes) override;
     bool broadcast(const QByteArray& bytes) override;
+    bool sendToClient(quint64 clientId, const QByteArray& bytes) override;
     void close() override;
 
     void setDataHandler(TcpDataHandler handler) override;
@@ -134,6 +145,8 @@ class TcpClientChannel final : public QObject, public ITcpControlChannel {
 public:
     explicit TcpClientChannel(QObject* parent = nullptr);
     ~TcpClientChannel() override;
+
+    using ITcpControlChannel::sendToClient;
 
     bool start(quint16) override { return false; }
     bool connectTo(const std::string& host, quint16 port) override;
