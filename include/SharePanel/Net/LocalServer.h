@@ -73,6 +73,8 @@ public:
     std::shared_ptr<GroupRegistry> groupRegistry() const;
     std::shared_ptr<RouteTable> routeTable() const;
 
+    bool sendControlPayload(std::uint32_t clientId, const Bytes& payload);
+
     AckNackSnapshot ackNackSnapshot() const;
     std::size_t retransmitDue(std::uint64_t nowUs);
 

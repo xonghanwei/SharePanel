@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SharePanel 文件传输控制台</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #16213d;
+    --panel-2: #1c2b4a;
+    --line: #2c3e63;
+    --text: #e8eefc;
+    --muted: #94a3c4;
+    --accent: #4f8cff;
+    --accent-2: #22c55e;
+    --danger: #ef4444;
+    --warn: #f59e0b;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: linear-gradient(160deg, #0b1222 0%, #111c33 100%);
+    color: var(--text);
+    min-height: 100vh;
+  }
+  header {
+    padding: 22px clamp(16px, 4vw, 42px);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(15, 23, 42, .86);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    backdrop-filter: blur(10px);
+  }
+  h1 { font-size: 20px; margin: 0; letter-spacing: .4px; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .badge {
+    padding: 6px 11px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--muted);
+    font-size: 12px;
+    background: var(--panel);
+  }
+  .badge b { color: var(--text); font-weight: 600; }
+  main { padding: 22px clamp(16px, 4vw, 42px) 48px; }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 18px;
+    box-shadow: 0 18px 40px rgba(0,0,0,.16);
+  }
+  .panel h2 { font-size: 16px; margin: 0 0 14px; }
+  .section { margin-bottom: 20px; }
+  .grid { display: grid; gap: 18px; }
+  .grid-clients { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+  .grid-actions { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .client {
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    border-radius: 12px;
+    padding: 13px;
+    cursor: pointer;
+    transition: border-color .15s, transform .15s;
+  }
+  .client:hover { transform: translateY(-1px); border-color: var(--accent); }
+  .client.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .client.disabled { opacity: .55; cursor: not-allowed; }
+  .client .name { font-weight: 650; margin-bottom: 6px; }
+  .client .guid { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: var(--muted); word-break: break-all; }
+  .client .meta { margin-top: 8px; font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); margin-right: 5px; }
+  .dot.on { background: var(--accent-2); }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 6px; }
+  input[type=text], input[type=file] {
+    width: 100%;
+    padding: 10px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: #0f1a31;
+    color: var(--text);
+    outline: none;
+  }
+  input[type=file] { padding: 9px; }
+  input:focus { border-color: var(--accent); }
+  .hint { font-size: 11px; color: var(--muted); margin-top: 5px; line-height: 1.5; }
+  button {
+    border: 0;
+    border-radius: 10px;
+    padding: 10px 14px;
+    background: var(--accent);
+    color: white;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity .15s, transform .15s;
+  }
+  button:hover:not(:disabled) { transform: translateY(-1px); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.secondary { background: #24365a; }
+  button.danger { background: var(--danger); }
+  button.ok { background: var(--accent-2); }
+  .actions { margin-top: 15px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .progress {
+    height: 8px;
+    background: #0f1a31;
+    border-radius: 999px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+  }
+  .progress > i {
+    display: block;
+    height: 100%;
+    width: 0;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    transition: width .2s ease;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  td .path { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; word-break: break-all; font-size: 12px; }
+  .status { padding: 3px 8px; border-radius: 999px; font-size: 11px; background: #24365a; color: var(--muted); }
+  .status.completed { background: rgba(34,197,94,.16); color: #86efac; }
+  .status.failed, .status.cancelled { background: rgba(239,68,68,.16); color: #fca5a5; }
+  .status.transferring, .status.uploading { background: rgba(79,140,255,.18); color: #bfdbfe; }
+  .error { color: #fca5a5; font-size: 12px; margin-top: 4px; }
+  .toast-wrap { position: fixed; right: 18px; bottom: 18px; display: grid; gap: 10px; z-index: 30; max-width: min(420px, calc(100vw - 36px)); }
+  .toast {
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--accent);
+    border-radius: 10px;
+    padding: 11px 14px;
+    font-size: 13px;
+    box-shadow: 0 12px 30px rgba(0,0,0,.3);
+  }
+  .toast.success { border-left-color: var(--accent-2); }
+  .toast.error { border-left-color: var(--danger); }
+  .toast.warn { border-left-color: var(--warn); }
+  .empty { color: var(--muted); padding: 16px; text-align: center; font-size: 13px; }
+  @media (max-width: 720px) {
+    header { position: static; }
+    th:nth-child(3), td:nth-child(3), th:nth-child(5), td:nth-child(5) { display: none; }
+    .panel { padding: 14px; }
+    table { font-size: 12px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>SharePanel 文件传输控制台</h1>
+    <div class="sub">选择分组客户端，推送本地文件或从客户端拉取文件</div>
+  </div>
+  <div class="header-actions">
+    <span class="badge" id="configBadge">分组：-　网关：-</span>
+    <span class="badge" id="selectedBadge">当前选择：未选择</span>
+    <button class="secondary" id="refreshBtn">刷新</button>
+  </div>
+</header>
+
+<main>
+  <section class="panel section">
+    <h2>当前分组客户端</h2>
+    <div class="grid grid-clients" id="clients"><div class="empty">加载中…</div></div>
+  </section>
+
+  <section class="grid grid-actions">
+    <div class="panel">
+      <h2>推送本地文件到客户端</h2>
+      <label for="pushFile">浏览器本地文件</label>
+      <input type="file" id="pushFile">
+      <label for="pushPath">客户端保存路径</label>
+      <input type="text" id="pushPath" value="received/upload.bin">
+      <div class="hint" id="pushHint">相对目标客户端 incomingDirectory；禁止绝对路径和 ..</div>
+      <div class="progress" style="margin-top:14px"><i id="pushUploadBar"></i></div>
+      <div class="hint" id="pushUploadText">上传到网关：0%</div>
+      <div class="actions">
+        <button id="pushBtn" disabled>上传并推送</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>从客户端拉取文件</h2>
+      <label for="pullPath">客户端本地源文件</label>
+      <input type="text" id="pullPath" value="sample.txt">
+      <div class="hint" id="pullHint">相对目标客户端 outgoingRoot；禁止绝对路径和 ..</div>
+      <label for="pullName">网关保存路径</label>
+      <input type="text" id="pullName" value="downloads/sample.txt">
+      <div class="hint">相对网关 incomingDirectory，完成后可在下方文件列表下载</div>
+      <div class="actions">
+        <button id="pullBtn" disabled>拉取文件</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel section" style="margin-top:18px">
+    <h2>传输任务</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>任务</th><th>目标 / 路径</th><th>进度</th><th>速率 / 耗时</th><th>状态</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="tasksBody"><tr><td colspan="6" class="empty">暂无任务</td></tr></tbody>
+    </table>
+  </section>
+
+  <section class="panel section">
+    <h2>网关已接收文件</h2>
+    <table>
+      <thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead>
+      <tbody id="filesBody"><tr><td colspan="4" class="empty">暂无文件</td></tr></tbody>
+    </table>
+  </section>
+</main>
+
+<div class="toast-wrap" id="toasts"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let config = null;
+let clients = [];
+let selectedGuid = null;
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+function formatBytes(value) {
+  const n = Number(value || 0);
+  if (n < 1024) return n + ' B';
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return v.toFixed(v >= 100 ? 0 : v >= 10 ? 1 : 2) + ' ' + units[i];
+}
+
+function formatSpeed(value) {
+  const n = Number(value || 0);
+  return n > 0 ? formatBytes(n) + '/s' : '-';
+}
+
+function formatDuration(ms) {
+  const seconds = Math.max(0, Number(ms || 0) / 1000);
+  if (seconds < 60) return seconds.toFixed(1) + ' s';
+  const minutes = Math.floor(seconds / 60);
+  return minutes + ' m ' + (seconds % 60).toFixed(0) + ' s';
+}
+
+function toast(message, kind = 'info', timeout = 4500) {
+  const node = document.createElement('div');
+  node.className = 'toast ' + kind;
+  node.textContent = message;
+  $('toasts').appendChild(node);
+  setTimeout(() => node.remove(), timeout);
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  let body;
+  try { body = await response.json(); } catch (_) { body = {ok: false, error: '响应不是 JSON'}; }
+  if (!response.ok || body.ok === false) {
+    throw new Error(body.error || ('HTTP ' + response.status));
+  }
+  return body;
+}
+
+async function loadConfig() {
+  config = await api('/api/config');
+  $('configBadge').innerHTML = '分组：<b>' + escapeHtml(config.groupAccount) + '</b>　网关：<b>' + escapeHtml(config.gatewayGuid) + '</b>';
+  $('pushHint').textContent = config.pushPathHint + '；禁止绝对路径和 ..';
+  $('pullHint').textContent = config.pullPathHint + '；禁止绝对路径和 ..';
+}
+
+async function loadClients() {
+  const body = await api('/api/clients');
+  clients = body.clients || [];
+  if (selectedGuid && !clients.some(c => c.guid === selectedGuid)) selectedGuid = null;
+  const container = $('clients');
+  container.innerHTML = '';
+  if (!clients.length) {
+    container.innerHTML = '<div class="empty">当前分组没有在线客户端</div>';
+    updateSelection();
+    return;
+  }
+  for (const client of clients) {
+    const card = document.createElement('div');
+    card.className = 'client' + (client.guid === selectedGuid ? ' selected' : '') + (client.self ? ' disabled' : '');
+    card.innerHTML =
+      '<div class="name">' + escapeHtml(client.name || client.guid) + '</div>' +
+      '<div class="guid">' + escapeHtml(client.guid) + '</div>' +
+      '<div class="meta"><span><i class="dot ' + (client.online ? 'on' : '') + '"></i>' + (client.online ? '在线' : '离线') + '</span>' +
+      '<span>' + escapeHtml(client.transport || '-') + '</span>' +
+      (client.self ? '<span>网关自身</span>' : '') + '</div>';
+    if (!client.self && client.online) {
+      card.addEventListener('click', () => {
+        selectedGuid = client.guid;
+        loadClients();
+      });
+    }
+    container.appendChild(card);
+  }
+  updateSelection();
+}
+
+function updateSelection() {
+  const selected = clients.find(c => c.guid === selectedGuid);
+  $('selectedBadge').innerHTML = '当前选择：<b>' + (selected ? escapeHtml(selected.name || selected.guid) : '未选择') + '</b>';
+  const enabled = !!selected && selected.online && !selected.self;
+  $('pushBtn').disabled = !enabled;
+  $('pullBtn').disabled = !enabled;
+}
+
+async function loadTasks() {
+  const body = await api('/api/tasks');
+  const tasks = (body.tasks || []).slice().sort((a, b) => b.id.localeCompare(a.id));
+  const tbody = $('tasksBody');
+  tbody.innerHTML = '';
+  if (!tasks.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty">暂无任务</td></tr>';
+    return;
+  }
+  for (const task of tasks) {
+    const percent = task.total > 0 ? Math.min(100, task.transferred * 100 / task.total) : 0;
+    const tr = document.createElement('tr');
+    const direction = task.direction === 'push' ? '推送' : '拉取';
+    tr.innerHTML =
+      '<td>' + direction + '<div class="path">' + escapeHtml(task.id.slice(0, 8)) + '</div></td>' +
+      '<td><div>' + escapeHtml(task.targetGuid || '-') + '</div><div class="path">' + escapeHtml(task.remotePath || '-') + '</div></td>' +
+      '<td><div class="progress"><i style="width:' + percent.toFixed(1) + '%"></i></div>' +
+        '<div class="hint">' + formatBytes(task.transferred) + ' / ' + formatBytes(task.total) + ' · ' + percent.toFixed(1) + '%</div></td>' +
+      '<td>' + formatSpeed(task.speedBps) + '<div class="hint">' + formatDuration(task.elapsedMs) + '</div></td>' +
+      '<td><span class="status ' + escapeHtml(task.status) + '">' + escapeHtml(task.status) + '</span>' +
+        (task.error ? '<div class="error">' + escapeHtml(task.error) + '</div>' : '') + '</td>' +
+      '<td>' + (task.downloadable ? '<button class="ok" data-download="' + escapeHtml(task.id) + '" data-name="' + escapeHtml(task.remotePath) + '">下载</button> ' : '') +
+        ((task.status === 'transferring' || task.status === 'uploading') ? '<button class="danger" data-cancel="' + escapeHtml(task.id) + '">取消</button>' : '') + '</td>';
+    tbody.appendChild(tr);
+  }
+  tbody.querySelectorAll('[data-download]').forEach(btn => {
+    btn.addEventListener('click', () => downloadFile(btn.dataset.download, btn.dataset.name));
+  });
+  tbody.querySelectorAll('[data-cancel]').forEach(btn => {
+    btn.addEventListener('click', () => cancelTask(btn.dataset.cancel));
+  });
+}
+
+async function loadFiles() {
+  const body = await api('/api/files');
+  const files = body.files || [];
+  const tbody = $('filesBody');
+  tbody.innerHTML = '';
+  if (!files.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty">暂无文件</td></tr>';
+    return;
+  }
+  for (const file of files) {
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td class="path">' + escapeHtml(file.name) + '</td>' +
+      '<td>' + formatBytes(file.size) + '</td>' +
+      '<td>' + new Date(file.modifiedMs).toLocaleString() + '</td>' +
+      '<td><button data-file="' + escapeHtml(file.name) + '">下载</button></td>';
+    tbody.appendChild(tr);
+  }
+  tbody.querySelectorAll('[data-file]').forEach(btn => {
+    btn.addEventListener('click', () => downloadFile(null, btn.dataset.file));
+  });
+}
+
+function pushFile() {
+  const file = $('pushFile').files[0];
+  const remotePath = $('pushPath').value.trim();
+  if (!selectedGuid) return toast('请先选择一个客户端', 'warn');
+  if (!file) return toast('请选择本地文件', 'warn');
+  if (!remotePath) return toast('请填写客户端保存路径', 'warn');
+  $('pushBtn').disabled = true;
+  $('pushUploadBar').style.width = '0%';
+  $('pushUploadText').textContent = '上传到网关：0%';
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/push?targetGuid=' + encodeURIComponent(selectedGuid) +
+                  '&remotePath=' + encodeURIComponent(remotePath));
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.upload.onprogress = (event) => {
+    if (!event.lengthComputable) return;
+    const percent = event.loaded * 100 / event.total;
+    $('pushUploadBar').style.width = percent.toFixed(1) + '%';
+    $('pushUploadText').textContent = '上传到网关：' + percent.toFixed(1) + '% · ' + formatBytes(event.loaded) + ' / ' + formatBytes(event.total);
+  };
+  xhr.onload = async () => {
+    $('pushBtn').disabled = false;
+    let body;
+    try { body = JSON.parse(xhr.responseText); } catch (_) { body = {ok:false, error:'网关响应无效'}; }
+    if (xhr.status !== 200 || body.ok === false) {
+      toast('推送失败：' + (body.error || xhr.statusText), 'error');
+    } else {
+      toast('已开始推送，任务 ' + body.taskId.slice(0, 8), 'success');
+      await loadTasks();
+    }
+  };
+  xhr.onerror = () => {
+    $('pushBtn').disabled = false;
+    toast('推送请求发送失败', 'error');
+  };
+  xhr.send(file);
+}
+
+async function pullFile() {
+  const sourcePath = $('pullPath').value.trim();
+  const localName = $('pullName').value.trim();
+  if (!selectedGuid) return toast('请先选择一个客户端', 'warn');
+  if (!sourcePath || !localName) return toast('请填写源路径和网关保存路径', 'warn');
+  $('pullBtn').disabled = true;
+  try {
+    const body = await api('/api/pull', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({targetGuid: selectedGuid, sourcePath, localName})
+    });
+    toast('已开始拉取，任务 ' + body.taskId.slice(0, 8), 'success');
+    await loadTasks();
+  } catch (error) {
+    toast('拉取失败：' + error.message, 'error');
+  } finally {
+    $('pullBtn').disabled = false;
+  }
+}
+
+async function cancelTask(id) {
+  try {
+    await api('/api/cancel?id=' + encodeURIComponent(id), {method: 'POST'});
+    toast('已取消任务 ' + id.slice(0, 8), 'warn');
+    await loadTasks();
+  } catch (error) {
+    toast('取消失败：' + error.message, 'error');
+  }
+}
+
+async function downloadFile(taskId, name) {
+  const url = taskId
+    ? '/api/download?id=' + encodeURIComponent(taskId)
+    : '/api/file?name=' + encodeURIComponent(name);
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const total = Number(response.headers.get('Content-Length') || 0);
+    const reader = response.body.getReader();
+    const chunks = [];
+    let received = 0;
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      received += value.length;
+      if (total > 0) {
+        toast('下载中 ' + (received * 100 / total).toFixed(1) + '% · ' + formatBytes(received) + ' / ' + formatBytes(total), 'info', 900);
+      }
+    }
+    const blob = new Blob(chunks, {type: 'application/octet-stream'});
+    const anchor = document.createElement('a');
+    anchor.href = URL.createObjectURL(blob);
+    anchor.download = (hostName(name || 'download.bin'));
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(anchor.href);
+    toast('下载完成：' + formatBytes(received), 'success');
+  } catch (error) {
+    toast('下载失败：' + error.message, 'error');
+  }
+}
+
+function hostName(path) {
+  const value = String(path || 'download.bin');
+  const slash = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
+  return slash >= 0 ? value.slice(slash + 1) : value;
+}
+
+async function refreshAll() {
+  try {
+    await Promise.all([loadConfig(), loadClients(), loadTasks(), loadFiles()]);
+  } catch (error) {
+    toast('刷新失败：' + error.message, 'error');
+  }
+}
+
+$('refreshBtn').addEventListener('click', refreshAll);
+$('pushBtn').addEventListener('click', pushFile);
+$('pullBtn').addEventListener('click', pullFile);
+refreshAll();
+setInterval(() => {
+  loadClients().catch(() => {});
+  loadTasks().catch(() => {});
+  loadFiles().catch(() => {});
+}, 600);
+</script>
+</body>
+</html>

@@ -3,7 +3,7 @@
 #include <algorithm>
 
 #include "SharePanel/Core/BusinessPayloadCodec.h"
-#include "../core/Endian.h"
+#include "../core/LittleEndian.h"
 
 namespace sc::priority {
 namespace {

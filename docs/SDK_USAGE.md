@@ -22,6 +22,7 @@
 | SDK 门面层 | `SharePanelSdk`、`ServerHandle`、`ClientHandle`、`TcpServerHandle`、`TcpClientHandle` | 对外暴露统一 API、配置结构、结果类型和句柄 |
 | 网络层 | `LocalServer`、`LocalClient`、`TcpServerChannel`、`TcpClientChannel` | UDP 服务端/客户端、TCP 全广播与定向单播通道、准入与拒绝 |
 | 核心层 | `ProtocolCodec`、`BusinessPayloadCodec`、`Message`、`MetricsCollector` | 消息编解码、业务载荷封装、指标统计 |
+| 文件传输层 | `FileTransferCodec`、`FileTransferService`、`MqttFileBroadcast` | 文件分块帧编解码、TCP 单播 push/pull 状态机、MQTT 分组广播分发、CRC32C/SHA-256 校验与本地文件读写 |
 | 支撑层 | `identity`、`flow`、`persistence`、`forward`、`load` | 身份生成、优先级、持久化、转发与负荷编解码 |
 
 ### 1.2 对外能力
@@ -35,6 +36,12 @@
 - 通过内置发送队列管理重复、延迟和间隔发送。
 - 通过 MQTT 客户端/服务端句柄发布、订阅并统计云通道收发密度。
 - 通过 WebSocket 客户端/服务端句柄广播发布并验证 35 终端高密度收发。
+- 通过 SQLite3 分组账号、唯一/自动分组 ID、客户端 GUID 与名称实现分组鉴权、成员查询和按 GUID 定向发送，覆盖 UDP/TCP/MQTT/WebSocket。
+- 通过专用文件分块消息与会话状态机完成 TCP 单播 push/pull；服务端只按 GUID 转发字节，不保存文件。
+- 通过 MQTT 主题发布/订阅把同一文件广播给桥接分组内的客户端，复用统一文件消息与校验，Broker 不保存文件。
+- 提供 `sharepanel-node` 独立进程，与 SDK 一起支持 Windows、Android、Linux x86-64 和 Linux arm64，可直接作为分组服务、客户端或 MQTT 广播收发节点部署。
+- 通过内置超级管理员创建、删除普通管理员账号；密码使用随机盐与迭代哈希存储，管理操作强制权限校验。
+- 提供浏览器文件传输测试控制台，可查看分组客户端、选择目标推送/拉取文件，并实时显示进度与速率。
 - 读取运行时指标与连接统计。
 - 统一返回 `Result`，避免调用方直接处理底层布尔返回值差异。
 
@@ -1345,6 +1352,587 @@ $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
 | 解码失败 | 0 |
 
 结论：WebSocket 接入符合当前设计，35 个终端数量和 25ms 平均发送间隔均满足；服务端广播模式下总接收量为 `发送量 × 终端数`。测试工具采用绝对 deadline 调度，抵消单轮广播耗时带来的节拍漂移。
+
+### 6.12 分组账号、成员资料与按 GUID 定向发送
+
+分组功能使用 SQLite3 存储管理账号、分组 ID、客户端 GUID 和名称。一个管理账号对应一个分组 ID，ID 必须唯一；创建分组时传入 `groupId = 0` 可自动分配从 1001 开始的最小可用 ID。客户端名称不要求分组内唯一，GUID 才是客户端唯一标识。
+
+首次打开数据库时会自动创建超级管理员 `admin`（初始密码 `admin`）。创建或删除普通管理员账号必须提供该超级管理员凭据；无凭据的旧接口仍可编译，但会返回 `PermissionDenied`。
+
+#### 6.12.1 创建管理账号与分组
+
+```cpp
+using namespace sc::sdk;
+
+GroupServerOptions groupOptions;
+groupOptions.enabled = true;
+groupOptions.databasePath = "sharepanel_groups.sqlite3";
+
+GroupAdminHandle admin;
+auto result = SharePanelSdk::openGroupDatabase(groupOptions, &admin);
+
+GroupInfo group;
+result = admin.createGroup("admin", "admin", "admin1", "secret",
+                           "Demo Group", 0, &group);
+// group.groupId 为自动分配的唯一 ID，例如 1001
+```
+
+#### 6.12.2 服务端启用分组
+
+UDP/TCP 服务端在 options 中设置 `groupServer`；MQTT/WebSocket 的 server options 同样支持 `groupServer`：
+
+```cpp
+TcpServerOptions options;
+options.port = 19020;
+options.groupServer = groupOptions;
+
+TcpServerHandle server;
+SharePanelSdk::startTcpServer(options, &server);
+```
+
+#### 6.12.3 客户端鉴权、成员资料与定向发送
+
+客户端在 options 中配置 `groupClient`，连接时自动发送鉴权请求：
+
+```cpp
+TcpClientOptions options;
+options.port = 19020;
+options.groupClient.account = "admin1";
+options.groupClient.password = "secret";
+options.groupClient.guid = "guid-alice";
+options.groupClient.name = "Alice";
+
+options.groupClient.authHandler =
+    [](bool ok, std::uint32_t groupId, const std::string& error) {};
+options.groupClient.peerListHandler =
+    [](const std::vector<GroupPeerInfo>& peers, const std::string&) {};
+options.groupClient.messageHandler =
+    [](const std::string& senderGuid, const sc::Bytes& payload) {};
+```
+
+鉴权成功后：
+
+```cpp
+client.requestGroupClients();
+client.sendToGroupClient("guid-bob", payload);
+```
+
+`ClientHandle`、`TcpClientHandle`、`MqttHandle`、`WebSocketHandle` 都提供以下接口：
+
+- `requestGroupClients()`
+- `sendToGroupClient(targetGuid, payload)`
+- `groupAuthState()`
+
+服务端只向同一分组内在线客户端分发消息；跨分组目标返回失败，不会投递。
+
+#### 6.12.4 可运行示例
+
+```text
+examples/sdk/sdk_group_managed_chat.cpp
+sdk_group_managed_chat
+```
+
+实测输出示例：
+
+```text
+group created: account=admin1 id=1001
+bob auth ok=1 group=1001 error=
+alice auth ok=1 group=1001 error=
+send to bob result=Ok
+bob received from guid-alice: hello group
+alice peer list size=1
+admin listed clients=2 result=Ok
+```
+
+---
+
+## 6.13 服务端纯转发文件推送与拉取
+
+文件传输功能复用分组 GUID 定向发送通道，不引入新的存储服务。TCP 上每条文件传输消息都是统一的核心 `Data` 消息：GUID 路由与文件传输控制字段放在 `BusinessPayload.Meta` 段，文件块放在 `BusinessPayload.Body` 段；服务端只读取 Meta 中的 GUID 路由并转发完整消息，不解析文件传输语义；源文件、`.part` 临时文件和最终文件均只出现在通信端本地。
+
+### 6.13.1 消息结构与校验
+
+包含头文件：
+
+```cpp
+#include "SharePanel/File/FileBlockCodec.h"
+#include "SharePanel/File/FileTransferProtocol.h"
+#include "SharePanel/File/FileTransferService.h"
+```
+
+文件传输消息由 `FileTransferCodec` 映射到统一 `Message`，不定义独立传输线协议：
+
+1. Meta 段的 `application` 只包含 `app = filetransfer`、`kind = file.message` 与 GUID 路由字段。
+2. 协议层对齐 `D:/TraeCode/FileServer` 的本地 v3 协议：`req{op=send/pull/list/delete/rmdir}`、`entry/list_end`、`ready/data/done/ok/error/cancel`，以及 `send-dir/pull-dir/sync` 的 `sync_req/sync_plan/progress`；云端 `fsrelay/1` 的握手与通道控制保留在核心控制面。
+3. `FileBlockCodec` 负责文件级元信息、文件列表条目、同步计划条目与数据块结构的序列化：文件头包含标识、版本、操作、协议版本、总长度、总块数、块大小、校验方式、位图、mtime、并行段、整文件 SHA-256、路径与错误；块描述包含索引、偏移、长度与 32 字节校验值。
+4. `FileBlockCodec` 的序列化结果写入 Body 段；列表、删除、目录与同步消息携带空块区，只使用文件头、列表/同步条目与位图段。
+5. `MessageType` 为 `Req/Ready/Data/Done/Ok/Error/Cancel/ListReq/ListEntry/ListEnd/SyncReq/SyncPlan/Progress/Delete/Rmdir`；`FileOperation` 与 `TransferFlag` 组合表达 send/pull/list/delete/rmdir/send-dir/pull-dir/sync 及 resume/recursive/hash/mtime/dry-run/overwrite/parallel。
+6. 数据块默认 64KiB，单块上限 1MiB；按固定 `chunkSize` 切分，最后一块可更短；块边界、顺序与完整性由块描述、头 CRC、位图和逐块校验共同保证。
+7. `transferId` 用 32 个十六进制字符表示，贯穿一次会话的所有消息。
+
+### 6.13.2 会话 API
+
+```cpp
+namespace sc::filetransfer {
+
+struct FileTransferOptions {
+    std::string selfGuid;
+    std::filesystem::path incomingDirectory = "sharepanel_incoming";
+    std::filesystem::path outgoingRoot = ".";
+    std::uint32_t chunkSize = kDefaultChunkBytes;  // 64KiB
+    bool overwrite = true;
+    bool resume = true;
+};
+
+using FileTransferSendHandler =
+    std::function<sdk::Result(const std::string& peerGuid, const Bytes& frame)>;
+using FileTransferEventHandler =
+    std::function<void(const FileTransferEvent& event)>;
+
+class FileTransferService {
+public:
+    FileTransferService(const FileTransferOptions& options,
+                        FileTransferSendHandler sendHandler);
+
+    sdk::Result pushFile(const std::string& targetGuid,
+                         const std::filesystem::path& sourcePath,
+                         const std::string& remotePath,
+                         std::string* transferId = nullptr);
+    sdk::Result pullFile(const std::string& ownerGuid,
+                         const std::string& remotePath,
+                         const std::filesystem::path& destinationPath,
+                         std::string* transferId = nullptr);
+    sdk::Result cancel(const std::string& transferId,
+                       const std::string& reason = {});
+
+    bool handleFrame(const std::string& senderGuid,
+                     const Bytes& frame,
+                     std::string* error = nullptr);
+    void setEventHandler(FileTransferEventHandler handler);
+    FileTransferStats stats() const;
+    std::size_t activeTransferCount() const;
+};
+
+} // namespace sc::filetransfer
+```
+
+`sendHandler` 在 TCP 客户端直接绑定到 `TcpClientHandle::send()`：文件传输字段与 GUID 路由已在 `FileTransferCodec::encode()` 生成的统一 `Data` 消息中。`handleFrame()` 绑定到分组客户端的 `GroupClientConfig::dataMessageHandler`，用于接收完整消息线；普通 JSON 业务仍使用 `messageHandler`。两侧必须使用同一个 GUID 身份体系，并等待 `groupAuthState().authenticated == true` 后再发起传输。
+
+### 6.13.3 最小接入代码
+
+```cpp
+auto fileService = std::make_shared<sc::filetransfer::FileTransferService>(
+    options, [&client](const std::string&, const sc::Bytes& wire) {
+        return client.send(wire);
+    });
+
+options.groupClient.dataMessageHandler =
+    [fileService](const std::string& sender, const sc::Bytes& wire) {
+        std::string error;
+        fileService->handleFrame(sender, wire, &error);
+    };
+```
+
+推送文件：
+
+```cpp
+std::string id;
+auto result = fileService->pushFile("guid-bob", "C:/files/a.bin",
+                                    "incoming/a.bin", &id);
+```
+
+拉取文件：
+
+```cpp
+std::string id;
+auto result = fileService->pullFile("guid-alice", "shared/a.bin",
+                                    "C:/downloads/a.bin", &id);
+```
+
+### 6.13.4 路径与事件约定
+
+1. `remotePath` 只接受安全相对路径；绝对路径、盘符和 `..` 会被拒绝。
+2. push 的 `remotePath` 是接收端 `incomingDirectory` 下的目标相对路径。
+3. pull 的 `remotePath` 是文件持有端 `outgoingRoot` 下的源相对路径；`destinationPath` 是请求端本地路径。
+4. `FileTransferEvent` 覆盖 `Started/Progress/Completed/Failed/Cancelled`，其中包含事务 ID、对端 GUID、方向、进度与错误信息。
+5. 校验失败、IO 失败、序号/偏移不连续或收到 `cancel` 时会话立即结束；接收端的 `.part` 文件可在启用 `resume` 时用于续传。
+
+### 6.13.5 可运行示例
+
+```text
+examples/sdk/sdk_file_transfer.cpp
+sdk_file_transfer
+```
+
+示例使用 TCP 服务端 + 分组 GUID 定向通道，Alice 向 Bob 推送一个文件，Bob 再从 Alice 拉取一个文件。实测输出：
+
+```text
+push started=Ok id=...
+pull started=Ok id=...
+file transfer example push=ok pull=ok
+server stored files=0
+```
+
+---
+
+## 6.14 超级管理员与管理员账号管理
+
+### 6.14.1 引导账号与安全存储
+
+`openGroupDatabase()` 首次打开数据库时自动创建超级管理员：
+
+```text
+用户名：admin
+初始密码：admin
+```
+
+数据库不保存明文密码，只保存 16 字节随机盐、迭代 SHA-256 摘要和迭代次数；校验使用常量时间比较。已存在的超级管理员不会被覆盖，建议部署后立即调用 `changeSuperAdminPassword()` 修改初始密码。
+
+### 6.14.2 管理 API
+
+```cpp
+Result authenticateSuperAdmin(const std::string& account,
+                              const std::string& password);
+Result createGroup(const std::string& superAdminAccount,
+                   const std::string& superAdminPassword,
+                   const std::string& account,
+                   const std::string& password,
+                   const std::string& displayName = {},
+                   std::uint32_t groupId = 0,
+                   GroupInfo* out = nullptr);
+Result deleteAdministrator(const std::string& superAdminAccount,
+                           const std::string& superAdminPassword,
+                           const std::string& account);
+Result listAdministrators(const std::string& superAdminAccount,
+                          const std::string& superAdminPassword,
+                          std::vector<AdministratorInfo>* out);
+Result changeSuperAdminPassword(const std::string& account,
+                                const std::string& currentPassword,
+                                const std::string& newPassword);
+```
+
+错误状态：
+
+- `PermissionDenied`：超级管理员凭据错误、账号被禁用或权限不足。
+- `AlreadyExists`：管理员账号或分组账号已存在。
+- `InvalidArgument`：账号/密码为空、使用保留账号 `admin`、删除超级管理员。
+- `DatabaseError`：数据库事务或 SQL 执行失败。
+
+### 6.14.3 示例
+
+```cpp
+using namespace sc::sdk;
+
+GroupAdminHandle admin;
+auto result = SharePanelSdk::openGroupDatabase(groupOptions, &admin);
+assert(result.ok());
+
+result = admin.authenticateSuperAdmin("admin", "admin");
+assert(result.ok());
+
+GroupInfo group;
+result = admin.createGroup("admin", "admin", "admin1", "secret",
+                           "Demo Group", 0, &group);
+assert(result.ok());
+
+std::vector<AdministratorInfo> administrators;
+result = admin.listAdministrators("admin", "admin", &administrators);
+assert(result.ok());
+
+result = admin.deleteAdministrator("admin", "admin", "admin1");
+assert(result.ok());
+
+result = admin.changeSuperAdminPassword("admin", "admin", "new-password");
+assert(result.ok());
+```
+
+### 6.14.4 权限约束
+
+1. 只有超级管理员可以新增或删除普通管理员账号。
+2. 超级管理员账号 `admin` 保留，不能作为普通管理员创建，也不能删除。
+3. 删除普通管理员会同时删除其分组记录，分组下的在线成员由外键级联清理。
+4. 旧的无凭据 `createGroup()` 重载仅为兼容保留，调用时返回 `PermissionDenied`。
+
+---
+
+## 6.15 文件传输测试 Web 控制台
+
+### 6.15.1 启动
+
+目标名与页面文件：
+
+```text
+examples/sdk/sdk_file_transfer_web.cpp
+examples/sdk/web/file_transfer_console.html
+sdk_file_transfer_web
+```
+
+构建后运行：
+
+```powershell
+$env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;" + $env:PATH
+.\build-mingw\examples\sdk\sdk_file_transfer_web.exe
+```
+
+浏览器打开 `http://127.0.0.1:19080/`。示例进程同时启动：
+
+- 分组数据库：`sharepanel_web_groups.sqlite3`
+- TCP 分组端口：`19030`
+- Web 端口：`19080`
+- 网关 GUID：`guid-web-console`
+- 内置演示对端 GUID：`guid-web-peer`
+
+可通过环境变量修改端口、分组账号、GUID 和目录，常用变量如下：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `SHAREPANEL_WEB_HTTP_PORT` | `19080` | 浏览器访问端口 |
+| `SHAREPANEL_WEB_TCP_PORT` | `19030` | 分组 TCP 端口 |
+| `SHAREPANEL_WEB_GROUP` | `admin1` | 普通管理员/分组账号 |
+| `SHAREPANEL_WEB_GROUP_PASSWORD` | `secret` | 分组密码 |
+| `SHAREPANEL_WEB_PEER_OUTGOING` | `web-peer-outgoing` | 演示对端 pull 根目录 |
+| `SHAREPANEL_WEB_INCOMING` | `web-incoming` | 网关接收与下载根目录 |
+
+### 6.15.2 页面操作
+
+1. 页面加载后首先显示当前分组所有在线客户端；网关自身显示但不可选。
+2. 在“推送本地文件到客户端”中选择浏览器文件，并填写客户端保存路径，点击“上传并推送”。
+3. 在“从客户端拉取文件”中填写目标客户端源路径和网关保存路径，点击“拉取文件”。
+4. 任务表实时显示字节数、百分比、速率、耗时、状态与错误文本。
+5. 拉取完成后，在“网关已接收文件”列表点击“下载”，下载进度由浏览器实时显示。
+6. 进行中的任务可点击“取消”。
+
+### 6.15.3 路径语义
+
+| 字段 | 解析基准 |
+|---|---|
+| 推送保存路径 | 目标客户端 `incomingDirectory` |
+| 拉取源路径 | 目标客户端 `outgoingRoot` |
+| 网关保存路径 | Web 网关 `incomingDirectory` |
+
+所有路径必须是相对路径，禁止绝对路径、盘符与 `..` 穿越。错误目标或离线目标返回 `PermissionDenied`/HTTP 403；非法路径返回 HTTP 400。
+
+### 6.15.4 HTTP API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/config` | 获取分组与目录提示 |
+| GET | `/api/clients` | 获取分组客户端列表 |
+| POST | `/api/push?targetGuid=&remotePath=` | 请求体为原始文件字节，启动推送 |
+| POST | `/api/pull` | JSON：`targetGuid`、`sourcePath`、`localName` |
+| GET | `/api/tasks` | 任务列表与实时进度 |
+| GET | `/api/files` | 网关已接收文件列表 |
+| GET | `/api/download?id=` | 按任务下载 |
+| GET | `/api/file?name=` | 按网关相对路径下载 |
+| POST | `/api/cancel?id=` | 取消任务 |
+
+### 6.15.5 实测输出
+
+```text
+open http://127.0.0.1:19080/
+clients=2: guid-web-peer,guid-web-console
+push=completed 18/18
+pull=completed 88/88
+files=1: web-test/pulled.txt
+```
+
+## 6.16 单播文件传输与 MQTT 分组广播分发
+
+### 6.16.1 能力边界
+
+`FileTransferService` 是单播数据面：`pushFile()` / `pullFile()` 只接受一个具体对端 GUID。空目标、逗号/分号/竖线分隔的多目标、`*`/`#`/`+` 通配符，以及 `all`、`broadcast`、`multicast`、`group` 等伪目标都会返回 `InvalidArgument`。`handleFrame()` 还会校验帧中的 `targetGuid`，没有具体目标的 MQTT 广播帧不会进入单播状态机。
+
+需要把同一文件发给桥接分组内多个客户端时，不要循环调用单播接口，也不要扩展文件服务为多目标；应使用 `MqttFileBroadcast` 通过 MQTT pub/sub 分发。两条路径共用 `FileTransferCodec`、`FileBlockCodec` 和统一 `Data` 消息格式，但控制状态机彼此独立。
+
+### 6.16.2 主题规则
+
+```text
+分组前缀：<topicPrefix>/groups/<groupId>/files
+订阅过滤：<topicPrefix>/groups/<groupId>/files/#
+请求/完成/错误：<topicPrefix>/groups/<groupId>/files/<distributionId>/control
+数据块：      <topicPrefix>/groups/<groupId>/files/<distributionId>/data
+```
+
+- `distributionId` 是 32 位小写十六进制的事务 ID。
+- `control` 承载 `Req/Done/Error/Cancel`，`data` 只承载 `Data`。
+- 发布主题不能包含 `+` 或 `#`；订阅过滤由 `MqttCloudTransport::subscribe()` 在缺少 `#` 时自动追加 `/#`。
+- 启用分组鉴权时，`MqttOptions::subscribeTopic` 必须保留基础 topic（默认与 `topic` 相同），否则收不到基础 topic 上的鉴权响应；广播层会按实际 topic 自行筛选文件消息。仅无鉴权的文件接收端可订阅 `MqttFileBroadcast::groupTopicPrefix(prefix, groupId)`，由传输层追加 `/#`；也可直接填 `subscriptionTopic(prefix, groupId)`。
+- MQTT Broker 只做消息转发，不保存文件；本实现不设置 retained 消息。
+
+### 6.16.3 MQTT 句柄新增入口
+
+```cpp
+#include "SharePanel/File/MqttFileBroadcast.h"
+
+// 按指定 topic 发布统一云信封，不再固定使用 MqttOptions::topic。
+auto sent = mqtt.publishToTopic(topic, frame);
+
+// 订阅回调收到实际 topic；返回 true 表示该消息已由广播层消费。
+mqtt.setTopicDataHandler(
+    [&broadcast](const std::string& topic, const sc::Bytes& payload) {
+        std::string error;
+        return broadcast.handleFrame(topic, payload, &error);
+    });
+```
+
+`ICloudTransport::publishTo()` 是底层新增入口；MQTT 的 QoS>0 持久化记录也保存实际 topic，重传不会退回默认主题。`LoopbackCloudTransport` 与 `TransportSelector` 同样支持该入口，便于无 Broker 的单测。
+
+### 6.16.4 发送端与接收端
+
+```cpp
+sc::filetransfer::MqttFileBroadcastOptions options;
+options.selfGuid = "guid-sender";
+options.groupId = 42;
+options.topicPrefix = "sharepanel/mqtt";
+options.chunkSize = 64u * 1024u;
+
+sc::filetransfer::MqttFileBroadcast broadcast(
+    options,
+    [&mqtt](const std::string& topic, const sc::Bytes& frame) {
+        return mqtt.publishToTopic(topic, frame);
+    });
+
+std::string distributionId;
+auto result = broadcast.broadcastFile(
+    "C:/outgoing/report.bin", "shared/report.bin", &distributionId);
+```
+
+接收端必须配置分组校验，至少设置 `groupId`、`groupState()` 或 `membershipChecker` 之一：
+
+```cpp
+sc::filetransfer::MqttFileBroadcastOptions options;
+options.selfGuid = "guid-receiver";
+options.groupId = 42;
+options.incomingDirectory = "mqtt-incoming";
+options.groupState = [&mqtt]() { return mqtt.groupAuthState(); };
+options.membershipChecker =
+    [&directory](std::uint32_t groupId, const std::string& senderGuid,
+                 std::string*) {
+        sc::GroupPeerInfo peer;
+        std::string error;
+        return directory->findPeerByGuid(senderGuid, &peer, &error) &&
+               peer.groupId == groupId;
+    };
+
+sc::filetransfer::MqttFileBroadcast receiver(
+    options,
+    [&mqtt](const std::string& topic, const sc::Bytes& frame) {
+        return mqtt.publishToTopic(topic, frame);
+    });
+mqtt.setTopicDataHandler(
+    [&receiver](const std::string& topic, const sc::Bytes& payload) {
+        std::string error;
+        return receiver.handleFrame(topic, payload, &error);
+    });
+```
+
+接收文件写入 `incomingDirectory/<senderGuid>/<distributionId>/<remotePath>`；`Req` 建立会话，`Data` 按序号/偏移写 `.part`，`Done` 校验整文件 SHA-256 后提交正式文件。`Error`/`Cancel` 与校验失败会发出 `Failed` 或 `Cancelled` 事件并清理会话。自己发布的消息按 `selfGuid` 忽略，跨分组主题直接拒绝。
+
+### 6.16.5 测试覆盖
+
+`file_transfer_tests.cpp` 中的 `testUnicastOnlyConstraints()`、`testMqttTopicAwareTransport()` 与 `testMqttFileBroadcast()` 分别验证单播目标拒绝、按 topic 投递，以及 1500 字节文件经 512 字节分块后的 MQTT 广播落盘、SHA-256 校验、跨分组拒绝和广播帧不进入单播状态机。
+
+## 6.17 跨平台 SDK 与独立进程
+
+### 6.17.1 支持平台与产物
+
+| 平台 | SDK 产物 | 独立进程 |
+|---|---|---|
+| Windows x86-64 | `SharePanelCore.lib`、`SharePanelNet.lib`、`SharePanelSdk.lib` | `sharepanel-node.exe` |
+| Android | `libSharePanelCore.a`、`libSharePanelNet.a`、`libSharePanelSdk.a` | `qt_add_executable()` 生成的 APK |
+| Linux x86-64 | `libSharePanelCore.a`、`libSharePanelNet.a`、`libSharePanelSdk.a` | `sharepanel-node` |
+| Linux arm64 | 同上，使用 arm64 Qt 工具链 | `sharepanel-node` |
+
+SDK 安装包的 CMake 配置只要求 Qt6 `Core Network WebSockets Sql`；`Widgets` 和 `Test` 只用于本地测试 UI/测试程序。三个静态库统一开启 PIC。Android 与 Linux 使用 `PortableHardwareInfoCollector` 生成默认客户端 ID，Windows 使用 WMI 采集器。
+
+### 6.17.2 独立进程模式
+
+```bash
+# 分组服务端：TCP 19020，可选 UDP/WebSocket/MQTT
+sharepanel-node --mode server --tcp-port 19020 \
+  --db ./sharepanel_groups.sqlite3 \
+  --group-account admin1 --group-password secret
+
+# 分组客户端
+sharepanel-node --mode client --host 127.0.0.1 --tcp-port 19020 \
+  --guid guid-node-client --group-account admin1 --group-password secret
+
+# MQTT 广播发送
+sharepanel-node --mode broadcast-send \
+  --broker tcp://127.0.0.1:1883 --mqtt-topic sharepanel/mqtt \
+  --file ./report.bin --remote-path shared/report.bin \
+  --guid guid-node-sender --group-account admin1 --group-password secret
+
+# MQTT 广播接收
+sharepanel-node --mode broadcast-receive \
+  --broker tcp://127.0.0.1:1883 --mqtt-topic sharepanel/mqtt \
+  --incoming-dir ./mqtt-incoming \
+  --guid guid-node-receiver --group-account admin1 --group-password secret
+```
+
+所有参数都有对应的 `SHAREPANEL_*` 环境变量兜底；运行 `sharepanel-node --help` 查看完整列表。启用分组鉴权时不要改窄 `--mqtt-subscribe-topic`，否则收不到基础 topic 上的鉴权响应。SIGINT/SIGTERM 会触发统一退出。
+
+### 6.17.3 构建示例
+
+```bash
+# Windows MinGW
+cmake -S . -B build-win -G "MinGW Makefiles" \
+  -DCMAKE_PREFIX_PATH=C:/Qt/6.12.0/mingw_64/lib/cmake/Qt6
+cmake --build build-win -j
+
+# Linux x86-64
+cmake -S . -B build-linux-x64 \
+  -DCMAKE_PREFIX_PATH=/opt/Qt/6.12.0/gcc_64/lib/cmake/Qt6
+cmake --build build-linux-x64 -j
+
+# Linux arm64 交叉编译
+cmake -S . -B build-linux-arm64 \
+  -DCMAKE_TOOLCHAIN_FILE=/opt/toolchains/linux-arm64.cmake \
+  -DCMAKE_PREFIX_PATH=/opt/Qt/6.12.0/gcc_arm64/lib/cmake/Qt6 \
+  -DSHAREPANEL_BUILD_UI=OFF -DSHAREPANEL_BUILD_EXAMPLES=OFF \
+  -DSHAREPANEL_BUILD_TOOLS=OFF
+cmake --build build-linux-arm64 -j
+
+# Android arm64-v8a
+cmake -S . -B build-android-arm64 \
+  -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
+  -DQT_ANDROID_ABIS=arm64-v8a \
+  -DCMAKE_PREFIX_PATH=$QT_ANDROID_ROOT/lib/cmake/Qt6 \
+  -DSHAREPANEL_BUILD_TESTS=OFF -DSHAREPANEL_BUILD_EXAMPLES=OFF \
+  -DSHAREPANEL_BUILD_TOOLS=OFF -DSHAREPANEL_BUILD_UI=OFF
+cmake --build build-android-arm64 -j
+```
+
+### 6.17.4 CMake 开关
+
+| 开关 | 默认值 | 说明 |
+|---|---|---|
+| `SHAREPANEL_BUILD_STANDALONE` | `ON` | 构建 `sharepanel-node` |
+| `SHAREPANEL_BUILD_TESTS` | 桌面 `ON` / Android `OFF` | 构建单元测试 |
+| `SHAREPANEL_BUILD_EXAMPLES` | 桌面 `ON` / Android `OFF` | 构建 SDK 示例 |
+| `SHAREPANEL_BUILD_TOOLS` | 桌面 `ON` / Android `OFF` | 构建 load probe 工具 |
+| `SHAREPANEL_BUILD_UI` | 桌面 `ON` / Android `OFF` | 构建 Qt Widgets 测试 UI |
+
+## 6.18 守护进程的多平台约束
+
+`sharepanel-supervisor` 与 SDK、`sharepanel-node` 使用同一套平台开关和 Qt6 基线，四个平台都必须作为独立交付目标，而不是只提供设计说明。
+
+| 平台 | 守护进程形态 | 自启与常驻方式 | 约束 |
+|---|---|---|---|
+| Windows x86-64 | `sharepanel-supervisor.exe --daemon` | 任务计划程序 `ONLOGON` 或 Windows Service 包装 | 服务级安装需管理员权限；用户级自启无需管理员 |
+| Linux x86-64 | `sharepanel-supervisor --daemon` | systemd user/service unit | 用户级开机前运行需 `loginctl enable-linger` |
+| Linux arm64 | 同上，arm64 交叉编译产物 | 同上 | 使用目标板 Qt/NDK 工具链，禁止依赖 x86 二进制 |
+| Android | 前台 Service，非传统 native daemon | `RECEIVE_BOOT_COMPLETED` + 常驻通知 | 受 Doze、后台限制和厂商省电策略约束；被守护对象优先使用应用内组件 |
+
+实现约束：
+
+1. 守护进程只依赖 Qt6 Core，复用 `QProcess`、`QLocalServer`、`QTimer`、`QSettings`/JSON 解析；不引入 Widgets/Test 依赖。
+2. 平台差异收敛到 `AutostartInstaller`、`ProcessGroupKiller`、`ControlServer` 三个接口；主状态机、重启退避和日志逻辑四平台共用。
+3. 控制通道在 Windows 使用 named pipe，在 Linux/Android 使用 Unix domain socket；Android 控制命令来自同一应用上下文或 adb shell，不暴露网络端口。
+4. Android 不承诺任意 native 子进程永久存活：前台服务必须持续显示通知，目标进程以应用内服务/组件为主；跨进程拉起需遵守后台启动限制。
+5. 四平台的配置文件格式、CLI 命令和状态 JSON 保持一致，部署脚本只切换自启安装方式和可执行文件路径。
+6. 各平台均需验证：开机自启、三个目标异常退出后的退避重启、正常退出不重启、`start/stop/restart/status`、日志轮转与空闲资源占用。
 
 ---
 

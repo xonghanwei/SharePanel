@@ -3,6 +3,17 @@
 #include <algorithm>
 #include <cctype>
 
+#if !defined(_WIN32)
+#include <QByteArray>
+#include <QFile>
+#include <QList>
+#include <QSysInfo>
+#include <QStorageInfo>
+#include <QString>
+#include <QStringList>
+#include <QTextStream>
+#endif
+
 #include "Sha256.h"
 
 namespace sc::identity {
@@ -168,8 +179,76 @@ ClientIdResult ClientIdProvider::refreshLocked() const {
 }
 
 #if !defined(_WIN32)
-ClientIdError UnsupportedHardwareInfoCollector::collect(HardwareIdentity&) const {
-    return ClientIdError::UnsupportedPlatform;
+namespace {
+
+void appendIfPresent(std::vector<std::string>* values, const QString& value) {
+    const std::string text = value.trimmed().toStdString();
+    if (!text.empty()) {
+        values->push_back(text);
+    }
+}
+
+std::uint64_t readTotalMemoryBytes() {
+    QFile file(QStringLiteral("/proc/meminfo"));
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return 0;
+    }
+    QTextStream stream(&file);
+    while (!stream.atEnd()) {
+        const QString line = stream.readLine();
+        if (!line.startsWith(QStringLiteral("MemTotal:"))) {
+            continue;
+        }
+        const QStringList fields = line.mid(line.indexOf(QLatin1Char(':')) + 1)
+                                       .trimmed()
+                                       .split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (fields.size() >= 2) {
+            bool ok = false;
+            const auto kilobytes = fields.at(1).toULongLong(&ok);
+            if (ok) {
+                return static_cast<std::uint64_t>(kilobytes) * 1024ull;
+            }
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
+ClientIdError PortableHardwareInfoCollector::collect(
+    HardwareIdentity& identity) const {
+    identity = HardwareIdentity{};
+
+    appendIfPresent(&identity.cpuIds, QSysInfo::currentCpuArchitecture());
+    appendIfPresent(&identity.cpuIds, QSysInfo::kernelType());
+    appendIfPresent(&identity.cpuIds, QSysInfo::kernelVersion());
+    appendIfPresent(&identity.cpuIds, QSysInfo::productType());
+    appendIfPresent(&identity.cpuIds, QSysInfo::productVersion());
+
+    const QByteArray machineId = QSysInfo::machineUniqueId();
+    if (!machineId.isEmpty()) {
+        identity.boardIds.push_back(
+            (QStringLiteral("machine:") +
+             QString::fromUtf8(machineId.toHex())).toStdString());
+    }
+
+    identity.memoryBytes = readTotalMemoryBytes();
+
+    const QList<QStorageInfo> volumes = QStorageInfo::mountedVolumes();
+    for (const QStorageInfo& volume : volumes) {
+        QString value = QStringLiteral("volume:");
+        value += QString::fromUtf8(volume.device());
+        value += QLatin1Char('|');
+        value += volume.rootPath();
+        value += QLatin1Char('|');
+        value += volume.name();
+        if (!value.trimmed().isEmpty() &&
+            value != QStringLiteral("volume:||")) {
+            identity.diskSerials.push_back(value.toStdString());
+        }
+    }
+
+    return ClientIdError::Ok;
 }
 #endif
 
@@ -177,7 +256,7 @@ std::shared_ptr<IClientIdProvider> createDefaultClientIdProvider() {
 #if defined(_WIN32)
     auto collector = std::make_shared<WindowsHardwareInfoCollector>();
 #else
-    auto collector = std::make_shared<UnsupportedHardwareInfoCollector>();
+    auto collector = std::make_shared<PortableHardwareInfoCollector>();
 #endif
     return std::make_shared<ClientIdProvider>(
         collector, std::make_shared<StableClientIdGenerator>());

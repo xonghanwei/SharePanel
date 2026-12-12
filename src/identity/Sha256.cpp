@@ -28,71 +28,115 @@ std::uint32_t rotr(std::uint32_t value, std::uint32_t bits) {
     return (value >> bits) | (value << (32 - bits));
 }
 
+void compressBlock(const std::uint8_t* block, std::array<std::uint32_t, 8>* h) {
+    std::array<std::uint32_t, 64> w{};
+    for (std::size_t i = 0; i < 16; ++i) {
+        w[i] = (static_cast<std::uint32_t>(block[i * 4]) << 24) |
+               (static_cast<std::uint32_t>(block[i * 4 + 1]) << 16) |
+               (static_cast<std::uint32_t>(block[i * 4 + 2]) << 8) |
+               static_cast<std::uint32_t>(block[i * 4 + 3]);
+    }
+    for (std::size_t i = 16; i < 64; ++i) {
+        const std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        const std::uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    std::uint32_t a = (*h)[0], b = (*h)[1], c = (*h)[2], d = (*h)[3];
+    std::uint32_t e = (*h)[4], f = (*h)[5], g = (*h)[6], hh = (*h)[7];
+
+    for (std::size_t i = 0; i < 64; ++i) {
+        const std::uint32_t s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const std::uint32_t ch = (e & f) ^ (~e & g);
+        const std::uint32_t temp1 = hh + s1 + ch + kConstants[i] + w[i];
+        const std::uint32_t s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        const std::uint32_t temp2 = s0 + maj;
+
+        hh = g;
+        g = f;
+        f = e;
+        e = d + temp1;
+        d = c;
+        c = b;
+        b = a;
+        a = temp1 + temp2;
+    }
+
+    (*h)[0] += a;
+    (*h)[1] += b;
+    (*h)[2] += c;
+    (*h)[3] += d;
+    (*h)[4] += e;
+    (*h)[5] += f;
+    (*h)[6] += g;
+    (*h)[7] += hh;
+}
+
 } // namespace
 
-Sha256Digest sha256(const std::string& input) {
-    std::array<std::uint32_t, 8> h = {
-        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
-    };
+Sha256Stream::Sha256Stream()
+    : h_{0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u} {}
 
-    std::string message = input;
-    const std::uint64_t bitLength = static_cast<std::uint64_t>(message.size()) * 8u;
-    message.push_back(0x80);
-    while (message.size() % 64 != 56) {
-        message.push_back(0);
+void Sha256Stream::compress(const std::uint8_t* block) {
+    compressBlock(block, &h_);
+}
+
+void Sha256Stream::update(const std::uint8_t* data, std::size_t size) {
+    if (finished_ || !data || size == 0) {
+        return;
     }
-    for (int i = 7; i >= 0; --i) {
-        message.push_back(static_cast<char>((bitLength >> (i * 8)) & 0xFFu));
+    totalBytes_ += size;
+    while (size > 0) {
+        const std::size_t take = std::min<std::size_t>(size, 64 - buffered_);
+        for (std::size_t i = 0; i < take; ++i) {
+            buffer_[buffered_ + i] = data[i];
+        }
+        buffered_ += take;
+        data += take;
+        size -= take;
+        if (buffered_ == 64) {
+            compress(buffer_.data());
+            buffered_ = 0;
+        }
     }
+}
 
-    for (std::size_t offset = 0; offset < message.size(); offset += 64) {
-        std::array<std::uint32_t, 64> w{};
-        for (std::size_t i = 0; i < 16; ++i) {
-            w[i] = (static_cast<std::uint32_t>(static_cast<std::uint8_t>(message[offset + i * 4])) << 24) |
-                   (static_cast<std::uint32_t>(static_cast<std::uint8_t>(message[offset + i * 4 + 1])) << 16) |
-                   (static_cast<std::uint32_t>(static_cast<std::uint8_t>(message[offset + i * 4 + 2])) << 8) |
-                   static_cast<std::uint32_t>(static_cast<std::uint8_t>(message[offset + i * 4 + 3]));
-        }
-        for (std::size_t i = 16; i < 64; ++i) {
-            const std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            const std::uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
+void Sha256Stream::update(const std::string& input) {
+    update(reinterpret_cast<const std::uint8_t*>(input.data()), input.size());
+}
 
-        std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
-        std::uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
-
-        for (std::size_t i = 0; i < 64; ++i) {
-            const std::uint32_t s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-            const std::uint32_t ch = (e & f) ^ (~e & g);
-            const std::uint32_t temp1 = hh + s1 + ch + kConstants[i] + w[i];
-            const std::uint32_t s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            const std::uint32_t temp2 = s0 + maj;
-
-            hh = g;
-            g = f;
-            f = e;
-            e = d + temp1;
-            d = c;
-            c = b;
-            b = a;
-            a = temp1 + temp2;
-        }
-
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+Sha256Digest Sha256Stream::finish() {
+    const std::uint64_t bitLength = totalBytes_ * 8u;
+    const std::uint8_t padding = 0x80u;
+    update(&padding, 1);
+    const std::uint8_t zero = 0u;
+    while (buffered_ != 56) {
+        update(&zero, 1);
     }
+    std::array<std::uint8_t, 8> lengthBytes{};
+    for (int i = 0; i < 8; ++i) {
+        lengthBytes[static_cast<std::size_t>(i)] =
+            static_cast<std::uint8_t>((bitLength >> ((7 - i) * 8)) & 0xFFu);
+    }
+    update(lengthBytes.data(), lengthBytes.size());
+    finished_ = true;
 
     Sha256Digest digest{};
-    for (std::size_t i = 0; i < 8; ++i) {
-        digest[i * 4] = static_cast<std::uint8_t>((h[i] >> 24) & 0xFFu);
-        digest[i * 4 + 1] = static_cast<std::uint8_t>((h[i] >> 16) & 0xFFu);
-        digest[i * 4 + 2] = static_cast<std::uint8_t>((h[i] >> 8) & 0xFFu);
-        digest[i * 4 + 3] = static_cast<std::uint8_t>(h[i] & 0xFFu);
+    for (std::size_t i = 0; i < h_.size(); ++i) {
+        digest[i * 4] = static_cast<std::uint8_t>((h_[i] >> 24) & 0xFFu);
+        digest[i * 4 + 1] = static_cast<std::uint8_t>((h_[i] >> 16) & 0xFFu);
+        digest[i * 4 + 2] = static_cast<std::uint8_t>((h_[i] >> 8) & 0xFFu);
+        digest[i * 4 + 3] = static_cast<std::uint8_t>(h_[i] & 0xFFu);
     }
     return digest;
+}
+
+Sha256Digest sha256(const std::string& input) {
+    Sha256Stream stream;
+    stream.update(input);
+    return stream.finish();
 }
 
 std::string sha256Hex(const std::string& input) {

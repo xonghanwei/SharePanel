@@ -12,6 +12,8 @@
 #include "SharePanel/Core/BusinessPayloadCodec.h"
 #include "SharePanel/Core/CloudEnvelope.h"
 #include "SharePanel/Core/ProtocolCodec.h"
+#include "SharePanel/Group/GroupDirectory.h"
+#include "SharePanel/Group/GroupProtocol.h"
 #include "SharePanel/Net/CloudTransports.h"
 #include "SharePanel/Net/LocalClient.h"
 #include "SharePanel/Net/LocalServer.h"
@@ -39,6 +41,22 @@ Result failure(const char* component, Status status, std::string message) {
     emitLog(LogLevel::Error, component,
             std::string(statusName(status)) + ": " + message);
     return {status, std::move(message)};
+}
+
+Status administratorStatus(const std::string& error) {
+    if (error.find("super admin credentials") != std::string::npos ||
+        error.find("super admin account and password") != std::string::npos) {
+        return Status::PermissionDenied;
+    }
+    if (error.find("already exists") != std::string::npos) {
+        return Status::AlreadyExists;
+    }
+    if (error.find("must not be empty") != std::string::npos ||
+        error.find("reserved") != std::string::npos ||
+        error.find("cannot be deleted") != std::string::npos) {
+        return Status::InvalidArgument;
+    }
+    return Status::DatabaseError;
 }
 
 std::shared_ptr<ProtocolCodec> makeProtocolCodec(
@@ -163,6 +181,89 @@ MetricsSnapshot toSnapshot(MetricsCollector& collector) {
     return snapshot;
 }
 
+bool encodeCloudMessage(const Bytes& payload, TransportType transport,
+                        Bytes* out, std::string* error,
+                        std::string* envelopeIdOut);
+
+Status statusFromGroupError(const std::string& error) {
+    if (error.find("cross-group") != std::string::npos) {
+        return Status::CrossGroupDenied;
+    }
+    if (error.find("not found") != std::string::npos ||
+        error.find("account") != std::string::npos) {
+        return Status::GroupNotFound;
+    }
+    if (error.find("guid") != std::string::npos ||
+        error.find("client") != std::string::npos) {
+        return Status::ClientNotRegistered;
+    }
+    if (error.find("password") != std::string::npos ||
+        error.find("auth") != std::string::npos) {
+        return Status::AuthenticationFailed;
+    }
+    return Status::InternalError;
+}
+
+std::shared_ptr<GroupDirectory> openGroupDirectory(
+    const GroupServerOptions& options,
+    std::string* error) {
+    if (!options.enabled) {
+        return nullptr;
+    }
+    return GroupDirectory::open(options.databasePath, error);
+}
+
+std::shared_ptr<GroupClientController> makeGroupClientController(
+    const GroupClientProfile& profile) {
+    if (profile.guid.empty() || profile.account.empty() ||
+        profile.password.empty()) {
+        return nullptr;
+    }
+    return std::make_shared<GroupClientController>(profile);
+}
+
+bool sendUdpGroupControl(LocalClient* client, const Bytes& payload) {
+    if (!client) {
+        return false;
+    }
+    return client->send(payload, DeliveryMode::Unicast, kServerId, 0, 0,
+                        QosLevel::BestEffort, 4);
+}
+
+Result publishCloudControl(ICloudTransport* client,
+                           WebSocketCloudServer* server,
+                           const std::string& topic,
+                           TransportType transport,
+                           const Bytes& payload) {
+    Bytes wire;
+    std::string error;
+    std::string envelopeId;
+    if (!encodeCloudMessage(payload, transport, &wire, &error, &envelopeId)) {
+        return failure("GroupControl", Status::InternalError, error);
+    }
+
+    CloudPublishResult published;
+    if (client) {
+        published = client->publish(envelopeId, wire);
+    } else if (server) {
+        const bool ok = server->publish(topic, wire);
+        published.accepted = ok;
+        published.error = ok ? ErrorCode::Ok : ErrorCode::InternalError;
+        published.message = ok ? std::string{} : std::string("websocket publish failed");
+    } else {
+        return failure("GroupControl", Status::NotStarted,
+                       "cloud transport is not started");
+    }
+
+    if (!published.ok()) {
+        const auto status = published.error == ErrorCode::RateLimited
+                                ? Status::Busy
+                                : Status::SendFailed;
+        return failure("GroupControl", status, published.message);
+    }
+    return {};
+}
+
 } // namespace
 
 const char* statusName(Status status) {
@@ -176,6 +277,14 @@ const char* statusName(Status status) {
     case Status::SendFailed: return "SendFailed";
     case Status::InternalError: return "InternalError";
     case Status::Busy: return "Busy";
+    case Status::AuthenticationFailed: return "AuthenticationFailed";
+    case Status::GroupNotFound: return "GroupNotFound";
+    case Status::ClientNotRegistered: return "ClientNotRegistered";
+    case Status::CrossGroupDenied: return "CrossGroupDenied";
+    case Status::SessionExpired: return "SessionExpired";
+    case Status::DatabaseError: return "DatabaseError";
+    case Status::PermissionDenied: return "PermissionDenied";
+    case Status::AlreadyExists: return "AlreadyExists";
     }
     return "Unknown";
 }
@@ -192,6 +301,192 @@ const char* logLevelName(LogLevel level) {
 
 Result::Result(Status statusValue, std::string detail)
     : status(statusValue), message(std::move(detail)) {}
+
+class GroupAdminServiceImpl final {
+public:
+    explicit GroupAdminServiceImpl(std::shared_ptr<GroupDirectory> directory)
+        : directory_(std::move(directory)) {}
+
+    std::shared_ptr<GroupDirectory> directory() const { return directory_; }
+
+private:
+    std::shared_ptr<GroupDirectory> directory_;
+};
+
+GroupAdminHandle::GroupAdminHandle(
+    std::shared_ptr<GroupAdminServiceImpl> impl)
+    : impl_(std::move(impl)) {}
+
+Result GroupAdminHandle::authenticateSuperAdmin(const std::string& account,
+                                                const std::string& password) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    std::string error;
+    if (!impl_->directory()->verifySuperAdmin(account, password, &error)) {
+        return failure("GroupAdminHandle", Status::PermissionDenied, error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::createGroup(const std::string& superAdminAccount,
+                                     const std::string& superAdminPassword,
+                                     const std::string& account,
+                                     const std::string& password,
+                                     const std::string& displayName,
+                                     std::uint32_t groupId,
+                                     GroupInfo* out) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    std::string error;
+    if (!impl_->directory()->createGroup(superAdminAccount, superAdminPassword,
+                                         account, password, displayName,
+                                         groupId, out, &error)) {
+        return failure("GroupAdminHandle", administratorStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::createGroup(const std::string& account,
+                                     const std::string& password,
+                                     const std::string& displayName,
+                                     std::uint32_t groupId,
+                                     GroupInfo* out) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    std::string error;
+    if (!impl_->directory()->createGroup(account, password, displayName,
+                                         groupId, out, &error)) {
+        return failure("GroupAdminHandle", administratorStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::deleteAdministrator(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    const std::string& account) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    std::string error;
+    if (!impl_->directory()->deleteAdministrator(superAdminAccount,
+                                                 superAdminPassword, account,
+                                                 &error)) {
+        return failure("GroupAdminHandle", administratorStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::listAdministrators(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    std::vector<AdministratorInfo>* out) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    if (!out) {
+        return failure("GroupAdminHandle", Status::InvalidArgument,
+                       "out must not be null");
+    }
+    std::string error;
+    if (!impl_->directory()->listAdministrators(superAdminAccount,
+                                                superAdminPassword, out, &error)) {
+        return failure("GroupAdminHandle", administratorStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::changeSuperAdminPassword(
+    const std::string& account,
+    const std::string& currentPassword,
+    const std::string& newPassword) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    std::string error;
+    if (!impl_->directory()->changeSuperAdminPassword(account, currentPassword,
+                                                      newPassword, &error)) {
+        return failure("GroupAdminHandle", administratorStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::listGroups(std::vector<GroupInfo>* out) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    if (!out) {
+        return failure("GroupAdminHandle", Status::InvalidArgument,
+                       "out must not be null");
+    }
+    *out = impl_->directory()->groups();
+    return {};
+}
+
+Result GroupAdminHandle::listClients(const std::string& account,
+                                     std::vector<GroupPeerInfo>* out) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    if (!out) {
+        return failure("GroupAdminHandle", Status::InvalidArgument,
+                       "out must not be null");
+    }
+
+    GroupInfo info;
+    bool found = false;
+    for (const auto& group : impl_->directory()->groups()) {
+        if (group.account == account) {
+            info = group;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        return failure("GroupAdminHandle", Status::GroupNotFound,
+                       "group account not found");
+    }
+
+    std::string error;
+    if (!impl_->directory()->listPeers(info.groupId, {}, out, &error)) {
+        return failure("GroupAdminHandle", Status::DatabaseError, error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::close() {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    impl_.reset();
+    return {};
+}
+
+GroupAdminStats GroupAdminHandle::stats() const {
+    GroupAdminStats stats;
+    if (!impl_) {
+        return stats;
+    }
+    stats.groups = impl_->directory()->groupCount();
+    stats.clients = impl_->directory()->peerCount();
+    stats.authSuccesses = impl_->directory()->authSuccesses();
+    stats.authFailures = impl_->directory()->authFailures();
+    stats.adminAuthSuccesses = impl_->directory()->adminAuthSuccesses();
+    stats.adminAuthFailures = impl_->directory()->adminAuthFailures();
+    return stats;
+}
 
 ServerHandle::ServerHandle(std::shared_ptr<LocalServer> impl)
     : impl_(std::move(impl)) {}
@@ -256,8 +551,10 @@ LocalServer* ServerHandle::raw() const {
     return impl_ ? impl_.get() : nullptr;
 }
 
-ClientHandle::ClientHandle(std::shared_ptr<LocalClient> impl)
-    : impl_(std::move(impl)) {
+ClientHandle::ClientHandle(std::shared_ptr<LocalClient> impl,
+                           std::shared_ptr<GroupClientController> groupClient)
+    : impl_(std::move(impl)),
+      groupClient_(std::move(groupClient)) {
     if (impl_) {
         auto client = impl_;
         sendQueue_ = std::make_shared<SendQueue>(
@@ -277,9 +574,19 @@ ClientHandle::ClientHandle(std::shared_ptr<LocalClient> impl)
 }
 
 void ClientHandle::setMessageHandler(ClientMessageHandler handler) {
-    if (impl_) {
-        impl_->setMessageHandler(std::move(handler));
+    if (!impl_) {
+        return;
     }
+    auto groupClient = groupClient_;
+    impl_->setMessageHandler(
+        [handler = std::move(handler), groupClient](const Message& message) {
+            if (groupClient && groupClient->handle(message.logicalPayload)) {
+                return;
+            }
+            if (handler) {
+                handler(message);
+            }
+        });
 }
 
 void ClientHandle::setRejectHandler(ClientRejectHandler handler) {
@@ -402,6 +709,46 @@ Result ClientHandle::leaveGroup(std::uint32_t groupId) {
         return failure("ClientHandle", Status::SendFailed, "leave group failed");
     }
     return {};
+}
+
+Result ClientHandle::requestGroupClients() {
+    if (!impl_ || !groupClient_) {
+        return failure("ClientHandle", Status::NotStarted,
+                       "group client profile is not configured");
+    }
+    if (!sendUdpGroupControl(impl_.get(),
+                             groupClient_->buildPeerListRequest())) {
+        return failure("ClientHandle", Status::SendFailed,
+                       "group client list request failed");
+    }
+    return {};
+}
+
+Result ClientHandle::sendToGroupClient(const std::string& targetGuid,
+                                       const Bytes& payload) {
+    if (!impl_ || !groupClient_) {
+        return failure("ClientHandle", Status::NotStarted,
+                       "group client profile is not configured");
+    }
+    if (!groupClient_->state().authenticated) {
+        return failure("ClientHandle", Status::AuthenticationFailed,
+                       "client is not authenticated");
+    }
+    if (targetGuid.empty()) {
+        return failure("ClientHandle", Status::InvalidArgument,
+                       "targetGuid must not be empty");
+    }
+    if (!sendUdpGroupControl(
+            impl_.get(),
+            groupClient_->buildSendRequest(targetGuid, payload))) {
+        return failure("ClientHandle", Status::SendFailed,
+                       "group client send request failed");
+    }
+    return {};
+}
+
+GroupAuthState ClientHandle::groupAuthState() const {
+    return groupClient_ ? groupClient_->state() : GroupAuthState{};
 }
 
 Result ClientHandle::disconnect() {
@@ -580,18 +927,28 @@ TcpServerChannel* TcpServerHandle::raw() const {
     return impl_ ? impl_.get() : nullptr;
 }
 
-TcpClientHandle::TcpClientHandle(std::shared_ptr<TcpClientChannel> impl)
-    : impl_(std::move(impl)) {}
+TcpClientHandle::TcpClientHandle(
+    std::shared_ptr<TcpClientChannel> impl,
+    std::shared_ptr<GroupClientController> groupClient)
+    : impl_(std::move(impl)),
+      groupClient_(std::move(groupClient)) {}
 
 void TcpClientHandle::setDataHandler(TcpDataHandler handler) {
     if (!impl_) {
         return;
     }
-    impl_->setDataHandler([handler](quint64 clientId, const QByteArray& payload) {
-        if (handler) {
-            handler(clientId, qByteArrayToBytes(payload));
-        }
-    });
+    auto groupClient = groupClient_;
+    impl_->setDataHandler(
+        [handler = std::move(handler), groupClient](quint64 clientId,
+                                                    const QByteArray& payload) {
+            const Bytes bytes = qByteArrayToBytes(payload);
+            if (groupClient && groupClient->handle(bytes)) {
+                return;
+            }
+            if (handler) {
+                handler(clientId, bytes);
+            }
+        });
 }
 
 void TcpClientHandle::setErrorHandler(TcpErrorHandler handler) {
@@ -662,6 +1019,70 @@ Result TcpClientHandle::send(const Bytes& payload) {
     return {};
 }
 
+Result TcpClientHandle::requestGroupClients() {
+    if (!impl_ || !groupClient_) {
+        return failure("TcpClientHandle", Status::NotStarted,
+                       "group client profile is not configured");
+    }
+    if (!impl_->send(bytesToQByteArray(groupClient_->buildPeerListRequest()))) {
+        return failure("TcpClientHandle", Status::SendFailed,
+                       "group client list request failed");
+    }
+    return {};
+}
+
+Result TcpClientHandle::sendToGroupClient(const std::string& targetGuid,
+                                          const Bytes& payload) {
+    if (!impl_ || !groupClient_) {
+        return failure("TcpClientHandle", Status::NotStarted,
+                       "group client profile is not configured");
+    }
+    if (!groupClient_->state().authenticated) {
+        return failure("TcpClientHandle", Status::AuthenticationFailed,
+                       "client is not authenticated");
+    }
+    if (targetGuid.empty()) {
+        return failure("TcpClientHandle", Status::InvalidArgument,
+                       "targetGuid must not be empty");
+    }
+    if (!impl_->send(bytesToQByteArray(
+            groupClient_->buildSendRequest(targetGuid, payload)))) {
+        return failure("TcpClientHandle", Status::SendFailed,
+                       "group client send request failed");
+    }
+    return {};
+}
+
+Result TcpClientHandle::sendToGroupClientData(const std::string& targetGuid,
+                                              const Bytes& payload) {
+    if (!impl_ || !groupClient_) {
+        return failure("TcpClientHandle", Status::NotStarted,
+                       "group client profile is not configured");
+    }
+    if (!groupClient_->state().authenticated) {
+        return failure("TcpClientHandle", Status::AuthenticationFailed,
+                       "client is not authenticated");
+    }
+    if (targetGuid.empty()) {
+        return failure("TcpClientHandle", Status::InvalidArgument,
+                       "targetGuid must not be empty");
+    }
+    const Bytes wire = groupClient_->buildSendDataRequest(targetGuid, payload);
+    if (wire.empty()) {
+        return failure("TcpClientHandle", Status::InvalidArgument,
+                       "group data message encode failed");
+    }
+    if (!impl_->send(bytesToQByteArray(wire))) {
+        return failure("TcpClientHandle", Status::SendFailed,
+                       "group data send failed");
+    }
+    return {};
+}
+
+GroupAuthState TcpClientHandle::groupAuthState() const {
+    return groupClient_ ? groupClient_->state() : GroupAuthState{};
+}
+
 Result TcpClientHandle::close() {
     if (!impl_) {
         return failure("TcpClientHandle", Status::NotStarted,
@@ -689,6 +1110,7 @@ TcpClientChannel* TcpClientHandle::raw() const {
 
 struct MqttHandle::State {
     MqttDataHandler dataHandler;
+    MqttTopicDataHandler topicDataHandler;
     std::mutex envelopeMutex;
     std::unordered_set<std::string> seenEnvelopeIds;
     std::atomic<std::uint64_t> published{0};
@@ -799,19 +1221,41 @@ Result connectMqttTransport(const MqttOptions& options,
 
 } // namespace
 
-MqttHandle::MqttHandle(std::shared_ptr<ICloudTransport> impl,
-                       std::string publishTopic,
-                       std::string subscribeTopic)
+MqttHandle::MqttHandle(
+    std::shared_ptr<ICloudTransport> impl,
+    std::string publishTopic,
+    std::string subscribeTopic,
+    std::shared_ptr<GroupDirectory> groupDirectory,
+    std::shared_ptr<GroupClientController> groupClient)
     : impl_(std::move(impl)),
       state_(std::make_shared<State>()),
       publishTopic_(std::move(publishTopic)),
-      subscribeTopic_(std::move(subscribeTopic)) {
+      subscribeTopic_(std::move(subscribeTopic)),
+      groupClient_(std::move(groupClient)) {
     if (!impl_) {
         return;
     }
+    if (groupDirectory) {
+        GroupRoute route;
+        route.transport = GroupTransport::Mqtt;
+        route.topic = publishTopic_;
+        auto publishTopic = publishTopic_;
+        groupServer_ = std::make_shared<GroupServerController>(
+            std::move(groupDirectory),
+            [this, publishTopic](const GroupPeerInfo&, const Bytes& payload) {
+                return publishCloudControl(impl_.get(), nullptr, publishTopic,
+                                           TransportType::Mqtt, payload)
+                    .ok();
+            });
+    }
+
     auto state = state_;
+    auto* groupServer = groupServer_.get();
+    auto* groupClientPtr = groupClient_.get();
+    auto serverTopic = publishTopic_;
     impl_->subscribe(subscribeTopic_,
-                     [state](const std::string&, const Bytes& payload) {
+                     [state, groupServer, groupClientPtr, serverTopic](
+                         const std::string& topic, const Bytes& payload) {
                          const auto decoded = decodeCloudEnvelope(payload);
                          if (!decoded.ok()) {
                              ++state->decodeFailures;
@@ -829,6 +1273,26 @@ MqttHandle::MqttHandle(std::shared_ptr<ICloudTransport> impl,
                          ++state->received;
                          state->receiveBytes +=
                              decoded.value.logicalPayload.size();
+
+                         if (state->topicDataHandler &&
+                             state->topicDataHandler(
+                                 topic, decoded.value.logicalPayload)) {
+                             return;
+                         }
+
+                         GroupRoute route;
+                         route.transport = GroupTransport::Mqtt;
+                         route.topic = serverTopic;
+                         Bytes response;
+                         if (groupServer &&
+                             groupServer->handle(decoded.value.logicalPayload,
+                                                 route, &response)) {
+                             return;
+                         }
+                         if (groupClientPtr &&
+                             groupClientPtr->handle(decoded.value.logicalPayload)) {
+                             return;
+                         }
                          if (state->dataHandler) {
                              state->dataHandler(decoded.value.logicalPayload);
                          }
@@ -838,6 +1302,12 @@ MqttHandle::MqttHandle(std::shared_ptr<ICloudTransport> impl,
 void MqttHandle::setDataHandler(MqttDataHandler handler) {
     if (state_) {
         state_->dataHandler = std::move(handler);
+    }
+}
+
+void MqttHandle::setTopicDataHandler(MqttTopicDataHandler handler) {
+    if (state_) {
+        state_->topicDataHandler = std::move(handler);
     }
 }
 
@@ -875,6 +1345,87 @@ Result MqttHandle::publish(const std::string& text) {
         std::memcpy(payload.data(), text.data(), text.size());
     }
     return publish(payload);
+}
+
+Result MqttHandle::publishToTopic(const std::string& topic,
+                                  const Bytes& payload) {
+    if (!impl_) {
+        return failure("MqttHandle", Status::NotStarted,
+                       "mqtt handle is empty");
+    }
+    if (topic.empty()) {
+        return failure("MqttHandle", Status::InvalidArgument,
+                       "topic must not be empty");
+    }
+    if (topic.find('+') != std::string::npos ||
+        topic.find('#') != std::string::npos) {
+        return failure("MqttHandle", Status::InvalidArgument,
+                       "publish topic must not contain wildcards");
+    }
+
+    Bytes wire;
+    std::string error;
+    std::string envelopeId;
+    if (!encodeMqttMessage(payload, &wire, &error, &envelopeId)) {
+        return failure("MqttHandle", Status::InternalError, error);
+    }
+
+    const auto published = impl_->publishTo(topic, envelopeId, wire);
+    if (!published.ok()) {
+        const auto status = published.error == ErrorCode::RateLimited
+                                ? Status::Busy
+                                : Status::SendFailed;
+        return failure("MqttHandle", status, published.message);
+    }
+
+    if (state_) {
+        ++state_->published;
+        state_->publishBytes += payload.size();
+    }
+    return {};
+}
+
+Result MqttHandle::publishToTopic(const std::string& topic,
+                                  const std::string& text) {
+    Bytes payload(text.size());
+    if (!text.empty()) {
+        std::memcpy(payload.data(), text.data(), text.size());
+    }
+    return publishToTopic(topic, payload);
+}
+
+Result MqttHandle::requestGroupClients() {
+    if (!groupClient_) {
+        return failure("MqttHandle", Status::NotStarted,
+                       "group client profile is not configured");
+    }
+    return publishCloudControl(impl_.get(), nullptr, publishTopic_,
+                               TransportType::Mqtt,
+                               groupClient_->buildPeerListRequest());
+}
+
+Result MqttHandle::sendToGroupClient(const std::string& targetGuid,
+                                     const Bytes& payload) {
+    if (!groupClient_) {
+        return failure("MqttHandle", Status::NotStarted,
+                       "group client profile is not configured");
+    }
+    if (!groupClient_->state().authenticated) {
+        return failure("MqttHandle", Status::AuthenticationFailed,
+                       "client is not authenticated");
+    }
+    if (targetGuid.empty()) {
+        return failure("MqttHandle", Status::InvalidArgument,
+                       "targetGuid must not be empty");
+    }
+    return publishCloudControl(impl_.get(), nullptr, publishTopic_,
+                               TransportType::Mqtt,
+                               groupClient_->buildSendRequest(targetGuid,
+                                                              payload));
+}
+
+GroupAuthState MqttHandle::groupAuthState() const {
+    return groupClient_ ? groupClient_->state() : GroupAuthState{};
 }
 
 MqttStats MqttHandle::stats() const {
@@ -933,8 +1484,14 @@ Result SharePanelSdk::startMqttServer(const MqttServerOptions& options,
         return result;
     }
 
+    std::string error;
+    auto directory = openGroupDirectory(options.groupServer, &error);
+    if (options.groupServer.enabled && !directory) {
+        return failure("MqttServer", Status::DatabaseError, error);
+    }
+
     *out = MqttHandle(std::move(transport), options.topic,
-                      mqttSubscribeTopic(options));
+                      mqttSubscribeTopic(options), std::move(directory));
     return {};
 }
 
@@ -952,8 +1509,28 @@ Result SharePanelSdk::connectMqttClient(const MqttClientOptions& options,
         return result;
     }
 
-    *out = MqttHandle(std::move(transport), options.topic,
-                      mqttSubscribeTopic(options));
+    auto groupClient = makeGroupClientController(options.groupClient);
+    auto handle = MqttHandle(std::move(transport), options.topic,
+                             mqttSubscribeTopic(options), nullptr,
+                             std::move(groupClient));
+    if (options.groupClient.guid.empty() && options.groupClient.account.empty()) {
+        *out = std::move(handle);
+        return {};
+    }
+    if (!handle.groupClient_) {
+        return failure("MqttClient", Status::InvalidArgument,
+                       "group guid, account and password are required");
+    }
+
+    auto authResult = publishCloudControl(handle.impl_.get(), nullptr,
+                                          handle.publishTopic_,
+                                          TransportType::Mqtt,
+                                          handle.groupClient_->buildAuthRequest());
+    if (!authResult.ok()) {
+        return authResult;
+    }
+
+    *out = std::move(handle);
     return {};
 }
 
@@ -1007,20 +1584,62 @@ bool parseWebSocketListenAddress(const std::string& url,
 
 } // namespace
 
-WebSocketHandle::WebSocketHandle(std::shared_ptr<ICloudTransport> client,
-                                 std::shared_ptr<WebSocketCloudServer> server,
-                                 std::string publishTopic,
-                                 std::string subscribeTopic)
+WebSocketHandle::WebSocketHandle(
+    std::shared_ptr<ICloudTransport> client,
+    std::shared_ptr<WebSocketCloudServer> server,
+    std::string publishTopic,
+    std::string subscribeTopic,
+    std::shared_ptr<GroupDirectory> groupDirectory,
+    std::shared_ptr<GroupClientController> groupClient)
     : client_(std::move(client)),
       server_(std::move(server)),
       state_(std::make_shared<State>()),
       publishTopic_(std::move(publishTopic)),
-      subscribeTopic_(std::move(subscribeTopic)) {
+      subscribeTopic_(std::move(subscribeTopic)),
+      groupClient_(std::move(groupClient)) {
     auto state = state_;
+    auto* groupServerPtr = static_cast<GroupServerController*>(nullptr);
+
+    if (server_ && groupDirectory) {
+        GroupRoute route;
+        route.transport = GroupTransport::WebSocket;
+        route.topic = publishTopic_;
+        auto publishTopic = publishTopic_;
+        groupServer_ = std::make_shared<GroupServerController>(
+            std::move(groupDirectory),
+            [this, publishTopic](const GroupPeerInfo&, const Bytes& payload) {
+                return publishCloudControl(nullptr, server_.get(), publishTopic,
+                                           TransportType::WebSocket, payload)
+                    .ok();
+            });
+    }
+    groupServerPtr = groupServer_.get();
+
+    auto* groupClientPtr = groupClient_.get();
+    auto processTopic = publishTopic_;
+    auto processLogical =
+        [state, groupServerPtr, groupClientPtr, processTopic](
+            const Bytes& logicalPayload) {
+            GroupRoute route;
+            route.transport = GroupTransport::WebSocket;
+            route.topic = processTopic;
+            Bytes response;
+            if (groupServerPtr &&
+                groupServerPtr->handle(logicalPayload, route, &response)) {
+                return;
+            }
+            if (groupClientPtr && groupClientPtr->handle(logicalPayload)) {
+                return;
+            }
+            if (state->dataHandler) {
+                state->dataHandler(logicalPayload);
+            }
+        };
 
     if (client_) {
         client_->subscribe(subscribeTopic_,
-                           [state](const std::string&, const Bytes& payload) {
+                           [state, processLogical](const std::string&,
+                                                   const Bytes& payload) {
                                const auto decoded = decodeCloudEnvelope(payload);
                                if (!decoded.ok()) {
                                    ++state->decodeFailures;
@@ -1038,16 +1657,13 @@ WebSocketHandle::WebSocketHandle(std::shared_ptr<ICloudTransport> client,
                                ++state->received;
                                state->receiveBytes +=
                                    decoded.value.logicalPayload.size();
-                               if (state->dataHandler) {
-                                   state->dataHandler(
-                                       decoded.value.logicalPayload);
-                               }
+                               processLogical(decoded.value.logicalPayload);
                            });
     }
 
     if (server_) {
         server_->setDataHandler(
-            [state](const std::string&, const Bytes& payload) {
+            [state, processLogical](const std::string&, const Bytes& payload) {
                 ++state->received;
                 state->receiveBytes += payload.size();
                 const auto decoded = decodeCloudEnvelope(payload);
@@ -1057,9 +1673,7 @@ WebSocketHandle::WebSocketHandle(std::shared_ptr<ICloudTransport> client,
                 }
                 std::lock_guard<std::mutex> lock(state->envelopeMutex);
                 state->seenEnvelopeIds.insert(decoded.value.envelopeId);
-                if (state->dataHandler) {
-                    state->dataHandler(decoded.value.logicalPayload);
-                }
+                processLogical(decoded.value.logicalPayload);
             });
     }
 }
@@ -1116,6 +1730,40 @@ Result WebSocketHandle::publish(const std::string& text) {
         std::memcpy(payload.data(), text.data(), text.size());
     }
     return publish(payload);
+}
+
+Result WebSocketHandle::requestGroupClients() {
+    if (!groupClient_) {
+        return failure("WebSocketHandle", Status::NotStarted,
+                       "group client profile is not configured");
+    }
+    return publishCloudControl(client_.get(), server_.get(), publishTopic_,
+                               TransportType::WebSocket,
+                               groupClient_->buildPeerListRequest());
+}
+
+Result WebSocketHandle::sendToGroupClient(const std::string& targetGuid,
+                                          const Bytes& payload) {
+    if (!groupClient_) {
+        return failure("WebSocketHandle", Status::NotStarted,
+                       "group client profile is not configured");
+    }
+    if (!groupClient_->state().authenticated) {
+        return failure("WebSocketHandle", Status::AuthenticationFailed,
+                       "client is not authenticated");
+    }
+    if (targetGuid.empty()) {
+        return failure("WebSocketHandle", Status::InvalidArgument,
+                       "targetGuid must not be empty");
+    }
+    return publishCloudControl(client_.get(), server_.get(), publishTopic_,
+                               TransportType::WebSocket,
+                               groupClient_->buildSendRequest(targetGuid,
+                                                              payload));
+}
+
+GroupAuthState WebSocketHandle::groupAuthState() const {
+    return groupClient_ ? groupClient_->state() : GroupAuthState{};
 }
 
 WebSocketStats WebSocketHandle::stats() const {
@@ -1198,8 +1846,15 @@ Result SharePanelSdk::startWebSocketServer(const WebSocketServerOptions& options
                        "websocket server listen failed");
     }
 
+    std::string dbError;
+    auto directory = openGroupDirectory(options.groupServer, &dbError);
+    if (options.groupServer.enabled && !directory) {
+        return failure("WebSocketServer", Status::DatabaseError, dbError);
+    }
+
     *out = WebSocketHandle(nullptr, server, options.topic,
-                           webSocketSubscribeTopic(options));
+                           webSocketSubscribeTopic(options),
+                           std::move(directory));
     return {};
 }
 
@@ -1223,8 +1878,28 @@ Result SharePanelSdk::connectWebSocketClient(
                        errorName(connected.error));
     }
 
-    *out = WebSocketHandle(client, nullptr, options.topic,
-                           webSocketSubscribeTopic(options));
+    auto groupClient = makeGroupClientController(options.groupClient);
+    auto handle = WebSocketHandle(client, nullptr, options.topic,
+                                  webSocketSubscribeTopic(options), nullptr,
+                                  std::move(groupClient));
+    if (options.groupClient.guid.empty() && options.groupClient.account.empty()) {
+        *out = std::move(handle);
+        return {};
+    }
+    if (!handle.groupClient_) {
+        return failure("WebSocketClient", Status::InvalidArgument,
+                       "group guid, account and password are required");
+    }
+
+    auto authResult = publishCloudControl(handle.client_.get(), nullptr,
+                                          handle.publishTopic_,
+                                          TransportType::WebSocket,
+                                          handle.groupClient_->buildAuthRequest());
+    if (!authResult.ok()) {
+        return authResult;
+    }
+
+    *out = std::move(handle);
     return {};
 }
 
@@ -1235,6 +1910,24 @@ const char* SharePanelSdk::version() {
 void SharePanelSdk::setLogSink(LogSink sink) {
     std::lock_guard<std::mutex> lock(g_logMutex);
     g_logSink = std::move(sink);
+}
+
+Result SharePanelSdk::openGroupDatabase(const GroupServerOptions& options,
+                                        GroupAdminHandle* out) {
+    if (!out) {
+        return failure("SharePanelSdk", Status::InvalidArgument,
+                       "out must not be null");
+    }
+    *out = GroupAdminHandle{};
+
+    std::string error;
+    auto directory = GroupDirectory::open(options.databasePath, &error);
+    if (!directory) {
+        return failure("GroupAdmin", Status::DatabaseError, error);
+    }
+    *out = GroupAdminHandle(
+        std::make_shared<GroupAdminServiceImpl>(std::move(directory)));
+    return {};
 }
 
 Result SharePanelSdk::startUdpServer(const UdpServerOptions& options,
@@ -1249,14 +1942,56 @@ Result SharePanelSdk::startUdpServer(const UdpServerOptions& options,
                        "port must not be zero");
     }
 
+    std::string dbError;
+    auto directory = openGroupDirectory(options.groupServer, &dbError);
+    if (options.groupServer.enabled && !directory) {
+        return failure("UdpServer", Status::DatabaseError, dbError);
+    }
+
     auto codec = makeProtocolCodec(options.payloadCodec);
     const auto shards = std::clamp<std::size_t>(options.ioShardCount, 1, 8);
     auto server = std::make_shared<LocalServer>(codec, shards);
     server->setHeartbeatReplyEnabled(options.heartbeatReplyEnabled);
     server->setHeartbeatReplySuffix(options.heartbeatReplySuffix);
-    if (options.messageHandler) {
-        server->setMessageHandler(options.messageHandler);
+
+    std::shared_ptr<GroupServerController> groupServer;
+    if (directory) {
+        auto serverPtr = server;
+        groupServer = std::make_shared<GroupServerController>(
+            directory,
+            [serverPtr](const GroupPeerInfo& target, const Bytes& payload) {
+                if (target.transport != GroupTransport::Udp) {
+                    return false;
+                }
+                return serverPtr->sendControlPayload(target.udpClientId,
+                                                     payload);
+            });
     }
+
+    auto userHandler = options.messageHandler;
+    server->setMessageHandler(
+        [server, groupServer, userHandler](const Message& message,
+                                           const std::string& host,
+                                           std::uint16_t port) {
+            if (groupServer) {
+                GroupRoute route;
+                route.transport = GroupTransport::Udp;
+                route.udpClientId = message.header.senderId;
+                route.host = host;
+                route.port = port;
+                Bytes response;
+                if (groupServer->handle(message.logicalPayload, route, &response)) {
+                    if (!response.empty()) {
+                        server->sendControlPayload(message.header.senderId,
+                                                   response);
+                    }
+                    return;
+                }
+            }
+            if (userHandler) {
+                userHandler(message, host, port);
+            }
+        });
     server->setLogHandler(
         makeLogHandler("UdpServer", options.logHandler));
     if (!server->start(options.port)) {
@@ -1290,9 +2025,17 @@ Result SharePanelSdk::connectUdpClient(const UdpClientOptions& options,
     }
     auto client = std::make_shared<LocalClient>(
         options.clientId, scopeIds, makeProtocolCodec(options.payloadCodec));
-    if (options.messageHandler) {
-        client->setMessageHandler(options.messageHandler);
-    }
+    auto groupClient = makeGroupClientController(options.groupClient);
+    client->setMessageHandler(
+        [userHandler = options.messageHandler, groupClient](
+            const Message& message) {
+            if (groupClient && groupClient->handle(message.logicalPayload)) {
+                return;
+            }
+            if (userHandler) {
+                userHandler(message);
+            }
+        });
     client->setLogHandler(makeLogHandler("UdpClient", options.logHandler));
     client->setHeartbeatOptions(toLocalHeartbeat(options.heartbeat));
     if (options.heartbeatHandler) {
@@ -1316,7 +2059,22 @@ Result SharePanelSdk::connectUdpClient(const UdpClientOptions& options,
                        "udp client connect failed");
     }
 
-    *out = ClientHandle(std::move(client));
+    auto handle = ClientHandle(client, groupClient);
+    if (options.groupClient.guid.empty() && options.groupClient.account.empty()) {
+        *out = std::move(handle);
+        return {};
+    }
+    if (!groupClient) {
+        return failure("UdpClient", Status::InvalidArgument,
+                       "group guid, account and password are required");
+    }
+    if (!sendUdpGroupControl(client.get(),
+                             groupClient->buildAuthRequest())) {
+        return failure("UdpClient", Status::SendFailed,
+                       "group authentication request failed");
+    }
+
+    *out = std::move(handle);
     return {};
 }
 
@@ -1332,6 +2090,12 @@ Result SharePanelSdk::startTcpServer(const TcpServerOptions& options,
                        "port must not be zero");
     }
 
+    std::string dbError;
+    auto directory = openGroupDirectory(options.groupServer, &dbError);
+    if (options.groupServer.enabled && !directory) {
+        return failure("TcpServer", Status::DatabaseError, dbError);
+    }
+
     auto server = std::make_shared<TcpServerChannel>();
     server->setMaxClientCount(options.maxClientCount);
     server->setMaxFrameBytes(options.maxFrameBytes);
@@ -1339,13 +2103,42 @@ Result SharePanelSdk::startTcpServer(const TcpServerOptions& options,
     server->setMaxPendingBytesPerClient(options.maxPendingBytesPerClient);
     server->setHeartbeatReplyEnabled(options.heartbeatReplyEnabled);
     server->setHeartbeatReplySuffix(options.heartbeatReplySuffix);
-    if (options.dataHandler) {
-        server->setDataHandler(
-            [handler = options.dataHandler](quint64 clientId,
-                                            const QByteArray& payload) {
-                handler(clientId, qByteArrayToBytes(payload));
+
+    std::shared_ptr<GroupServerController> groupServer;
+    if (directory) {
+        auto serverPtr = server;
+        groupServer = std::make_shared<GroupServerController>(
+            directory,
+            [serverPtr](const GroupPeerInfo& target, const Bytes& payload) {
+                if (target.transport != GroupTransport::Tcp) {
+                    return false;
+                }
+                return serverPtr->sendToClient(target.tcpConnectionId,
+                                               bytesToQByteArray(payload));
             });
     }
+
+    server->setDataHandler(
+        [server, groupServer, userHandler = options.dataHandler](
+            quint64 clientId, const QByteArray& payload) {
+            const Bytes bytes = qByteArrayToBytes(payload);
+            if (groupServer) {
+                GroupRoute route;
+                route.transport = GroupTransport::Tcp;
+                route.tcpConnectionId = clientId;
+                Bytes response;
+                if (groupServer->handle(bytes, route, &response)) {
+                    if (!response.empty()) {
+                        server->sendToClient(clientId,
+                                             bytesToQByteArray(response));
+                    }
+                    return;
+                }
+            }
+            if (userHandler) {
+                userHandler(clientId, bytes);
+            }
+        });
     server->setErrorHandler(
         makeTcpErrorHandler("TcpServer", options.errorHandler));
     if (!server->start(options.port)) {
@@ -1371,13 +2164,18 @@ Result SharePanelSdk::connectTcpClient(const TcpClientOptions& options,
 
     auto client = std::make_shared<TcpClientChannel>();
     client->setMaxFrameBytes(options.maxFrameBytes);
-    if (options.dataHandler) {
-        client->setDataHandler(
-            [handler = options.dataHandler](quint64 clientId,
-                                            const QByteArray& payload) {
-                handler(clientId, qByteArrayToBytes(payload));
-            });
-    }
+    auto groupClient = makeGroupClientController(options.groupClient);
+    client->setDataHandler(
+        [userHandler = options.dataHandler, groupClient](quint64 clientId,
+                                                         const QByteArray& payload) {
+            const Bytes bytes = qByteArrayToBytes(payload);
+            if (groupClient && groupClient->handle(bytes)) {
+                return;
+            }
+            if (userHandler) {
+                userHandler(clientId, bytes);
+            }
+        });
     client->setErrorHandler(
         makeTcpErrorHandler("TcpClient", options.errorHandler));
     client->setRejectHandler(makeTcpRejectHandler(options.rejectHandler));
@@ -1397,7 +2195,21 @@ Result SharePanelSdk::connectTcpClient(const TcpClientOptions& options,
                        "tcp client connect failed");
     }
 
-    *out = TcpClientHandle(std::move(client));
+    auto handle = TcpClientHandle(client, groupClient);
+    if (options.groupClient.guid.empty() && options.groupClient.account.empty()) {
+        *out = std::move(handle);
+        return {};
+    }
+    if (!groupClient) {
+        return failure("TcpClient", Status::InvalidArgument,
+                       "group guid, account and password are required");
+    }
+    if (!client->send(bytesToQByteArray(groupClient->buildAuthRequest()))) {
+        return failure("TcpClient", Status::SendFailed,
+                       "group authentication request failed");
+    }
+
+    *out = std::move(handle);
     return {};
 }
 

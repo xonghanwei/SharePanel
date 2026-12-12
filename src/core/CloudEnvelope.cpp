@@ -4,7 +4,7 @@
 #include <utility>
 
 #include "Crc32C.h"
-#include "Endian.h"
+#include "LittleEndian.h"
 
 namespace sc {
 namespace {

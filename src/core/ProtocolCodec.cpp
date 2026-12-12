@@ -6,7 +6,7 @@
 #include "SharePanel/Core/BodyGuardValidator.h"
 #include "SharePanel/Core/BusinessPayloadCodec.h"
 #include "Crc32C.h"
-#include "Endian.h"
+#include "LittleEndian.h"
 
 namespace sc {
 namespace {

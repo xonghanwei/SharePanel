@@ -106,10 +106,13 @@ public:
     ClientIdError collect(HardwareIdentity& identity) const override;
 };
 #else
-class UnsupportedHardwareInfoCollector final : public IHardwareInfoCollector {
+class PortableHardwareInfoCollector final : public IHardwareInfoCollector {
 public:
-    ClientIdError collect(HardwareIdentity&) const override;
+    ClientIdError collect(HardwareIdentity& identity) const override;
 };
+
+// 兼容旧调用名；非 Windows 平台现由 Qt 采集器提供稳定信号。
+using UnsupportedHardwareInfoCollector = PortableHardwareInfoCollector;
 #endif
 
 std::shared_ptr<IClientIdProvider> createDefaultClientIdProvider();

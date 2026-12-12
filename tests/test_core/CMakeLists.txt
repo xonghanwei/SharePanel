@@ -9,8 +9,16 @@ add_executable(SharePanelCoreTests
     routing_tests.cpp
     send_queue_tests.cpp
     persistence_tests.cpp
+    group_tests.cpp
+    file_transfer_tests.cpp
     network_protocol_tests.cpp
 )
+
+if(MSVC)
+    target_compile_options(SharePanelCoreTests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(SharePanelCoreTests PRIVATE -UNDEBUG)
+endif()
 
 target_include_directories(SharePanelCoreTests
     PRIVATE

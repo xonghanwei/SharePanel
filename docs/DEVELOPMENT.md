@@ -3,8 +3,8 @@
 | 项目 | 内容 |
 |---|---|
 | 文档名称 | SHarePanel S/C 通讯框架开发文档 |
-| 版本 | v1.36 |
-| 日期 | 2026-12-02 |
+| 版本 | v1.44 |
+| 日期 | 2026-12-12 |
 | 状态 | 基线稿 |
 | 适用范围 | 局域网 S/C 通讯、云同步、多平台客户端、高密度必达验收 |
 | 技术基线 | Qt6、C++17/20、CMake、TCP、UDP、MQTT、WebSocket、HTTP |
@@ -159,6 +159,21 @@
 | FR-055 | MQTT QoS1 必达机制 | P0 | PUBACK、in-flight 窗口、持久化重投、退避重试和背压拒绝 |
 | FR-056 | SDK WebSocket 客户端/服务端 | P0 | WebSocket 发布订阅句柄、服务端广播、35 终端 25ms 密度验证 |
 | FR-057 | TCP 服务端定向单播 | P0 | 服务端按 clientId 向指定 TCP 客户端发送，SDK 暴露 Result 接口并验证只对目标送达 |
+| FR-058 | 客户端名称与 GUID 资料 | P0 | 客户端携带名称和 GUID 加入分组，服务端维护并查询成员资料 |
+| FR-059 | SQLite3 分组数据库 | P0 | 存储管理账号、唯一/自动分组 ID、密码哈希、客户端 GUID 与名称 |
+| FR-060 | 分组管理账号 | P0 | 一个管理账号对应一个分组，账号密码用于客户端鉴权 |
+| FR-061 | 分组成员资料查询 | P0 | 客户端向服务器申请当前分组其他客户端的名称、GUID 等资料 |
+| FR-062 | 按 GUID 分组定向发送 | P0 | 客户端指定分组内目标 GUID 发送消息，跨分组目标拒绝 |
+| FR-063 | 文件分块消息与专用编解码器 | P0 | 定义 95 字节固定帧头、req/ready/data/done/ok/error/cancel 七类消息、CRC32C 与 SHA-256 校验 |
+| FR-064 | 文件推送与拉取会话 | P0 | 实现 push/upload 与 pull/download 状态机，支持分块确认、断点偏移、结束确认与取消 |
+| FR-065 | 服务端纯转发文件传输 | P0 | 复用分组 GUID 定向通道，服务端只转发原始文件帧，不解析文件内容、不落盘 |
+| FR-066 | 超级管理员引导账号 | P0 | 首次打开数据库自动创建 `admin/admin` 超级管理员，仅保存随机盐与迭代哈希 |
+| FR-067 | 管理员账号增删与权限校验 | P0 | 仅超级管理员可新增/删除普通管理员，支持密码修改、重复账号拒绝与删除保护 |
+| FR-068 | 文件传输测试 Web 控制台 | P0 | 浏览器显示分组客户端，选择目标后推送本地文件或从目标拉取文件，展示进度、速率、耗时与错误 |
+| FR-069 | 文件传输单播边界 | P0 | TCP 文件会话只接受单个具体 GUID；拒绝空目标、多目标、通配符与广播/组播伪目标；广播帧不得进入单播状态机 |
+| FR-070 | MQTT 分组广播文件分发 | P0 | 需要一对多分发时使用 MQTT 主题发布/订阅，按桥接分组隔离主题并校验成员身份，复用统一文件消息与校验机制 |
+| FR-071 | 跨平台 SDK 与独立进程 | P0 | SDK 与 `sharepanel-node` 独立进程同时覆盖 Windows、Android、Linux x86-64 与 Linux arm64；统一使用 Qt6 Core/Network/WebSockets/Sql |
+| FR-072 | 常驻进程守护程序 | P0 | 在 Windows、Android、Linux x86-64、Linux arm64 上开机自启并常驻；配置文件/命令行管理多个目标进程；异常退出自动重启、记录日志；提供启动/停止/重启/状态查询并限制资源占用 |
 
 ---
 
@@ -3347,6 +3362,491 @@ $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
 4. `SDK_USAGE.md` 已补充接口、错误语义、示例清单和预期输出。
 5. Qt MinGW 全量构建通过；`ctest --test-dir build-mingw` 为 `1/1` 通过；示例实际输出仅来源客户端收到 `hello tcp unicast`。
 
+## 10.30 分组账号、成员资料与按 GUID 定向发送
+
+本节落实 `FR-058`~`FR-062`。分组功能以 SQLite3 为持久化底座，以管理账号作为逻辑分组 ID，协议层使用唯一数值 `groupCode` 支撑既有报文头；CDN/云通道下通过控制信封和目标 GUID 过滤实现逻辑定向。
+
+### 10.30.1 数据库与分组 ID
+
+1. `groups` 表保存管理账号、唯一分组 ID、显示名、密码盐、密码哈希和迭代次数。
+2. `peers` 表保存客户端 GUID、名称、所属分组、传输类型、连接定位信息、在线状态和最后鉴权时间。
+3. 创建分组时指定 `groupId = 0` 即自动分配从 1001 开始的最小可用 ID；显式指定 ID 时数据库唯一约束保证不重复。
+4. 客户端名称不做分组内唯一约束，GUID 是客户端唯一标识。
+
+### 10.30.2 控制消息与协议覆盖
+
+1. 控制载荷使用 `SPGROUP1\n` 前缀 + JSON，避免与业务报文混淆。
+2. 支持 `group.auth.req/resp`、`group.list.req/resp`、`group.send.req/resp` 和 `group.deliver`。
+3. UDP/TCP 服务端按连接定位信息直接下发目标客户端。
+4. MQTT/WebSocket 服务端在共享 topic 上发布带目标 GUID 的投递消息，客户端按 GUID 过滤；实现逻辑定向发送。
+5. 服务端在处理发送前校验来源与目标分组一致，跨分组直接拒绝。
+
+### 10.30.3 SDK 接口
+
+1. `SharePanelSdk::openGroupDatabase()` 返回 `GroupAdminHandle`。
+2. `GroupAdminHandle` 提供 `createGroup()`、`listGroups()`、`listClients()`、`close()` 和 `stats()`。
+3. `UdpServerOptions`、`TcpServerOptions`、`MqttOptions`、`WebSocketOptions` 增加 `groupServer`。
+4. `UdpClientOptions`、`TcpClientOptions`、`MqttOptions`、`WebSocketOptions` 增加 `groupClient`。
+5. 客户端句柄统一提供 `requestGroupClients()`、`sendToGroupClient()` 和 `groupAuthState()`。
+
+### 10.30.4 验证结果
+
+1. `group_tests.cpp` 验证自动/显式分组 ID、重复 ID 拒绝、重复名称允许、密码错误拒绝、成员查询、跨分组目标拒绝、控制消息编解码、鉴权/列表/定向投递全链路。
+2. `sdk_group_managed_chat` 示例输出自动分组 ID `1001`、两个客户端成功鉴权、成员列表包含 1 个对端、Bob 收到 Alice 的定向消息。
+3. Qt MinGW 全量构建通过；`ctest --test-dir build-mingw` 为 `1/1` 通过。
+
+## 10.31 纯转发文件分块传输
+
+本节落实 `FR-063`~`FR-065`。设计参考 `D:/TraeCode/FileServer` 的 v3 协议机制，但不再定义独立文件线协议：每条文件传输消息都是统一的核心 `Data` 消息，分组路由与文件传输控制字段都放在 `BusinessPayload.Meta` 段，文件块放在 `BusinessPayload.Body` 段。服务端只读取 Meta 中的 GUID 路由并转发 Body，不解析文件传输语义、不写文件。
+
+TCP 单帧由 4 字节大端长度和载荷组成，载荷上限由 `TcpClientOptions::maxFrameBytes` / `TcpServerOptions::maxFrameBytes` 控制，默认 16MiB。核心消息自身占用 72 字节头、8 字节体校验、4 字节目的方、28 字节 PayloadHeader、Meta 与 Body 各 8 字节段头；当前文件分块默认 64KiB、上限 1MiB，远低于单帧上限。
+
+### 10.31.1 消息结构
+
+1. 文件传输消息复用 `MessageHeader` + `BusinessPayload`：Meta 段的 `application` 只标记 `app = filetransfer`、`kind = file.message` 与 GUID 路由；文件级元信息与数据块由 `FileBlockCodec` 序列化后写入 Body 段。
+2. `GroupDataRouting` 的 GUID 字段与 `application` 共存于同一个 Meta 段，服务端按 GUID 路由并原样转发 Body。
+3. 协议层对齐 `D:/TraeCode/FileServer` v3：保留 `req/ready/data/done/ok/error/cancel`，并扩展 `list_req/entry/list_end`、`sync_req/sync_plan/progress`、`delete/rmdir`。`req` 的 `op` 对齐 `send/pull/list/delete/rmdir`，目录同步对齐 `send-dir/pull-dir/sync`。云端 `fsrelay/1` 的 hello/auth/presence/open/window/close 属于隧道控制面，不写入文件业务 Body。
+4. 文件操作、递归、哈希/mtime、dry-run、overwrite、并行与续传位图由 `FileOperation` 和 `TransferFlag` 表达；错误码对齐 FileServer 的 `bad_request/not_found/exists/busy/no_space/quota_exceeded/frame_corrupt/hash_mismatch/timeout/unauthorized` 等，并保留 SHarePanel 原有错误码枚举。
+5. 数据块默认 64KiB，单块上限 1MiB；每块由 `FileBlockCodec` 记录索引、偏移、长度和校验值，整文件以 SHA-256 校验；核心消息本身另有 PayloadHeader CRC 与 MessageHeader payloadCrc。
+6. `FileTransferCodec` 负责统一 `Message` 与 `FileBlockCodec` 输出的映射；`FileTransferService` 负责文件 IO 与状态机，不再定义独立传输帧头。
+
+#### 10.31.1.1 `FileBlockCodec` 编解码器
+
+`include/SharePanel/File/FileBlockCodec.h` 定义文件级元信息、文件列表条目、同步计划条目、块描述结构和统一接口；其序列化结果只作为统一 `Data` 消息 Body 段的内容。对外接口为 `encodeHeader/decodeHeader`、`encodeBlock/decodeBlock`、`encode/decode`、`checksum` 与 `blockCountFor`。协议语义参考 `D:/TraeCode/FileServer` 的本地 v3 协议与云端 `fsrelay/1`，将 `send/pull/list/delete/rmdir/send-dir/pull-dir/sync` 的操作语义映射到同一套 `MessageType`、`FileOperation` 和 `TransferFlag`，云隧道的握手/通道/流控仍保留在核心控制面。
+
+文件头固定 128 字节，小端序，字段如下：
+
+| 偏移 | 类型 | 字段 | 含义 |
+|---:|---|---|---|
+| 0 | `char[4]` | `magic` | 固定 `SPFB`，标识文件块编码格式 |
+| 4 | `uint8` | `version` | 编码器版本，当前为 2 |
+| 5 | `uint8` | `messageType` | `req/ready/data/done/ok/error/cancel/list_req/entry/list_end/sync_req/sync_plan/progress/delete/rmdir` |
+| 6 | `uint8` | `transferFlags` | Push/Pull/Resume/Recursive/WithHash/WithMtime/DryRun/Overwrite/Parallel |
+| 7 | `uint8` | `errorCode` | SHarePanel 文件错误码，`0` 表示无错误 |
+| 8 | `uint8` | `checksumMethod` | `0=None`、`1=CRC32C`、`2=SHA-256` |
+| 9 | `uint8` | `operation` | `send/pull/list/delete/rmdir/sync_push/sync_pull/sync` |
+| 10 | `uint8` | `protocolVersion` | 对齐 FileServer v3，当前为 3 |
+| 11 | `uint8` | `reserved1` | 保留 |
+| 12 | `uint8[16]` | `fileId` | 16 字节事务 ID |
+| 28 | `uint64` | `totalSize` | 文件总字节数 |
+| 36 | `uint64` | `offset` | 当前块在文件中的起始偏移 |
+| 44 | `uint32` | `chunkSize` | 固定分块大小，0 表示控制消息无分块 |
+| 48 | `uint32` | `totalBlocks` | `ceil(totalSize/chunkSize)`，支持位图续传 |
+| 52 | `uint32` | `blockCount` | 本消息携带的块数 |
+| 56 | `uint32` | `sequence` | 当前块序号，等于块索引 |
+| 60 | `uint16` | `metadataLength` | path/error TLV 长度 |
+| 62 | `uint16` | `listCount` | 文件列表条目数 |
+| 64 | `uint16` | `syncCount` | 同步计划条目数 |
+| 66 | `uint16` | `bitmapLength` | 续传位图字节数 |
+| 68 | `uint64` | `mtimeMs` | 文件修改时间，毫秒 |
+| 76 | `uint32` | `blockSize` | 位图续传块大小 |
+| 80 | `uint32` | `parallel` | 并行段数，0 按 1 处理 |
+| 84 | `uint32` | `flags2` | bit0=skipped，bit1=verified |
+| 88 | `uint8[32]` | `fileDigest` | 整文件 SHA-256 |
+| 120 | `uint32` | `resultCount` | `list_end.count` 或计划条目总数 |
+| 124 | `uint32` | `headerCrc` | CRC32C，覆盖固定头前 124 字节 + 所有扩展段 |
+
+文件列表条目：`pathLen:uint16 + path + size:uint64 + mtimeMs:uint64 + sha256:uint8[32] + flags:uint8`，flags 的 bit0/1/2 分别表示有哈希、目录、符号链接。同步计划条目：`sourceLen:uint16 + source + targetLen:uint16 + target + size:uint64 + mtimeMs:uint64 + sha256:uint8[32] + action:uint8 + flags:uint8`。块描述固定 56 字节：`index:uint32`、`reserved:uint32`、`offset:uint64`、`length:uint64`、`checksum:uint8[32]`。
+
+协议映射：
+
+| FileServer 语义 | SHarePanel `MessageType` | `FileOperation` |
+|---|---|---|
+| `req{op=send}` / `req{op=pull}` | `Req` | `Send` / `Pull` |
+| `req{op=list}` / `entry` / `list_end` | `ListReq` / `ListEntry` / `ListEnd` | `List` |
+| `req{op=delete}` / `req{op=rmdir}` | `Delete` / `Rmdir` | `Delete` / `Rmdir` |
+| `send-dir` / `pull-dir` / `sync` | `SyncReq` / `SyncPlan` / `Progress` | `SyncPush` / `SyncPull` / `Sync` |
+| `ready/data/done/ok/error/cancel` | 同名类型 | 沿用请求 operation |
+| `beat` | `Progress` 或核心 `Heartbeat` | 沿用请求 operation |
+
+编码格式：
+
+```text
+[FileBlockHeader 128B][metadata TLV][list entries][sync items][bitmap][BlockDescriptor * blockCount][block payload 拼接]
+```
+
+解码流程：
+
+1. 校验定长头长度、魔数、版本；读取 `metadataLength/listCount/syncCount/bitmapLength/blockCount`，确认剩余长度足够。
+2. 解析 path/error TLV、`listCount` 个列表条目、`syncCount` 个同步条目和位图；解析全部块描述，并校验 `index < totalBlocks`、`offset == index * chunkSize`、`length <= chunkSize`、`offset + length <= totalSize`。
+3. 用固定头前 124 字节 + 所有扩展段重新计算 `headerCrc`，与字段值比较。
+4. 校验 `sum(block.length) == Body 剩余字节数`，保证块边界无重叠、无缺口。
+5. 按块描述顺序切分载荷，逐块重算校验值并与描述一致后拼接还原。
+6. 列表、删除、目录与同步消息携带空块区，解码后由上层状态机按 `MessageType` 分派。
+
+分块策略：按 `chunkSize` 固定长度切分，最后一块可更短；`blockCountFor()` 计算总块数，`sequence` 与 `index` 一致，位图按 LSB-first 标记已完成块（对齐 FileServer `BlockMap`），因此顺序与续传状态可以由偏移、序号、位图三重约束还原。异常处理全部通过返回 `false` + 错误字符串完成，不抛出异常；覆盖魔数/版本错误、长度截断、CRC 不匹配、块索引或偏移非法、块长度越界、块校验失败、块顺序被交换、列表/同步条目截断与非法动作等场景。编码与解码逐项对应：头部字段、TLV、列表/同步段、位图、块描述区与块载荷按相同顺序处理。
+
+### 10.31.2 推送与拉取流程
+
+1. push：`pushFile()` 计算源文件摘要并发送 `req`；接收端按安全相对路径准备 `.part` 文件并回 `ready`；发送端按 `ready.offset/chunkSize` 连续发送 `data`，以 `done` 结束；接收端校验摘要后提交正式文件并回 `ok`。
+2. pull：`pullFile()` 发送带 Pull 标志的 `req`；文件持有端解析自身 `outgoingRoot` 下的源文件，回 `ready` 后发送 `data/done`；请求端校验并提交到指定目的路径后回 `ok`。
+3. 任一端可发送 `cancel`；校验失败、IO 失败或序号/偏移不连续时回 `error` 并中止会话。
+4. 会话以 16 字节事务 ID 绑定，回调事件携带角色、方向、进度、结果与错误信息。
+5. 文件路径仅接受安全相对路径，拒绝绝对路径、盘符和 `..` 穿越。
+
+### 10.31.3 服务端边界
+
+1. TCP 文件传输消息本身就是统一 `Data` 消息；发送端通过 `TcpClientHandle::send()` 发出，Meta 段同时包含 GUID 路由与文件传输字段，服务端仅按 GUID 转发完整消息。
+2. 原有 `sendToGroupClient()` 仍用于 `SPGROUP1\n` + JSON 控制消息，不承担文件数据面；`sendToGroupClientData()` 保留为通用二进制数据封装，文件传输不再使用它。
+3. 服务端不新增文件存储路径，不使用 FileServer 的 spool 或 `--store-dir` 语义。
+4. 客户端各自持有所需目录：`incomingDirectory` 保存接收文件，`outgoingRoot` 限定 pull 可读路径。
+
+### 10.31.4 验证结果
+
+1. `file_transfer_tests.cpp` 验证 `FileBlockCodec` 头/块/列表/同步条目编解码、损坏帧与块顺序拒绝、`list/sync/delete/rmdir` 协议消息往返、push/pull 全链路、路径穿越拒绝与内存中继目录零落盘。
+2. `sdk_file_transfer` 示例在真实 TCP + 分组 GUID 通道下完成一次 push 与一次 pull，输出 `push=ok pull=ok`，服务端存储目录文件数为 0。
+3. Qt MinGW Release 全量构建与 CTest 通过；Debug 构建启用 `assert()` 后 `SharePanelCoreTests` 全部通过。
+
+## 10.32 超级管理员与管理员账号管理
+
+本节落实 `FR-066`~`FR-067`。分组数据库新增独立 `administrators` 表，用于区分超级管理员与普通管理员；原有 `groups` 表继续承载分组鉴权所需的账号、ID、显示名和密码摘要。
+
+### 10.32.1 初始化与凭据存储
+
+1. `GroupDirectory::open()` 在确保表结构后检查 `admin` 超级管理员；不存在时自动创建，初始用户名为 `admin`，初始密码为 `admin`。
+2. 数据库不保存明文密码；保存 16 字节随机盐、PBKDF2 风格的迭代 SHA-256 摘要与迭代次数。
+3. 校验时使用常量时间比较，避免普通字符串比较带来的时序差异。
+4. 未知账号使用固定盐执行同成本派生计算，缩小账号枚举的时间差。
+5. 已存在的超级管理员不会被初始化逻辑覆盖；可通过 `changeSuperAdminPassword()` 修改初始密码。
+
+### 10.32.2 权限模型
+
+1. `administrators.role = 1` 表示超级管理员，`0` 表示普通管理员。
+2. `verifySuperAdmin()` 同时校验账号、密码、角色与启用状态；所有管理操作在数据库锁内复核凭据。
+3. `createGroup(superAdminAccount, superAdminPassword, ...)` 同时创建 `groups` 记录与对应普通管理员记录，两步在同一事务内完成。
+4. 旧的无凭据 `createGroup(...)` 重载保留源码兼容性，但始终返回权限错误，不再创建账号。
+5. 超级管理员账号 `admin` 被保留，不能作为普通管理员创建，也不能删除。
+6. 删除普通管理员时在同一事务中删除 `administrators` 与 `groups` 记录，`peers` 由外键级联清理，并同步内存计数。
+
+### 10.32.3 SDK 接口
+
+1. `GroupAdminHandle::authenticateSuperAdmin()` 单独校验超级管理员凭据。
+2. `GroupAdminHandle::createGroup()` 新增带超级管理员凭据的重载。
+3. `GroupAdminHandle::deleteAdministrator()` 删除普通管理员。
+4. `GroupAdminHandle::listAdministrators()` 列出管理员及角色；`changeSuperAdminPassword()` 修改超级管理员密码。
+5. 新增 `Status::PermissionDenied` 与 `Status::AlreadyExists`，用于区分权限拒绝与重复账号。
+
+### 10.32.4 验证结果
+
+1. `testSuperAdminManagement()` 覆盖默认超级管理员、错误密码、保留账号、重复账号、错误凭据删除、超级管理员删除保护、账号列表、修改密码以及 SDK 层新增/删除。
+2. `sdk_group_managed_chat` 与 `sdk_file_transfer` 示例已改为使用超级管理员凭据创建普通管理员账号。
+3. Qt MinGW 全量构建与测试通过；Debug 断言测试用于确认权限与事务路径。
+
+## 10.33 文件传输测试 Web 控制台
+
+本节落实 `FR-068`。控制台由浏览器页面和本地 HTTP 网关组成；网关本身是一个加入 TCP 分组的独立客户端，使用 `FileTransferService` 完成实际文件传输。文件帧仍由服务器按 GUID 纯转发，服务端不保存文件内容。
+
+### 10.33.1 架构
+
+1. `sdk_file_transfer_web` 启动分组数据库、TCP 服务端、Web 网关客户端和一个内置演示对端。
+2. 浏览器只访问本地 HTTP 网关，不直接复刻 SHarePanel 私有二进制协议。
+3. 网关以 `guid-web-console` 加入分组，演示对端以 `guid-web-peer` 加入分组。
+4. 页面通过 `GroupAdminHandle::listClients()` 获取当前分组在线客户端。
+5. 推送时浏览器上传文件到网关临时目录，网关向目标客户端发送 `req/data/done`。
+6. 拉取时网关向目标客户端发送 Pull `req`，文件通过分块协议回传到网关 `incomingDirectory`，页面再按需下载。
+
+### 10.33.2 HTTP API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/` | 返回响应式控制台页面 |
+| GET | `/api/config` | 分组账号、网关 GUID、演示对端 GUID、目录提示 |
+| GET | `/api/clients` | 当前分组在线客户端及自身标识 |
+| POST | `/api/push?targetGuid=&remotePath=` | 原始请求体作为上传文件，启动推送任务 |
+| POST | `/api/pull` | JSON 指定 `targetGuid/sourcePath/localName`，启动拉取任务 |
+| GET | `/api/tasks` | 任务状态、进度、速率、耗时和错误 |
+| GET | `/api/files` | 网关已接收文件列表 |
+| GET | `/api/download?id=` / `/api/file?name=` | 流式下载文件 |
+| POST | `/api/cancel?id=` | 取消进行中的任务 |
+
+### 10.33.3 页面能力
+
+1. 首屏显示当前分组所有客户端，网关自身不可选。
+2. 选择目标后可推送浏览器本地文件，并指定目标客户端保存路径。
+3. 可选择目标客户端拉取文件，并指定目标本地源路径和网关保存路径。
+4. 上传阶段显示浏览器到网关的进度；文件传输阶段显示真实任务进度。
+5. 每个任务展示传输方向、字节数、百分比、实时速率、耗时、状态和错误文本。
+6. 拉取完成后可在“网关已接收文件”列表下载，下载过程显示字节进度。
+7. 页面采用响应式栅格布局，兼容主流现代浏览器。
+
+### 10.33.4 路径与安全约定
+
+1. 推送保存路径相对目标客户端 `incomingDirectory`。
+2. 拉取源路径相对目标客户端 `outgoingRoot`。
+3. 网关保存路径相对网关 `incomingDirectory`。
+4. 所有路径拒绝绝对路径、盘符和 `..` 穿越；未知或离线目标返回 `403`。
+5. 页面轮询使用 `no-store`，避免状态缓存；上传请求流式落盘，避免大文件整体驻留内存。
+
+### 10.33.5 验证结果
+
+1. `curl` 验证 `/` 返回完整 HTML，`/api/clients` 返回 2 个在线客户端。
+2. 推送 `web-test/pushed.txt` 与拉取 `sample.txt` 均完成任务，目标端和网关端文件哈希一致。
+3. `/api/file` 下载返回 88 字节样例文件；错误目标返回 `403`，路径穿越返回 `400`。
+4. Qt MinGW Release 构建通过，Web 网关实测 `push=completed`、`pull=completed`。
+
+## 10.34 文件传输单播边界与 MQTT 分组广播分发
+
+本节落实 `FR-069`~`FR-070`。文件数据面只提供单播能力；需要把同一文件分发给一个桥接分组内的多个客户端时，改用 MQTT 的订阅/发布机制。两种方式共用 `FileTransferCodec`、`FileBlockCodec`、统一 `Data` 消息和 SHA-256/逐块校验，但运行在不同的通道与状态机上。
+
+### 10.34.1 单播约束
+
+1. `FileTransferService::pushFile()` 与 `pullFile()` 只接受一个具体对端 GUID。空字符串、逗号/分号/竖线分隔的多目标、`*`/`#`/`+` 通配符，以及 `all`、`broadcast`、`multicast`、`group` 等伪目标一律返回 `InvalidArgument`。
+2. 每个会话在 `Session::peerGuid` 上绑定唯一对端；`FileTransferCodec::encode()` 写入的 `GroupDataRouting.targetGuid` 必须是单个具体 GUID。
+3. `FileTransferService::handleFrame()` 校验发送方 GUID、Meta 中的原始 GUID 和接收方自身 GUID；没有具体 `targetGuid` 的 MQTT 广播帧会被识别为非法单播帧并拒绝进入状态机。
+4. TCP 转发端仍只按 GUID 路由完整 `Data` 消息，不保存文件内容；单播约束不改变服务端纯转发边界。
+
+### 10.34.2 MQTT 主题规则
+
+广播通道由 `MqttFileBroadcast` 管理，主题固定为：
+
+```text
+分组前缀：<topicPrefix>/groups/<groupId>/files
+订阅过滤：<topicPrefix>/groups/<groupId>/files/#
+请求/完成/错误：<topicPrefix>/groups/<groupId>/files/<distributionId>/control
+数据块：      <topicPrefix>/groups/<groupId>/files/<distributionId>/data
+```
+
+1. `distributionId` 是 32 位小写十六进制的 16 字节事务 ID；`control` 与 `data` 通道分离，避免控制帧被当作数据块处理。
+2. 发布主题禁止包含 `+`、`#`；订阅过滤由 `MqttCloudTransport::subscribe()` 在缺少 `#` 时自动追加 `/#`。
+3. `MqttHandle::publishToTopic()` 将统一云信封发布到指定主题；`MqttHandle::setTopicDataHandler()` 在收到消息时把实际 topic 交给上层，并在上层返回 `true` 后停止旧控制面分发。
+4. `ICloudTransport::publishTo()` 为新增的主题发布入口；MQTT 实现按调用主题打包 PUBLISH，QoS>0 时持久化记录也保存该主题，重传不会退回配置里的默认 topic。Loopback 与 TransportSelector 亦支持该入口。
+
+### 10.34.3 广播发送与接收流程
+
+1. 发送端 `broadcastFile()` 读取本地源文件，计算 SHA-256，生成 `distributionId`，向 `control` 发布 `Req`。
+2. 发送端按 `chunkSize` 连续读取文件，为每个数据块发布带序号和偏移的 `Data` 到 `data`，最后向 `control` 发布 `Done`。任一发布失败会发布 `Error` 并结束本地会话。
+3. 接收端按 topic 解析分组、分发 ID 与通道，随后解码统一文件消息；`Req` 建立接收会话，`Data` 校验序号/偏移后写入 `.part`，`Done` 校验整文件 SHA-256 后提交正式文件。
+4. 接收文件落在 `incomingDirectory/<senderGuid>/<distributionId>/<remotePath>`，通过发送者、分发 ID 与安全相对路径三重隔离，避免多发送者同名文件互相覆盖。
+5. `Error`/`Cancel` 结束会话并发出失败/取消事件；`FileTransferEvent` 的 `peerGuid` 在广播模式下表示发布者 GUID。
+
+### 10.34.4 分组隔离与错误边界
+
+1. 接收端可用 `groupId`、`groupState()` 与 `membershipChecker` 三种方式校验分组；至少配置一种，否则丢弃广播帧。
+2. 主题中的 `groupId` 必须等于配置的分组或已鉴权的客户端分组；`membershipChecker` 可继续用 `GroupDirectory` 校验发布者是否属于该桥接分组。
+3. 自己发布的消息按 `selfGuid` 忽略，避免 MQTT 回环造成重复会话；跨分组主题即使携带合法文件帧也返回组不匹配错误。
+4. 广播帧的 `GroupDataRouting.targetGuid` 为空，分组由 topic 表达；单播帧的 `targetGuid` 必须是具体 GUID。两类帧不得混用。
+5. MQTT Broker 只承担消息发布/订阅，不落盘文件；本实现不设置 retained 消息，文件字节只在发送端与接收端本地出现。
+
+### 10.34.5 验证结果
+
+1. `testUnicastOnlyConstraints()` 验证空目标、多目标、通配符和伪目标均被单播服务拒绝。
+2. `testMqttTopicAwareTransport()` 验证 `publishTo()` 把消息投递到实际 topic 的订阅者，而不再固定使用配置 topic。
+3. `testMqttFileBroadcast()` 验证 1500 字节文件经 512 字节分块通过 `control/data` 主题分发后完整落盘、SHA-256 一致、跨分组主题被拒绝，且广播帧不会进入 `FileTransferService` 单播状态机。
+4. Qt MinGW 全量构建通过，`ctest --test-dir build-mingw --output-on-failure` 为 `1/1` 通过。
+
+## 10.35 跨平台 SDK 与独立进程
+
+本节落实 `FR-071`。交付物分为两层：`SharePanelCore`、`SharePanelNet`、`SharePanelSdk` 静态库供二次开发集成；`sharepanel-node` 是基于同一 SDK 的独立进程，可直接部署为分组服务端、客户端或 MQTT 广播收发节点。目标平台为 Windows、Android、Linux x86-64 与 Linux arm64。
+
+### 10.35.1 SDK 边界
+
+1. SDK 公开头只依赖 Qt6 `Core/Network/WebSockets/Sql`，安装导出的 `SharePanelConfig.cmake` 也只查找这四个组件；`Widgets` 与 `Test` 仅用于本地测试 UI 和单元测试，不再成为 SDK 消费者的依赖。
+2. 三个静态库统一开启 `POSITION_INDEPENDENT_CODE`，便于在 Linux/Android 上被动态库或 APK 复用。
+3. Windows 继续使用 WMI 硬件采集器；Android 与 Linux 使用 `PortableHardwareInfoCollector`，通过 Qt 的 CPU 架构、内核/产品信息、机器唯一 ID、挂载卷和网络接口生成稳定信号，不再返回 `UnsupportedPlatform`。
+4. `SHAREPANEL_BUILD_STANDALONE` 默认开启；`SHAREPANEL_BUILD_TESTS`、`SHAREPANEL_BUILD_EXAMPLES`、`SHAREPANEL_BUILD_TOOLS`、`SHAREPANEL_BUILD_UI` 在 Android 上默认关闭，在桌面平台默认开启。Android 独立进程通过 `qt_add_executable()` 生成 APK。
+
+### 10.35.2 独立进程模式
+
+`sharepanel-node` 使用 Qt `QCommandLineParser`，支持环境变量兜底：
+
+| `--mode` | 作用 |
+|---|---|
+| `server` | 启动 TCP 分组服务；按 `--udp-port` / `--ws-port` / `--broker` 可选启动 UDP、WebSocket、MQTT 桥 |
+| `client` | 以分组账号鉴权连接 TCP 服务，鉴权后请求成员列表并保持在线 |
+| `broadcast-send` | 连接 MQTT Broker，把 `--file` 按 `--remote-path` 发布到分组广播主题后退出 |
+| `broadcast-receive` | 连接 MQTT Broker，按实际 topic 接收广播文件并写入 `--incoming-dir` |
+
+通用参数覆盖数据库路径、超级管理员、分组账号、GUID、MQTT Broker/topic、TCP/UDP/WebSocket 端口、chunk size 与文件目录。SIGINT/SIGTERM 通过定时器轮询转换为 `QCoreApplication::quit()`，四平台用同一套退出路径。
+
+### 10.35.3 构建矩阵
+
+```bash
+# Windows x86-64（MinGW）
+cmake -S . -B build-win -G "MinGW Makefiles" \
+  -DCMAKE_PREFIX_PATH=C:/Qt/6.12.0/mingw_64/lib/cmake/Qt6
+cmake --build build-win -j
+
+# Linux x86-64
+cmake -S . -B build-linux-x64 \
+  -DCMAKE_PREFIX_PATH=/opt/Qt/6.12.0/gcc_64/lib/cmake/Qt6
+cmake --build build-linux-x64 -j
+ctest --test-dir build-linux-x64 --output-on-failure
+
+# Linux arm64（交叉编译）
+cmake -S . -B build-linux-arm64 \
+  -DCMAKE_TOOLCHAIN_FILE=/opt/toolchains/linux-arm64.cmake \
+  -DCMAKE_PREFIX_PATH=/opt/Qt/6.12.0/gcc_arm64/lib/cmake/Qt6 \
+  -DSHAREPANEL_BUILD_UI=OFF -DSHAREPANEL_BUILD_EXAMPLES=OFF \
+  -DSHAREPANEL_BUILD_TOOLS=OFF
+cmake --build build-linux-arm64 -j
+
+# Android arm64-v8a
+cmake -S . -B build-android-arm64 \
+  -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
+  -DQT_ANDROID_ABIS=arm64-v8a \
+  -DCMAKE_PREFIX_PATH=$QT_ANDROID_ROOT/lib/cmake/Qt6 \
+  -DSHAREPANEL_BUILD_TESTS=OFF -DSHAREPANEL_BUILD_EXAMPLES=OFF \
+  -DSHAREPANEL_BUILD_TOOLS=OFF -DSHAREPANEL_BUILD_UI=OFF
+cmake --build build-android-arm64 -j
+```
+
+### 10.35.4 验证结果
+
+1. Windows MinGW 全量构建通过，`sharepanel-node.exe --help` 正常输出四种模式与全部参数。
+2. Windows MinGW 下 `ctest --test-dir build-mingw --output-on-failure` 为 `1/1` 通过。
+3. 无 Widgets/Test 参与的 headless 选项组合可完成配置并构建独立进程；Android/Linux 交叉编译需在各目标 Qt 工具链环境执行，本仓库不内置 Qt/NDK 二进制。
+
+## 10.36 常驻内存守护程序方案
+
+本节落实 `FR-072`。建议在现有 `sharepanel-node` 之外新增 `sharepanel-supervisor` 可执行程序：它只依赖 Qt6 Core，作为开机自启的常驻父进程，负责按配置拉起、监控并恢复多个子进程。被守护目标可以是 `sharepanel-node --mode server`、Web 网关或其他第三方可执行文件；守护程序不解析其业务载荷，只管理进程生命周期。
+
+### 10.36.1 总体架构
+
+```text
+OS 开机自启
+   │
+   ▼
+sharepanel-supervisor --daemon
+   ├── ConfigWatcher      读取/热更新 JSON 配置
+   ├── ProcessRegistry    维护 name → QProcess + 期望状态
+   ├── HealthMonitor      存活、退出码、可选 TCP/HTTP 探针
+   ├── RestartPolicy      退避、熔断、稳定期重置
+   ├── ResourceGuard      RSS/CPU/句柄/日志速率控制
+   ├── LogWriter          轮转日志 + 结构化事件
+   └── ControlServer      QLocalServer（Unix socket / Windows named pipe）
+          ▲
+          └── sharepanel-supervisor start|stop|restart|status
+```
+
+守护进程自身不依赖事件循环之外的阻塞等待：所有子进程状态变化通过 `QProcess` 信号进入事件循环，健康与资源检查用低频 `QTimer` 驱动，控制命令通过本地 IPC 处理。
+
+### 10.36.2 配置格式
+
+配置文件默认从 `--config` 指定；未指定时依次查找应用数据目录和当前目录的 `sharepanel-supervisor.json`。示例：
+
+```json
+{
+  "control": {
+    "socket": "sharepanel-supervisor.sock",
+    "tokenFile": "sharepanel-supervisor.token"
+  },
+  "log": {
+    "path": "logs/sharepanel-supervisor.log",
+    "level": "info",
+    "maxBytes": 10485760,
+    "maxFiles": 5
+  },
+  "defaults": {
+    "gracefulStopMs": 5000,
+    "pollIntervalMs": 1000,
+    "restart": {
+      "enabled": true,
+      "baseDelayMs": 1000,
+      "maxDelayMs": 60000,
+      "maxAttempts": 5,
+      "windowMs": 300000,
+      "stableAfterMs": 60000,
+      "normalExitCodes": [0]
+    }
+  },
+  "targets": [
+    {
+      "name": "tcp-server",
+      "command": "sharepanel-node",
+      "args": ["--mode", "server", "--tcp-port", "19020"],
+      "workingDirectory": ".",
+      "environment": { "SHAREPANEL_DB": "./sharepanel_groups.sqlite3" },
+      "enabled": true,
+      "healthCheck": { "type": "tcp", "host": "127.0.0.1", "port": 19020, "timeoutMs": 2000 },
+      "limits": { "maxRssMb": 512, "maxCpuPercent": 85, "violationSeconds": 30 }
+    }
+  ]
+}
+```
+
+命令行可覆盖关键字段：`--target-name`、`--command`、`--arg`、`--work-dir`、`--restart-delay-ms`、`--max-restarts`、`--config`。同时指定配置文件与 `--command` 时，命令行目标追加到配置目标列表中。
+
+### 10.36.3 生命周期与状态机
+
+每个目标维护以下状态：
+
+```text
+Disabled → Stopped → Starting → Running → Stopping → Stopped
+                         │          │
+                         │          └─ Failed → Restarting → Starting
+                         └─ StartFailed → Quarantined
+```
+
+- `start`：把目标期望状态置为 `Running` 并立即拉起；已运行则直接返回成功。
+- `stop`：期望状态置为 `Stopped`，先 `terminate()`，超时后 `kill()`；停止过程禁止自动重启。
+- `restart`：等价于受控 stop + start，计入人工操作日志，不消耗异常重启额度。
+- `status`：返回目标状态、PID、启动时间、重启次数、最近退出码、最近错误、RSS/CPU 与下一次重启时间。
+- `quarantine`：窗口内超过 `maxAttempts` 后进入隔离态，不再自动重启；需要人工 `restart` 或配置热更新清除。
+
+### 10.36.4 异常检测与重启策略
+
+1. `QProcess::errorOccurred()` 记录启动失败；`finished(exitCode, exitStatus)` 判断是否正常退出。`normalExitCodes` 之外的退出码或被信号终止视为异常。
+2. 进程运行超过 `stableAfterMs` 后视为稳定，清零连续失败计数；未达到稳定期即退出则累加。
+3. 第 `n` 次失败延迟为 `min(baseDelayMs * 2^(n-1), maxDelayMs)`，叠加不超过 20% 的随机抖动，避免多个目标同时重启。
+4. 在 `windowMs` 内失败次数超过 `maxAttempts` 时进入隔离态并写 `quarantine` 事件；`restart` 命令可手动解除。
+5. 可选 `healthCheck` 在进程存活但端口不可达时判定为失活；类型支持 `tcp` 与 `http`，连续失败次数达到阈值后按异常退出处理。
+6. Windows 使用 Job Object，POSIX 使用独立进程组，确保停止目标时其子进程一并退出。
+
+### 10.36.5 管理能力与 IPC
+
+控制通道使用 `QLocalServer`：Linux/Android 为 Unix domain socket，Windows 为 named pipe。每条消息为一行 JSON：
+
+```json
+{"command":"status","target":"tcp-server","token":"..."}
+{"ok":true,"message":"","data":{"state":"Running","pid":12345}}
+```
+
+命令集合：
+
+| 命令 | 说明 |
+|---|---|
+| `start` | 启动全部或指定目标；守护进程未运行时可先拉起自身 |
+| `stop` | 停止全部或指定目标，禁用自动重启直到再次 start |
+| `restart` | 受控重启全部或指定目标 |
+| `status` | 查询守护进程与全部/指定目标状态 |
+| `reload` | 重新加载配置并对新增/删除目标生效 |
+| `install-autostart` / `remove-autostart` | 安装/卸载开机自启 |
+
+安全约束：socket 文件权限设为仅当前用户可访问；`tokenFile` 创建为 0600 并写入随机令牌；控制命令缺少或错误令牌直接拒绝。远程管理不在 v1 范围内，应通过 SSH/系统服务管理工具间接使用。
+
+### 10.36.6 日志与资源控制
+
+- 日志采用 JSON Lines，字段包含 `timestamp`、`target`、`event`、`pid`、`exitCode`、`attempt`、`message`；事件类型为 `start/stop/exit/restart/quarantine/health/limit/config/control`。
+- 文件日志按 `maxBytes`/`maxFiles` 轮转；单条错误日志做去重和速率限制，避免崩溃循环写爆磁盘。
+- `ResourceGuard` 默认每秒采样一次 RSS/CPU；连续 `violationSeconds` 超阈值则受控重启并写 `limit` 事件。
+- 全局限制：最大并发目标数、最大日志队列、最大同时重启数；达到上限时新启动请求返回 `Busy`。
+- 守护进程不缓存子进程 stdout/stderr 全量内容，只保留尾部固定字节数并落盘；配置热更新不重启已健康运行的目标。
+
+### 10.36.7 开机自启与平台映射
+
+| 平台 | 推荐方式 | 说明 |
+|---|---|---|
+| Windows | 任务计划程序 `ONLOGON` 或 Windows Service 包装 | 用户级用 `schtasks /create /sc onlogon`；系统级服务需管理员权限并以 `--daemon` 运行 |
+| Linux x86-64/arm64 | systemd user/service unit | 用户级 `~/.config/systemd/user/sharepanel-supervisor.service` + `WantedBy=default.target`；开机前启动需 `loginctl enable-linger` |
+| Android | 前台 Service + `RECEIVE_BOOT_COMPLETED` | 必须显示常驻通知；Android 不保证任意 native 子进程长期存活，被守护对象应为应用内组件或绑定服务，受 Doze/厂商省电策略约束 |
+
+`install-autostart` 只生成平台对应的启动项并打印需要用户确认的命令；不会静默修改系统目录。Android 不提供传统守护进程语义，方案以常驻前台服务替代，并在文档中明确系统限制。
+
+### 10.36.8 分阶段实现建议
+
+1. P0：核心 daemon 循环、JSON 配置、`QProcess` 监管、重启退避、控制 socket、JSONL 日志与四平台构建。
+2. P1：资源阈值、健康探针、`reload`、Windows Job Object/POSIX 进程组、autostart 安装命令。
+3. P2：Android 前台服务适配、系统服务集成、指标导出与远程状态只读接口。
+
+### 10.36.9 验收标准
+
+1. 配置三个目标进程，其中两个异常退出后能在退避时间内自动恢复，第三个正常退出不被重启。
+2. 连续快速崩溃超过阈值后目标进入隔离态，日志包含完整 `exit/restart/quarantine` 事件链。
+3. `stop` 后子进程及其后代全部退出；`start/status/restart/reload` 通过本地 socket 均返回正确结果。
+4. 守护进程空闲 RSS 与 CPU 低于平台预设阈值，崩溃循环不会导致磁盘或日志无限增长。
+5. Windows、Linux x86-64、Linux arm64 可完成守护进程构建；Android 以前台服务形态满足平台限制下的等价能力。
+
 ---
 
 # 11. 开发计划与要求
@@ -3433,6 +3933,10 @@ $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
 | FR-042 | Net/LoadProbe | M7 | 25ms 间隔 35 客户端稳定性测算、10.14 |
 | FR-043 | Net/LocalClient/LoadProbe | M4/M7 | 接收队列、处理线程、单调时钟 pacing、10.15 |
 | FR-057 | Net/TcpControlChannel/SDK | M3/M5 | testTcpServerSendToClient、testTcpSdkServerSendTo、sdk_tcp_unicast |
+| FR-058~062 | Group/Net/SDK | M3/M5/M6 | testGroupDirectory、testGroupProtocolRoundTrip、sdk_group_managed_chat |
+| FR-063~065 | File/Group/SDK | M3/M5/M6 | testFileTransferCodec、testPushFlow、testPullFlow、testRelayDoesNotStoreFiles、sdk_file_transfer |
+| FR-066~067 | Group/SDK | M5/M6 | testSuperAdminManagement、authenticateSuperAdmin、deleteAdministrator、listAdministrators |
+| FR-068 | File/Web/SDK | M6 | sdk_file_transfer_web、/api/clients、/api/push、/api/pull、/api/tasks、/api/files |
 | FR-011/028/029/030 | Acceptance | M4/M7 | TC-A-001~012、D0~D5 |
 | FR-004~008 | Transport/Routing | M3 | TC-I-001~011 |
 | FR-009~012 | Reliability/Flow | M4 | D2/D3/D4 |
@@ -3500,3 +4004,11 @@ $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;$env:PATH"
 | v1.19 | 2026-11-30 | 新增 FR-042 25ms 间隔稳定性测算：35 客户端、256B/512B/1KB 各 3 轮；多线程 pacing 三种载荷均 3/3 轮 100% 送达，平均间隔约 28ms；单线程 256B 稳定、512B 偶发抖动、1KB 不稳定 |
 | v1.20 | 2026-11-30 | 新增 FR-043 客户端收发解耦：UDP 回调改为入队，新增处理线程、队列溢出保护、原子连接状态与优先权锁；多线程 pacing 改为单调时钟截止时间，平均间隔改善到约 25.5ms；MinGW/MSVC 编译与测试通过 |
 | v1.36 | 2026-12-02 | 新增 FR-057：TCP 服务端按 `clientId` 定向单播；底层增加 `sendToClient`，SDK 增加 `TcpServerHandle::sendTo`；补充单播单测、示例和文档；使用 Qt MinGW 构建与测试验证 |
+| v1.37 | 2026-12-12 | 新增 FR-058~062：SQLite3 分组账号数据库、唯一/自动分组 ID、客户端名称与 GUID、成员资料查询、按 GUID 定向发送；覆盖 UDP/TCP/MQTT/WebSocket；补充 group_tests 与 sdk_group_managed_chat 示例；Qt MinGW 构建与测试通过 |
+| v1.38 | 2026-12-12 | 新增 FR-063~065：专用文件分块消息/编解码器、push/pull 会话状态机与服务端纯转发边界；支持 95 字节帧头、CRC32C、SHA-256、安全相对路径、断点偏移与取消；补充 file_transfer_tests 与 sdk_file_transfer 示例；Release/Debug MinGW 构建与测试通过 |
+| v1.39 | 2026-12-12 | 新增 FR-066~067：独立 `administrators` 表与 `admin/admin` 超级管理员引导账号；密码使用随机盐与迭代哈希存储，管理操作要求超级管理员凭据；支持新增/删除普通管理员、列表、修改超级管理员密码与删除保护；补充 testSuperAdminManagement 与文档 |
+| v1.40 | 2026-12-12 | 新增 FR-068：文件传输测试 Web 控制台；提供分组客户端列表、浏览器上传推送、指定目标目录拉取、任务进度/速率/耗时/错误、网关文件列表与下载；补充 sdk_file_transfer_web 示例与文档 |
+| v1.41 | 2026-12-12 | 文件传输改为统一 `Data` 消息 Body 承载，移除独立线协议；新增 `FileBlockCodec` 与完整协议层：push/pull、列表 `list_req/entry/list_end`、文件夹同步 `sync_req/sync_plan/progress`、delete/rmdir，支持位图续传、mtime、并行段、扩展错误码，并对齐 `D:/TraeCode/FileServer` v3 与 `fsrelay/1` 语义；Release/Debug 构建与断言测试通过 |
+| v1.42 | 2026-12-12 | 明确文件数据面仅支持单播，拒绝多目标/通配符/伪目标并阻止广播帧进入单播状态机；新增 MQTT 按主题发布与按主题分发入口，实现 `MqttFileBroadcast` 分组文件分发、control/data 主题规则、成员/分组过滤与错误事件；补充单播边界和广播分发测试，构建与 CTest 通过 |
+| v1.43 | 2026-12-12 | 新增 FR-071：SDK 与 `sharepanel-node` 独立进程覆盖 Windows、Android、Linux x86-64、Linux arm64；SDK 导出仅依赖 Core/Network/WebSockets/Sql，非 Windows 使用 Qt 跨平台硬件采集器；独立进程支持 server/client/broadcast-send/broadcast-receive 四种模式与统一退出信号；补充四平台构建矩阵 |
+| v1.44 | 2026-12-12 | 新增 FR-072 常驻内存守护程序方案：多目标进程配置、异常检测与退避重启、隔离熔断、生命周期状态机、本地 IPC 管理命令、JSONL 轮转日志、资源阈值控制、四平台开机自启映射与分阶段实现/验收标准 |

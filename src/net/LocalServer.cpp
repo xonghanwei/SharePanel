@@ -335,6 +335,22 @@ std::shared_ptr<RouteTable> LocalServer::routeTable() const {
     return routeTable_;
 }
 
+bool LocalServer::sendControlPayload(std::uint32_t clientId,
+                                     const Bytes& payload) {
+    std::string host;
+    std::uint16_t port = 0;
+    {
+        std::lock_guard<std::mutex> lock(clientsMutex_);
+        const auto it = clients_.find(clientId);
+        if (it == clients_.end()) {
+            return false;
+        }
+        host = it->second.first;
+        port = it->second.second;
+    }
+    return sendDatagram(host, port, payload);
+}
+
 AckNackSnapshot LocalServer::ackNackSnapshot() const {
     std::lock_guard<std::mutex> lock(ackNackMutex_);
     return ackNackEngine_.snapshot();

@@ -18,10 +18,14 @@
 #include "SharePanel/Core/Interfaces.h"
 #include "SharePanel/Core/Message.h"
 #include "SharePanel/Core/Types.h"
+#include "SharePanel/Group/GroupTypes.h"
 #include "SharePanel/Identity/ClientId.h"
 
 namespace sc {
 
+class GroupClientController;
+class GroupDirectory;
+class GroupServerController;
 class ICloudTransport;
 class WebSocketCloudServer;
 class LocalClient;
@@ -30,6 +34,8 @@ class TcpClientChannel;
 class TcpServerChannel;
 
 namespace sdk {
+
+class GroupAdminServiceImpl;
 
 enum class Status : std::uint8_t {
     Ok = 0,
@@ -40,7 +46,15 @@ enum class Status : std::uint8_t {
     ConnectionRejected = 5,
     SendFailed = 6,
     InternalError = 7,
-    Busy = 8
+    Busy = 8,
+    AuthenticationFailed = 9,
+    GroupNotFound = 10,
+    ClientNotRegistered = 11,
+    CrossGroupDenied = 12,
+    SessionExpired = 13,
+    DatabaseError = 14,
+    PermissionDenied = 15,
+    AlreadyExists = 16
 };
 
 const char* statusName(Status status);
@@ -224,6 +238,72 @@ struct TcpServerStats {
     std::size_t pendingWriteBytes = 0;
 };
 
+using GroupInfo = sc::GroupInfo;
+using AdministratorInfo = sc::AdministratorInfo;
+using GroupPeerInfo = sc::GroupPeerInfo;
+using GroupClientProfile = sc::GroupClientConfig;
+using GroupAuthHandler = sc::GroupAuthHandler;
+using GroupPeerListHandler = sc::GroupPeerListHandler;
+using GroupMessageHandler = sc::GroupMessageHandler;
+using GroupSendResultHandler = sc::GroupSendResultHandler;
+using GroupAuthState = sc::GroupClientState;
+
+struct GroupServerOptions {
+    bool enabled = false;
+    std::string databasePath = "sharepanel_groups.sqlite3";
+    bool autoAssignGroupId = true;
+};
+
+struct GroupAdminStats {
+    std::uint64_t groups = 0;
+    std::uint64_t clients = 0;
+    std::uint64_t authSuccesses = 0;
+    std::uint64_t authFailures = 0;
+    std::uint64_t adminAuthSuccesses = 0;
+    std::uint64_t adminAuthFailures = 0;
+};
+
+class GroupAdminHandle {
+public:
+    GroupAdminHandle() = default;
+
+    Result authenticateSuperAdmin(const std::string& account,
+                                  const std::string& password);
+    Result createGroup(const std::string& superAdminAccount,
+                       const std::string& superAdminPassword,
+                       const std::string& account,
+                       const std::string& password,
+                       const std::string& displayName = {},
+                       std::uint32_t groupId = 0,
+                       GroupInfo* out = nullptr);
+    Result createGroup(const std::string& account,
+                       const std::string& password,
+                       const std::string& displayName = {},
+                       std::uint32_t groupId = 0,
+                       GroupInfo* out = nullptr);
+    Result deleteAdministrator(const std::string& superAdminAccount,
+                               const std::string& superAdminPassword,
+                               const std::string& account);
+    Result listAdministrators(const std::string& superAdminAccount,
+                              const std::string& superAdminPassword,
+                              std::vector<AdministratorInfo>* out);
+    Result changeSuperAdminPassword(const std::string& account,
+                                    const std::string& currentPassword,
+                                    const std::string& newPassword);
+
+    Result listGroups(std::vector<GroupInfo>* out);
+    Result listClients(const std::string& account,
+                       std::vector<GroupPeerInfo>* out);
+    Result close();
+    GroupAdminStats stats() const;
+    explicit operator bool() const { return impl_ != nullptr; }
+
+private:
+    friend class SharePanelSdk;
+    explicit GroupAdminHandle(std::shared_ptr<GroupAdminServiceImpl> impl);
+    std::shared_ptr<GroupAdminServiceImpl> impl_;
+};
+
 struct MqttOptions {
     std::string brokerUri = "tcp://127.0.0.1:1883";
     std::string clientId;
@@ -236,11 +316,15 @@ struct MqttOptions {
     std::size_t maxQueuedPublishes = 4096;
     int ackTimeoutMs = 1000;
     std::string persistDirectory;
+    GroupClientProfile groupClient;
+    GroupServerOptions groupServer;
 };
 
 using MqttClientOptions = MqttOptions;
 using MqttServerOptions = MqttOptions;
 using MqttDataHandler = std::function<void(const Bytes& payload)>;
+using MqttTopicDataHandler = std::function<bool(const std::string& topic,
+                                                const Bytes& payload)>;
 
 struct MqttStats {
     std::uint64_t published = 0;
@@ -265,8 +349,15 @@ public:
     MqttHandle() = default;
 
     void setDataHandler(MqttDataHandler handler);
+    void setTopicDataHandler(MqttTopicDataHandler handler);
     Result publish(const Bytes& payload);
     Result publish(const std::string& text);
+    Result publishToTopic(const std::string& topic, const Bytes& payload);
+    Result publishToTopic(const std::string& topic, const std::string& text);
+    Result requestGroupClients();
+    Result sendToGroupClient(const std::string& targetGuid,
+                             const Bytes& payload);
+    GroupAuthState groupAuthState() const;
     MqttStats stats() const;
     bool healthy() const;
     Result close();
@@ -277,14 +368,19 @@ private:
     struct State;
 
     friend class SharePanelSdk;
-    explicit MqttHandle(std::shared_ptr<ICloudTransport> impl,
-                        std::string publishTopic,
-                        std::string subscribeTopic);
+    explicit MqttHandle(
+        std::shared_ptr<ICloudTransport> impl,
+        std::string publishTopic,
+        std::string subscribeTopic,
+        std::shared_ptr<GroupDirectory> groupDirectory = nullptr,
+        std::shared_ptr<GroupClientController> groupClient = nullptr);
 
     std::shared_ptr<ICloudTransport> impl_;
     std::shared_ptr<State> state_;
     std::string publishTopic_;
     std::string subscribeTopic_;
+    std::shared_ptr<GroupServerController> groupServer_;
+    std::shared_ptr<GroupClientController> groupClient_;
 };
 
 using MqttClientHandle = MqttHandle;
@@ -297,6 +393,8 @@ struct WebSocketOptions {
     int timeoutMs = 5000;
     std::size_t maxClients = 35;
     quint32 maxFrameBytes = 16u * 1024u * 1024u;
+    GroupClientProfile groupClient;
+    GroupServerOptions groupServer;
 };
 
 using WebSocketClientOptions = WebSocketOptions;
@@ -324,6 +422,10 @@ public:
     void setDataHandler(WebSocketDataHandler handler);
     Result publish(const Bytes& payload);
     Result publish(const std::string& text);
+    Result requestGroupClients();
+    Result sendToGroupClient(const std::string& targetGuid,
+                             const Bytes& payload);
+    GroupAuthState groupAuthState() const;
     WebSocketStats stats() const;
     bool healthy() const;
     int clientCount() const;
@@ -334,16 +436,21 @@ private:
     struct State;
 
     friend class SharePanelSdk;
-    WebSocketHandle(std::shared_ptr<ICloudTransport> client,
-                    std::shared_ptr<WebSocketCloudServer> server,
-                    std::string publishTopic,
-                    std::string subscribeTopic);
+    WebSocketHandle(
+        std::shared_ptr<ICloudTransport> client,
+        std::shared_ptr<WebSocketCloudServer> server,
+        std::string publishTopic,
+        std::string subscribeTopic,
+        std::shared_ptr<GroupDirectory> groupDirectory = nullptr,
+        std::shared_ptr<GroupClientController> groupClient = nullptr);
 
     std::shared_ptr<ICloudTransport> client_;
     std::shared_ptr<WebSocketCloudServer> server_;
     std::shared_ptr<State> state_;
     std::string publishTopic_;
     std::string subscribeTopic_;
+    std::shared_ptr<GroupServerController> groupServer_;
+    std::shared_ptr<GroupClientController> groupClient_;
 };
 
 using WebSocketClientHandle = WebSocketHandle;
@@ -368,6 +475,7 @@ struct UdpServerOptions {
     Bytes heartbeatReplySuffix = Bytes{'!', '!'};
     ServerMessageHandler messageHandler;
     LogHandler logHandler;
+    GroupServerOptions groupServer;
 };
 
 struct UdpClientOptions {
@@ -382,6 +490,7 @@ struct UdpClientOptions {
     ClientRejectHandler rejectHandler;
     HeartbeatHandler heartbeatHandler;
     LogHandler logHandler;
+    GroupClientProfile groupClient;
 };
 
 struct TcpServerOptions {
@@ -394,6 +503,7 @@ struct TcpServerOptions {
     Bytes heartbeatReplySuffix = Bytes{'!', '!'};
     TcpDataHandler dataHandler;
     TcpErrorHandler errorHandler;
+    GroupServerOptions groupServer;
 };
 
 struct TcpClientOptions {
@@ -405,6 +515,7 @@ struct TcpClientOptions {
     TcpErrorHandler errorHandler;
     TcpRejectHandler rejectHandler;
     HeartbeatHandler heartbeatHandler;
+    GroupClientProfile groupClient;
 };
 
 class ServerHandle {
@@ -470,6 +581,10 @@ public:
                             QosLevel qos = QosLevel::AckNack);
     Result joinGroup(std::uint32_t groupId);
     Result leaveGroup(std::uint32_t groupId);
+    Result requestGroupClients();
+    Result sendToGroupClient(const std::string& targetGuid,
+                             const Bytes& payload);
+    GroupAuthState groupAuthState() const;
     Result disconnect();
 
     bool connectionRejected() const;
@@ -488,9 +603,11 @@ public:
 
 private:
     friend class SharePanelSdk;
-    explicit ClientHandle(std::shared_ptr<LocalClient> impl);
+    explicit ClientHandle(std::shared_ptr<LocalClient> impl,
+                          std::shared_ptr<GroupClientController> groupClient = nullptr);
     std::shared_ptr<LocalClient> impl_;
     std::shared_ptr<SendQueue> sendQueue_;
+    std::shared_ptr<GroupClientController> groupClient_;
 };
 
 class TcpServerHandle {
@@ -529,6 +646,12 @@ public:
     bool sendHeartbeatNow();
     HeartbeatState heartbeatState() const;
     Result send(const Bytes& payload);
+    Result requestGroupClients();
+    Result sendToGroupClient(const std::string& targetGuid,
+                             const Bytes& payload);
+    Result sendToGroupClientData(const std::string& targetGuid,
+                                 const Bytes& payload);
+    GroupAuthState groupAuthState() const;
     Result close();
     bool isConnected() const;
     bool connectionRejected() const;
@@ -538,8 +661,11 @@ public:
 
 private:
     friend class SharePanelSdk;
-    explicit TcpClientHandle(std::shared_ptr<TcpClientChannel> impl);
+    explicit TcpClientHandle(
+        std::shared_ptr<TcpClientChannel> impl,
+        std::shared_ptr<GroupClientController> groupClient = nullptr);
     std::shared_ptr<TcpClientChannel> impl_;
+    std::shared_ptr<GroupClientController> groupClient_;
 };
 
 class SharePanelSdk final {
@@ -551,6 +677,9 @@ public:
     static const char* version();
 
     static void setLogSink(LogSink sink);
+
+    static Result openGroupDatabase(const GroupServerOptions& options,
+                                    GroupAdminHandle* out);
 
     static Result startUdpServer(const UdpServerOptions& options,
                                  ServerHandle* out);

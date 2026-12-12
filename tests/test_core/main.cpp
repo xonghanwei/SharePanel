@@ -14,6 +14,8 @@
 #include "SharePanel/Core/MessageReassembler.h"
 #include "SharePanel/Core/ProtocolCodec.h"
 #include "client_id_tests.h"
+#include "file_transfer_tests.h"
+#include "group_tests.h"
 #include "interval_scheduler_tests.h"
 #include "load_codec_tests.h"
 #include "message_forwarder_tests.h"
@@ -263,6 +265,8 @@ int main(int argc, char** argv) {
     sc::tests::runRoutingTests();
     sc::tests::runSendQueueTests();
     sc::tests::runPersistenceTests();
+    sc::tests::runGroupTests();
+    sc::tests::runFileTransferTests();
     sc::tests::runNetworkProtocolTests();
 
     std::cout << "SharePanelCoreTests passed" << std::endl;

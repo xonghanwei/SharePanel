@@ -92,6 +92,9 @@ public:
 
     virtual CloudPublishResult publish(const std::string& envelopeId,
                                        const Bytes& payload) = 0;
+    virtual CloudPublishResult publishTo(const std::string& topic,
+                                         const std::string& envelopeId,
+                                         const Bytes& payload);
     virtual bool subscribe(const std::string& topicPrefix,
                            CloudMessageHandler handler) = 0;
     virtual void close() = 0;
@@ -116,6 +119,9 @@ public:
 
     CloudPublishResult publish(const std::string& envelopeId,
                                const Bytes& payload) override;
+    CloudPublishResult publishTo(const std::string& topic,
+                                 const std::string& envelopeId,
+                                 const Bytes& payload) override;
     bool subscribe(const std::string& topicPrefix,
                    CloudMessageHandler handler) override;
     void close() override;
@@ -166,6 +172,9 @@ public:
 
     CloudPublishResult publish(const std::string& envelopeId,
                                const Bytes& payload) override;
+    CloudPublishResult publishTo(const std::string& topic,
+                                 const std::string& envelopeId,
+                                 const Bytes& payload) override;
     bool subscribe(const std::string& topicPrefix,
                    CloudMessageHandler handler) override;
     void close() override;
@@ -174,6 +183,10 @@ public:
     CloudTransportStats stats() const override;
 
 private:
+    CloudPublishResult publishOnTopic(const std::string& topic,
+                                      const std::string& envelopeId,
+                                      const Bytes& payload);
+
     std::unique_ptr<MqttCloudTransportPrivate> d_;
 };
 
@@ -257,6 +270,9 @@ public:
     VoidResult disconnect() override;
     CloudPublishResult publish(const std::string& envelopeId,
                                const Bytes& payload) override;
+    CloudPublishResult publishTo(const std::string& topic,
+                                 const std::string& envelopeId,
+                                 const Bytes& payload) override;
     bool subscribe(const std::string& topicPrefix,
                    CloudMessageHandler handler) override;
     void close() override;

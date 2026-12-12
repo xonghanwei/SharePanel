@@ -5,7 +5,7 @@
 #include <set>
 
 #include "Crc32C.h"
-#include "Endian.h"
+#include "LittleEndian.h"
 #include "SharePanel/Load/LoadSchemaRegistry.h"
 
 namespace sc::load {

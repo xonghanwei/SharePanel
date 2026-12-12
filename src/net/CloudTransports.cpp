@@ -255,6 +255,12 @@ bool readHeaderBlock(const QByteArray& buffer, qsizetype& headerEnd) {
 
 } // namespace netdetail
 
+CloudPublishResult ICloudTransport::publishTo(const std::string&,
+                                              const std::string& envelopeId,
+                                              const Bytes& payload) {
+    return publish(envelopeId, payload);
+}
+
 VoidResult LoopbackCloudTransport::connect() {
     connected_.store(true);
     return netdetail::voidOk();
@@ -268,6 +274,17 @@ VoidResult LoopbackCloudTransport::disconnect() {
 CloudPublishResult LoopbackCloudTransport::publish(
     const std::string& envelopeId,
     const Bytes& payload) {
+    return publishTo(envelopeId, envelopeId, payload);
+}
+
+CloudPublishResult LoopbackCloudTransport::publishTo(
+    const std::string& topic,
+    const std::string& envelopeId,
+    const Bytes& payload) {
+    if (topic.empty()) {
+        return netdetail::publishError(ErrorCode::InvalidArgument,
+                                       "loopback topic is empty");
+    }
     std::vector<std::pair<std::string, CloudMessageHandler>> subscribers;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -275,10 +292,11 @@ CloudPublishResult LoopbackCloudTransport::publish(
     }
 
     const auto start = std::chrono::steady_clock::now();
-    netdetail::dispatch(subscribers, envelopeId, payload);
+    netdetail::dispatch(subscribers, topic, payload);
     const auto elapsed = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - start).count();
     latencyMs_.store(elapsed);
+    (void)envelopeId;
     return netdetail::publishOk();
 }
 
@@ -287,8 +305,17 @@ bool LoopbackCloudTransport::subscribe(const std::string& topicPrefix,
     if (!handler) {
         return false;
     }
+    std::string prefix = topicPrefix;
+    if (prefix == "#") {
+        prefix.clear();
+    } else if (!prefix.empty() && prefix.back() == '#') {
+        prefix.pop_back();
+        if (!prefix.empty() && prefix.back() == '/') {
+            prefix.pop_back();
+        }
+    }
     std::lock_guard<std::mutex> lock(mutex_);
-    subscribers_.emplace_back(topicPrefix, std::move(handler));
+    subscribers_.emplace_back(std::move(prefix), std::move(handler));
     return true;
 }
 
@@ -438,6 +465,7 @@ class MqttCloudTransportPrivate final : public QObject {
 public:
     struct PendingPublish {
         std::string envelopeId;
+        std::string topic;
         quint16 packetId = 0;
         QByteArray payload;
         int attempts = 0;
@@ -605,10 +633,11 @@ public:
     }
 
     bool persistPublish(const std::string& envelopeId,
+                        const std::string& topic,
                         const QByteArray& payload) {
         persistence::SyncRecord record;
         record.envelopeId = envelopeId;
-        record.streamKey = config.topic;
+        record.streamKey = topic.empty() ? config.topic : topic;
         record.payload = netdetail::toBytes(payload);
         record.createdUs = nowUs();
         record.flags = config.qos;
@@ -622,8 +651,10 @@ public:
     }
 
     bool writePublish(const PendingPublish& pending, bool dup) {
+        const std::string& topic =
+            pending.topic.empty() ? config.topic : pending.topic;
         const QByteArray packet = publishPacket(
-            config.topic, pending.payload, config.qos, pending.packetId, dup);
+            topic, pending.payload, config.qos, pending.packetId, dup);
         return socket.write(packet) > 0;
     }
 
@@ -657,6 +688,7 @@ public:
         for (const auto& record : result.value) {
             PendingPublish pending;
             pending.envelopeId = record.envelopeId;
+            pending.topic = record.streamKey;
             pending.payload = netdetail::toQByteArray(record.payload);
             pending.attempts = record.attempts;
             waiting.push_back(pending);
@@ -861,19 +893,38 @@ VoidResult MqttCloudTransport::disconnect() {
 
 CloudPublishResult MqttCloudTransport::publish(const std::string& envelopeId,
                                                const Bytes& payload) {
+    return publishOnTopic(d_->config.topic, envelopeId, payload);
+}
+
+CloudPublishResult MqttCloudTransport::publishTo(
+    const std::string& topic,
+    const std::string& envelopeId,
+    const Bytes& payload) {
+    return publishOnTopic(topic, envelopeId, payload);
+}
+
+CloudPublishResult MqttCloudTransport::publishOnTopic(
+    const std::string& topic,
+    const std::string& envelopeId,
+    const Bytes& payload) {
     if (!d_->connected.load()) {
         return netdetail::publishError(ErrorCode::NotConnected,
                                        "mqtt transport is not connected");
     }
-    if (d_->config.topic.empty()) {
+    if (topic.empty()) {
         return netdetail::publishError(ErrorCode::InvalidArgument,
                                        "mqtt topic is empty");
+    }
+    if (topic.find('+') != std::string::npos ||
+        topic.find('#') != std::string::npos) {
+        return netdetail::publishError(ErrorCode::InvalidArgument,
+                                       "mqtt publish topic must not contain wildcards");
     }
 
     const QByteArray wire = netdetail::toQByteArray(payload);
     if (d_->config.qos == 0) {
         const QByteArray packet = MqttCloudTransportPrivate::publishPacket(
-            d_->config.topic, wire);
+            topic, wire);
         if (d_->socket.write(packet) <= 0) {
             return netdetail::publishError(ErrorCode::InternalError,
                                            "mqtt socket write failed");
@@ -897,7 +948,7 @@ CloudPublishResult MqttCloudTransport::publish(const std::string& envelopeId,
                                        "mqtt in-flight window is full");
     }
 
-    if (!d_->persistPublish(id, wire)) {
+    if (!d_->persistPublish(id, topic, wire)) {
         return netdetail::publishError(ErrorCode::PersistenceFailed,
                                        "mqtt outbox enqueue failed");
     }
@@ -905,6 +956,7 @@ CloudPublishResult MqttCloudTransport::publish(const std::string& envelopeId,
 
     MqttCloudTransportPrivate::PendingPublish pending;
     pending.envelopeId = id;
+    pending.topic = topic;
     pending.payload = wire;
     if (d_->inFlight.size() >= d_->config.maxInFlight) {
         d_->waiting.push_back(pending);
@@ -937,9 +989,19 @@ bool MqttCloudTransport::subscribe(const std::string& topicPrefix,
     if (filter != "#" && filter.back() != '#') {
         filter += "/#";
     }
+    std::string dispatchPrefix = topicPrefix;
+    if (filter == "#") {
+        dispatchPrefix.clear();
+    } else if (filter.back() == '#') {
+        dispatchPrefix = filter.substr(0, filter.size() - 1);
+        if (!dispatchPrefix.empty() && dispatchPrefix.back() == '/') {
+            dispatchPrefix.pop_back();
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(d_->mutex_);
-        d_->subscribers_.emplace_back(topicPrefix, std::move(handler));
+        d_->subscribers_.emplace_back(std::move(dispatchPrefix),
+                                      std::move(handler));
     }
     const QByteArray packet =
         MqttCloudTransportPrivate::subscribePacket(filter);
@@ -1545,6 +1607,27 @@ CloudPublishResult TransportSelector::publish(const std::string& envelopeId,
     }
     if (fallback_) {
         return fallback_->publish(envelopeId, payload);
+    }
+    return netdetail::publishError(ErrorCode::NotConnected,
+                                   "no cloud transport configured");
+}
+
+CloudPublishResult TransportSelector::publishTo(
+    const std::string& topic,
+    const std::string& envelopeId,
+    const Bytes& payload) {
+    if (primary_) {
+        auto result = primary_->publishTo(topic, envelopeId, payload);
+        if (result.ok()) {
+            return result;
+        }
+        if (fallback_) {
+            result = fallback_->publishTo(topic, envelopeId, payload);
+        }
+        return result;
+    }
+    if (fallback_) {
+        return fallback_->publishTo(topic, envelopeId, payload);
     }
     return netdetail::publishError(ErrorCode::NotConnected,
                                    "no cloud transport configured");

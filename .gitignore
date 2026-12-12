@@ -1,5 +1,5 @@
 build/
-build-mingw/
+build-*/
 .vs/
 .idea/
 *.user

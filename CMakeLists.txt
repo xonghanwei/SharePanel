@@ -5,11 +5,44 @@ project(SharePanel VERSION 1.3.0 LANGUAGES CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_AUTOMOC OFF)
 set(CMAKE_AUTOUIC OFF)
 set(CMAKE_AUTORCC OFF)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Network WebSockets Widgets Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Network WebSockets Sql)
+if(ANDROID)
+    find_package(Qt6 REQUIRED COMPONENTS Gui)
+endif()
+find_package(Qt6 QUIET COMPONENTS Widgets)
+find_package(Qt6 QUIET COMPONENTS Test)
+
+if(ANDROID)
+    set(SHAREPANEL_DEFAULT_TESTS OFF)
+    set(SHAREPANEL_DEFAULT_EXAMPLES OFF)
+    set(SHAREPANEL_DEFAULT_TOOLS OFF)
+    set(SHAREPANEL_DEFAULT_UI OFF)
+else()
+    set(SHAREPANEL_DEFAULT_TESTS ON)
+    set(SHAREPANEL_DEFAULT_EXAMPLES ON)
+    set(SHAREPANEL_DEFAULT_TOOLS ON)
+    set(SHAREPANEL_DEFAULT_UI ON)
+endif()
+
+option(SHAREPANEL_BUILD_STANDALONE "Build the sharepanel-node standalone process" ON)
+option(SHAREPANEL_BUILD_TESTS "Build SharePanel unit tests" ${SHAREPANEL_DEFAULT_TESTS})
+option(SHAREPANEL_BUILD_EXAMPLES "Build SDK examples" ${SHAREPANEL_DEFAULT_EXAMPLES})
+option(SHAREPANEL_BUILD_TOOLS "Build load probe tools" ${SHAREPANEL_DEFAULT_TOOLS})
+option(SHAREPANEL_BUILD_UI "Build the Qt Widgets test UI" ${SHAREPANEL_DEFAULT_UI})
+
+if(SHAREPANEL_BUILD_TESTS AND NOT Qt6Test_FOUND)
+    message(WARNING "Qt6 Test component not found; disabling SharePanel tests")
+    set(SHAREPANEL_BUILD_TESTS OFF)
+endif()
+if(SHAREPANEL_BUILD_UI AND NOT Qt6Widgets_FOUND)
+    message(WARNING "Qt6 Widgets component not found; disabling SharePanel test UI")
+    set(SHAREPANEL_BUILD_UI OFF)
+endif()
 
 include(CMakePackageConfigHelpers)
 
@@ -20,6 +53,8 @@ add_library(SharePanelCore STATIC
     src/core/ProtocolCodec.cpp
     src/core/BodyGuardValidator.cpp
     src/core/BusinessPayloadCodec.cpp
+    src/file/FileBlockCodec.cpp
+    src/file/FileTransferProtocol.cpp
     src/core/DestinationFilter.cpp
     src/core/MessageFragmenter.cpp
     src/core/MessageReassembler.cpp
@@ -36,6 +71,8 @@ add_library(SharePanelCore STATIC
     src/core/CloudEnvelope.cpp
     src/core/Routing.cpp
     src/core/DataTransform.cpp
+    src/group/GroupDirectory.cpp
+    src/group/GroupProtocol.cpp
     src/persistence/OutboxInbox.cpp
     src/identity/Sha256.cpp
     src/identity/ClientId.cpp
@@ -48,6 +85,12 @@ target_include_directories(SharePanelCore
         $<INSTALL_INTERFACE:include>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core
+)
+
+target_link_libraries(SharePanelCore
+    PUBLIC
+        Qt6::Core
+        Qt6::Sql
 )
 
 if(WIN32)
@@ -84,6 +127,8 @@ target_link_libraries(SharePanelNet
 add_library(SharePanelSdk STATIC
     src/sdk/SharePanelSdk.cpp
     src/sdk/SendQueue.cpp
+    src/file/FileTransferService.cpp
+    src/file/MqttFileBroadcast.cpp
 )
 target_include_directories(SharePanelSdk
     PUBLIC
@@ -99,22 +144,33 @@ target_link_libraries(SharePanelSdk
         Qt6::WebSockets
 )
 
-add_executable(SharePanelTestUI
-    ui-test/main.cpp
-    ui-test/MainWindow.cpp
-)
+if(SHAREPANEL_BUILD_UI)
+    add_executable(SharePanelTestUI
+        ui-test/main.cpp
+        ui-test/MainWindow.cpp
+    )
 
-target_link_libraries(SharePanelTestUI
-    PRIVATE
-        SharePanelNet
-        Qt6::Widgets
-)
+    target_link_libraries(SharePanelTestUI
+        PRIVATE
+            SharePanelNet
+            Qt6::Widgets
+    )
+endif()
 
-enable_testing()
-add_subdirectory(tests/test_core)
-add_subdirectory(examples/thirdparty)
-add_subdirectory(examples/sdk)
+if(SHAREPANEL_BUILD_STANDALONE)
+    add_subdirectory(apps/sharepanel-node)
+endif()
 
+if(SHAREPANEL_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests/test_core)
+endif()
+if(SHAREPANEL_BUILD_EXAMPLES)
+    add_subdirectory(examples/thirdparty)
+    add_subdirectory(examples/sdk)
+endif()
+
+if(SHAREPANEL_BUILD_TOOLS)
 add_executable(SharePanelLoadProbe
     tools/load_probe/main.cpp
 )
@@ -165,6 +221,7 @@ target_link_libraries(SharePanelLoadProbeWebSocket
         Qt6::Network
         Qt6::WebSockets
 )
+endif()
 
 install(TARGETS SharePanelCore SharePanelNet SharePanelSdk
     EXPORT SharePanelTargets
