@@ -81,6 +81,13 @@ public:
                       GroupPeerInfo* out,
                       std::string* error);
 
+    bool verifyClientCredentials(const std::string& account,
+                                 const std::string& password,
+                                 const std::string& guid,
+                                 std::uint32_t* groupId,
+                                 std::string* displayName,
+                                 std::string* error) const;
+
     bool findPeerByGuid(const std::string& guid,
                         GroupPeerInfo* out,
                         std::string* error) const;

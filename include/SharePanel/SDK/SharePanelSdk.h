@@ -278,6 +278,10 @@ public:
 
     Result authenticateSuperAdmin(const std::string& account,
                                   const std::string& password);
+    Result authenticateClient(const std::string& account,
+                              const std::string& password,
+                              const std::string& guid,
+                              ClientAccountInfo* out = nullptr);
     Result createGroup(const std::string& superAdminAccount,
                        const std::string& superAdminPassword,
                        const std::string& account,

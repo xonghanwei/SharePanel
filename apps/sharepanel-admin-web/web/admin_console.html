@@ -43,14 +43,12 @@ tr:last-child td{border-bottom:0}
   <section>
     <h2>分组管理</h2>
     <form id="groupForm" class="toolbar">
-      <div class="field"><label for="groupAccount">分组账号</label><input id="groupAccount" required autocomplete="off"></div>
-      <div class="field"><label for="groupPassword">密码</label><input id="groupPassword" type="password" required autocomplete="new-password"></div>
-      <div class="field"><label for="groupDisplay">显示名</label><input id="groupDisplay" autocomplete="off"></div>
+      <div class="field"><label for="groupDisplay">显示名</label><input id="groupDisplay" required autocomplete="off"></div>
       <div class="field"><label for="groupIdInput">分组ID（留空自动分配）</label><input id="groupIdInput" inputmode="numeric" placeholder="自动"></div>
       <button type="submit">新建分组</button>
     </form>
     <table id="groupsTable">
-      <thead><tr><th>分组ID</th><th>账号</th><th>显示名</th><th>操作</th></tr></thead>
+      <thead><tr><th>分组ID</th><th>显示名</th><th>操作</th></tr></thead>
       <tbody></tbody>
     </table>
   </section>
@@ -121,7 +119,7 @@ tr:last-child td{border-bottom:0}
   }
 
   function groupLabel(group){
-    return '#' + group.groupId + ' ' + (group.displayName || group.account);
+    return '#' + group.groupId + ' ' + (group.displayName || ('分组 ' + group.groupId));
   }
 
   function renderGroups(){
@@ -130,7 +128,6 @@ tr:last-child td{border-bottom:0}
     state.groups.forEach(function(group){
       var row = document.createElement('tr');
       cell(row, group.groupId);
-      cell(row, group.account);
       cell(row, group.displayName);
       var action = document.createElement('td');
       var remove = document.createElement('button');
@@ -138,9 +135,9 @@ tr:last-child td{border-bottom:0}
       remove.className = 'danger';
       remove.textContent = '删除';
       remove.onclick = function(){
-        if(!window.confirm('确定删除分组 ' + group.account + '（ID ' + group.groupId + '）？')){ return; }
+        if(!window.confirm('确定删除分组 ' + group.displayName + '（ID ' + group.groupId + '）？')){ return; }
         api('/api/groups?groupId=' + encodeURIComponent(group.groupId) + '&account=' + encodeURIComponent(group.account), {method:'DELETE'})
-          .then(function(){ toast('已删除分组 ' + group.account); return refreshGroups(); })
+          .then(function(){ toast('已删除分组 ' + group.displayName); return refreshGroups(); })
           .catch(handleError);
       };
       action.appendChild(remove);
@@ -225,15 +222,13 @@ tr:last-child td{border-bottom:0}
 
   document.getElementById('groupForm').addEventListener('submit', function(event){
     event.preventDefault();
-    var account = document.getElementById('groupAccount').value.trim();
-    var password = document.getElementById('groupPassword').value;
-    var displayName = document.getElementById('groupDisplay').value;
+    var displayName = document.getElementById('groupDisplay').value.trim();
     var groupId = parseInt(document.getElementById('groupIdInput').value, 10);
     api('/api/groups', {method:'POST', body:{
-      account:account, password:password, displayName:displayName,
+      displayName:displayName,
       groupId:isNaN(groupId) ? 0 : groupId
     }}).then(function(){
-      toast('已新建分组 ' + account);
+      toast('已新建分组 ' + displayName);
       document.getElementById('groupForm').reset();
       return refreshGroups();
     }).catch(handleError);

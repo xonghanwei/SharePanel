@@ -353,6 +353,22 @@ void testClientAccounts() {
                                         "secret", "SDK 客户端", &sdkClient);
     assert(result.ok());
     assert(sdkClient.displayName == "SDK 客户端");
+    ClientAccountInfo verifiedClient;
+    result = handle.authenticateClient("sdk-client", "secret", "guid-sdk-client",
+                                       &verifiedClient);
+    assert(result.ok());
+    assert(verifiedClient.groupId == sdkGroup.groupId);
+    assert(verifiedClient.displayName == "SDK 客户端");
+    result = handle.authenticateClient("sdk-client", "wrong", "guid-sdk-client");
+    assert(!result.ok());
+    assert(result.status == sdk::Status::PermissionDenied);
+    result = handle.authenticateClient("sdk-client", "secret", "guid-sdk-other");
+    assert(!result.ok());
+    assert(result.status == sdk::Status::PermissionDenied);
+    std::vector<GroupPeerInfo> peersAfterVerify;
+    result = handle.listClients("sdk-client-group", &peersAfterVerify);
+    assert(result.ok());
+    assert(peersAfterVerify.empty());
     result = handle.createClientAccount("admin", "admin", "sdk-client",
                                         "guid-sdk-client-2", sdkGroup.groupId,
                                         "secret");
@@ -571,12 +587,64 @@ void testGroupProtocolRoundTrip() {
     assert(!crossGroupResponse.value(QStringLiteral("ok")).toBool());
 }
 
+void testGroupWithoutCredentials() {
+    TempDirGuard temp("sharepanel_group_no_credentials_tests");
+    std::string error;
+    auto directory = GroupDirectory::open(temp.databasePath("groups.sqlite3"), &error);
+    assert(directory);
+
+    GroupInfo group;
+    assert(directory->createGroup("admin", "admin", "", "",
+                                  "No Credential Group", 0, &group, &error));
+    assert(group.groupId >= 1001);
+    assert(!group.account.empty());
+    assert(group.account != "admin");
+    assert(group.displayName == "No Credential Group");
+
+    ClientAccountInfo client;
+    assert(directory->createClientAccount("admin", "admin", "nc-client",
+                                          "guid-nc-client", group.groupId,
+                                          "pw", "No Credential Client",
+                                          &client, &error));
+
+    GroupPeerInfo peer;
+    assert(directory->authenticate("nc-client", "pw", "guid-nc-client",
+                                   "nc-peer", tcpRoute(21), &peer, &error));
+    assert(peer.groupId == group.groupId);
+
+    sdk::GroupServerOptions options;
+    options.enabled = true;
+    options.databasePath = temp.databasePath("sdk_no_credentials.sqlite3");
+    sdk::GroupAdminHandle handle;
+    auto result = sdk::SharePanelSdk::openGroupDatabase(options, &handle);
+    assert(result.ok());
+    GroupInfo sdkGroup;
+    result = handle.createGroup("admin", "admin", "", "",
+                                "SDK No Credential Group", 0, &sdkGroup);
+    assert(result.ok());
+    assert(!sdkGroup.account.empty());
+    assert(sdkGroup.displayName == "SDK No Credential Group");
+
+    std::vector<GroupInfo> sdkGroups;
+    result = handle.listGroups(&sdkGroups);
+    assert(result.ok());
+    bool found = false;
+    for (const auto& info : sdkGroups) {
+        if (info.groupId == sdkGroup.groupId) {
+            found = true;
+            assert(info.displayName == sdkGroup.displayName);
+        }
+    }
+    assert(found);
+}
+
 } // namespace
 
 void runGroupTests() {
     testGroupDirectory();
     testSuperAdminManagement();
     testClientAccounts();
+    testGroupWithoutCredentials();
     testGroupProtocolRoundTrip();
 }
 

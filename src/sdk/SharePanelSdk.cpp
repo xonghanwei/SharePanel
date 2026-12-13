@@ -343,6 +343,31 @@ Result GroupAdminHandle::authenticateSuperAdmin(const std::string& account,
     return {};
 }
 
+Result GroupAdminHandle::authenticateClient(const std::string& account,
+                                            const std::string& password,
+                                            const std::string& guid,
+                                            ClientAccountInfo* out) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    std::uint32_t groupId = 0;
+    std::string displayName;
+    std::string error;
+    if (!impl_->directory()->verifyClientCredentials(
+            account, password, guid, &groupId, &displayName, &error)) {
+        return failure("GroupAdminHandle", Status::PermissionDenied, error);
+    }
+    if (out) {
+        out->account = account;
+        out->guid = guid;
+        out->groupId = groupId;
+        out->displayName = displayName;
+        out->enabled = true;
+    }
+    return {};
+}
+
 Result GroupAdminHandle::createGroup(const std::string& superAdminAccount,
                                      const std::string& superAdminPassword,
                                      const std::string& account,

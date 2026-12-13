@@ -499,22 +499,20 @@ bool GroupDirectory::createGroup(const std::string& superAdminAccount,
     if (!verifySuperAdminLocked(superAdminAccount, superAdminPassword, error)) {
         return false;
     }
-    if (account.empty()) {
-        setError(error, "group account must not be empty");
-        return false;
+    std::string effectiveAccount = account;
+    std::string effectivePassword = password;
+    if (effectiveAccount.empty() || effectivePassword.empty()) {
+        effectiveAccount = "grp-" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+        effectivePassword = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
     }
-    if (account == kSuperAdminAccount) {
+    if (effectiveAccount == kSuperAdminAccount) {
         setError(error, "super admin account is reserved");
-        return false;
-    }
-    if (password.empty()) {
-        setError(error, "group password must not be empty");
         return false;
     }
 
     QSqlQuery query(db_);
     query.prepare("SELECT 1 FROM groups WHERE group_account = ?");
-    query.addBindValue(QString::fromStdString(account));
+    query.addBindValue(QString::fromStdString(effectiveAccount));
     if (!query.exec()) {
         setSqlError(error, query.lastError());
         return false;
@@ -524,7 +522,7 @@ bool GroupDirectory::createGroup(const std::string& superAdminAccount,
         return false;
     }
     query.prepare("SELECT 1 FROM administrators WHERE account = ?");
-    query.addBindValue(QString::fromStdString(account));
+    query.addBindValue(QString::fromStdString(effectiveAccount));
     if (!query.exec()) {
         setSqlError(error, query.lastError());
         return false;
@@ -540,10 +538,10 @@ bool GroupDirectory::createGroup(const std::string& superAdminAccount,
     }
 
     const Bytes salt = randomSalt();
-    const Bytes hash = derivePassword(password, salt, kDefaultPasswordIterations);
+    const Bytes hash = derivePassword(effectivePassword, salt, kDefaultPasswordIterations);
     const auto now = static_cast<qulonglong>(nowUs());
     const QString name = displayName.empty()
-                             ? QString::fromStdString(account)
+                             ? QString::fromStdString(effectiveAccount)
                              : QString::fromStdString(displayName);
 
     if (!db_.transaction()) {
@@ -554,7 +552,7 @@ bool GroupDirectory::createGroup(const std::string& superAdminAccount,
         "INSERT INTO groups(group_account, group_id, display_name, "
         "password_salt, password_hash, iterations, created_us, enabled) "
         "VALUES(?, ?, ?, ?, ?, ?, ?, 1)");
-    query.addBindValue(QString::fromStdString(account));
+    query.addBindValue(QString::fromStdString(effectiveAccount));
     query.addBindValue(groupId);
     query.addBindValue(name);
     query.addBindValue(toQByteArray(salt));
@@ -570,7 +568,7 @@ bool GroupDirectory::createGroup(const std::string& superAdminAccount,
         "INSERT INTO administrators(account, display_name, role, "
         "password_salt, password_hash, iterations, created_us, enabled, group_id) "
         "VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?)");
-    query.addBindValue(QString::fromStdString(account));
+    query.addBindValue(QString::fromStdString(effectiveAccount));
     query.addBindValue(name);
     query.addBindValue(kAdministratorRoleAdmin);
     query.addBindValue(toQByteArray(salt));
@@ -590,7 +588,7 @@ bool GroupDirectory::createGroup(const std::string& superAdminAccount,
 
     groupCount_.fetch_add(1);
     if (out) {
-        out->account = account;
+        out->account = effectiveAccount;
         out->groupId = groupId;
         out->displayName = name.toStdString();
     }
@@ -1050,6 +1048,64 @@ bool GroupDirectory::authenticate(const std::string& account,
         out->online = true;
         out->lastSeenUs = static_cast<std::uint64_t>(now);
     }
+    return true;
+}
+
+bool GroupDirectory::verifyClientCredentials(const std::string& account,
+                                             const std::string& password,
+                                             const std::string& guid,
+                                             std::uint32_t* groupId,
+                                             std::string* displayName,
+                                             std::string* error) const {
+    if (account.empty() || password.empty() || guid.empty()) {
+        authFailures_.fetch_add(1);
+        setError(error, "account, password and guid are required");
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    QSqlQuery query(db_);
+    query.prepare(
+        "SELECT group_id, account, password_salt, password_hash, iterations, "
+        "display_name, enabled FROM client_accounts WHERE guid = ?");
+    query.addBindValue(QString::fromStdString(guid));
+    if (!query.exec()) {
+        authFailures_.fetch_add(1);
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (!query.next() || query.value("enabled").toInt() == 0) {
+        authFailures_.fetch_add(1);
+        setError(error, "client account not found or disabled");
+        return false;
+    }
+    if (query.value("account").toString().toStdString() != account) {
+        authFailures_.fetch_add(1);
+        setError(error, "client account does not match guid");
+        return false;
+    }
+
+    const Bytes salt =
+        fromQByteArray(query.value("password_salt").toByteArray());
+    const Bytes expected =
+        fromQByteArray(query.value("password_hash").toByteArray());
+    const int iterations = query.value("iterations").toInt();
+    if (!constantTimeEquals(expected, derivePassword(password, salt, iterations))) {
+        authFailures_.fetch_add(1);
+        setError(error, "invalid client account password");
+        return false;
+    }
+
+    if (groupId) {
+        *groupId = query.value("group_id").toUInt();
+    }
+    if (displayName) {
+        *displayName = query.value("display_name").toString().toStdString();
+        if (displayName->empty()) {
+            *displayName = account;
+        }
+    }
+    authSuccesses_.fetch_add(1);
     return true;
 }
 

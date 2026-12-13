@@ -1649,7 +1649,7 @@ assert(result.ok());
 1. 只有超级管理员可以新增或删除普通管理员账号。
 2. 超级管理员账号 `admin` 保留，不能作为普通管理员创建，也不能删除。
 3. 删除普通管理员会同时删除其分组记录，分组下的在线成员由外键级联清理。
-4. 旧的无凭据 `createGroup()` 重载仅为兼容保留，调用时返回 `PermissionDenied`。
+4. `createGroup(...)` 的 `account` / `password` 可传空；此时生成 `grp-<uuid>` 内部标识与随机密码，仅供数据库关联，不用于客户端登录。Web 控制台的分组管理只需填写显示名和可选分组 ID。
 
 ---
 
@@ -1690,10 +1690,10 @@ $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;" + $env:PAT
 | `SHAREPANEL_WEB_TCP_PORT` | `19030` | 分组 TCP 端口 |
 | `SHAREPANEL_WEB_GROUP` | `admin1` | 普通管理员/分组账号 |
 | `SHAREPANEL_WEB_GROUP_PASSWORD` | `secret` | 分组密码 |
-| `SHAREPANEL_WEB_PEER_ROOT` | `web-peer-root` | 客户端统一本地文件根目录；设置后覆盖演示对端 incoming/outgoing，推送写入与拉取读取都基于该目录 |
+| `SHAREPANEL_WEB_PEER_ROOT` | `rootfile` | 客户端统一本地文件根目录；启动时若不存在会自动创建。设置后覆盖演示对端 incoming/outgoing，推送写入与拉取读取都基于该目录 |
 | `SHAREPANEL_WEB_INCOMING` | `web-incoming` | 网关接收与下载根目录 |
 
-页面右上角“设置”面板可查看并修改所有启动/服务端配置项，包括监听地址、端口、GUID、分组、目录、心跳、帧上限与分片大小。保存后写入 `SHAREPANEL_WEB_CONFIG` 指向的 JSON 文件；密码只写不回显，启动期参数需重启进程后生效。
+所有启动/服务端配置项通过环境变量或 `SHAREPANEL_WEB_CONFIG` 指向的 JSON 文件维护，包括监听地址、端口、GUID、分组、目录、心跳、帧上限与分片大小。密码只写不回显，启动期参数需重启进程后生效。
 
 > 分组数据面仍以账号密码鉴权为前提，但浏览器到网关的 HTTP 目前没有独立登录页和 TLS。默认监听全网卡是为了局域网访问；公网场景请放在 HTTPS + 认证反向代理、VPN 或安全隧道之后，不要直接把 `19080` 端口映射到公网。
 

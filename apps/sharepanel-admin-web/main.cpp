@@ -369,8 +369,8 @@ private:
             const int requestedGroupId = body.value(QStringLiteral("groupId")).toInt();
             const std::uint32_t groupId =
                 requestedGroupId > 0 ? static_cast<std::uint32_t>(requestedGroupId) : 0;
-            if (account.isEmpty() || password.isEmpty()) {
-                sendError(state, 400, QStringLiteral("分组账号和密码不能为空"));
+            if (account.isEmpty() && displayName.trimmed().isEmpty()) {
+                sendError(state, 400, QStringLiteral("分组显示名不能为空"));
                 return;
             }
             std::string superAccount;

@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 文档名称 | SHarePanel S/C 通讯框架开发文档 |
-| 版本 | v1.46 |
+| 版本 | v1.47 |
 | 日期 | 2026-12-13 |
 | 状态 | 基线稿 |
 | 适用范围 | 局域网 S/C 通讯、云同步、多平台客户端、高密度必达验收 |
@@ -3826,7 +3826,7 @@ TCP 单帧由 4 字节大端长度和载荷组成，载荷上限由 `TcpClientOp
 1. `administrators.role = 1` 表示超级管理员，`0` 表示普通管理员。
 2. `verifySuperAdmin()` 同时校验账号、密码、角色与启用状态；所有管理操作在数据库锁内复核凭据。
 3. `createGroup(superAdminAccount, superAdminPassword, ...)` 同时创建 `groups` 记录与对应普通管理员记录，两步在同一事务内完成。
-4. 旧的无凭据 `createGroup(...)` 重载保留源码兼容性，但始终返回权限错误，不再创建账号。
+4. `createGroup(...)` 的 `account` / `password` 可传空：此时自动生成 `grp-<uuid>` 内部标识与随机密码，仅用于数据库关联，不参与客户端登录；Web 分组管理只填写显示名和可选分组 ID。
 5. 超级管理员账号 `admin` 被保留，不能作为普通管理员创建，也不能删除。
 6. 删除普通管理员时在同一事务中删除 `administrators` 与 `groups` 记录，`peers` 由外键级联清理，并同步内存计数。
 
@@ -4327,3 +4327,4 @@ Disabled → Stopped → Starting → Running → Stopping → Stopped
 | v1.44 | 2026-12-12 | 新增 FR-072 常驻内存守护程序方案：多目标进程配置、异常检测与退避重启、隔离熔断、生命周期状态机、本地 IPC 管理命令、JSONL 轮转日志、资源阈值控制、四平台开机自启映射与分阶段实现/验收标准 |
 | v1.45 | 2026-12-13 | 新增 FR-073 与 5.12 数据负荷与编解码器章节：定义 `LoadBlock` / `LoadField` / `LoadProfile` / `LoadSchema` 结构与 `ILoadDataCodec` 抽象接口，新增编解码器注册工厂、SDK 别名与默认工厂；同步接口总览、Core 接口声明、测试追踪矩阵，并修正 FR-063 帧头字节数为 128 |
 | v1.46 | 2026-12-13 | 实现 FR-022：业务载荷 sections 支持 LZ4 block 与 Zstd frame 压缩，内置精简第三方源码并关闭 Zstd 汇编路径；补齐 `logicalLength`/`wireLength`/`contentCrc`/`PayloadCompressed` 语义、未知算法与损坏数据拒绝、默认与自定义载荷编解码器往返测试；SDK 暴露 `PayloadCompression` 别名，`sdk_payload_codec` 示例演示 Zstd |
+| v1.47 | 2026-12-13 | 分组管理不再要求账号和密码：`createGroup` 传空时自动生成 `grp-<uuid>` 内部标识与随机密码，Web 管理端只维护显示名和可选分组 ID；补充无凭据创建、客户端账号 authenticate 与 SDK 路径测试 |

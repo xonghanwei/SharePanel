@@ -1,0 +1,71 @@
+<?xml version="1.0"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.qtproject.example.sharepanel_node"
+    android:installLocation="auto"
+    android:versionCode="2"
+    android:versionName="1.1">
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"  />
+    <uses-permission android:name="android.permission.INTERNET"  />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"  />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"  />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"  />
+    <supports-screens
+        android:anyDensity="true"
+        android:largeScreens="true"
+        android:normalScreens="true"
+        android:smallScreens="true" />
+    <application
+        android:name="org.qtproject.qt.android.bindings.QtApplication"
+        android:hardwareAccelerated="true"
+        android:label="sharepanel-node"
+        android:enableOnBackInvokedCallback="true">
+        <activity
+            android:name="org.qtproject.qt.android.bindings.QtActivity"
+            android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density"
+            android:label="sharepanel-node"
+            android:launchMode="singleTop"
+            android:screenOrientation="unspecified"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:exported="true">
+
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="sharepanel-node" />
+
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="--mode client --host 192.168.1.29 --tcp-port 19030 --group-id 1001 --guid guid-android-client --name AndroidTablet --client-account android-client --client-password android-secret --group-account admin1 --group-password secret --incoming-dir /sdcard/Android/data/org.qtproject.example.sharepanel_node/files/incoming --outgoing-dir /sdcard/Android/data/org.qtproject.example.sharepanel_node/files/outgoing --web-proxy-port 19080 --web-upstream-host 192.168.1.29 --web-upstream-port 19080" />
+        </activity>
+
+        <receiver
+            android:name=".HeadlessBootReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.RECEIVE_BOOT_COMPLETED">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".HeadlessService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="starts_headless_sharepanel_client" />
+        </service>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.qtprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/qtprovider_paths"/>
+        </provider>
+    </application>
+</manifest>

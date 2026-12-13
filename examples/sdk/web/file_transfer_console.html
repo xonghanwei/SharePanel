@@ -23,7 +23,6 @@ header .grow{flex:1}
 button{background:#222b36;color:var(--text);border:1px solid #334152;border-radius:6px;padding:5px 10px;font-size:13px;cursor:pointer}
 button:hover:not(:disabled){background:#2a3644}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-button.danger{border-color:#5a2b2b;color:#ffb3b3}
 button:disabled{opacity:.45;cursor:default}
 button.mini{padding:1px 6px;font-size:11px}
 input[type=text],input[type=password],input[type=number],select{background:#0d1319;color:var(--text);border:1px solid #334152;border-radius:6px;padding:6px 8px;font-size:13px;width:100%}
@@ -37,7 +36,6 @@ input[type=checkbox]{width:auto;vertical-align:middle}
 .peerHead h2{margin:2px 0 8px}
 .peerHead .grow{flex:1}
 .pullbar{display:flex;align-items:center;gap:6px;margin:0 0 8px;flex-wrap:wrap}
-.pullbar select{width:auto;flex:1;min-width:120px}
 .pullbar .meta{flex:1;min-width:40px}
 .pnode{border:1px solid #223040;border-radius:6px;margin-bottom:6px;overflow:hidden}
 .pnode.off{opacity:.6}
@@ -70,8 +68,9 @@ input[type=checkbox]{width:auto;vertical-align:middle}
 h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:14px 0 8px}
 h2:first-child{margin-top:2px}
 .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
-.toolbar select{width:auto;min-width:150px;max-width:220px}
 .crumb{font-size:12px;color:var(--muted);word-break:break-all;margin-bottom:8px}
+.crumb a{color:var(--accent);cursor:pointer;text-decoration:none}
+.crumb a:hover{text-decoration:underline}
 table{width:100%;border-collapse:collapse}
 td,th{padding:7px 6px;border-bottom:1px solid #1d2530;text-align:left;font-size:13px}
 th{color:var(--muted);font-weight:500;font-size:12px}
@@ -82,19 +81,11 @@ td.ops{white-space:nowrap;text-align:right}
 td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
 .size{color:var(--muted);font-size:12px;white-space:nowrap}
 .empty{color:var(--muted);padding:16px 4px}
-.preview{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
-.preview h3{font-size:13px;margin:0 0 6px;font-weight:600;word-break:break-all}
-.preview pre{background:#0b1117;border:1px solid #222b36;border-radius:8px;padding:10px;max-height:46vh;overflow:auto;white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Consolas,monospace}
-.preview img{max-width:100%;max-height:46vh;border-radius:8px;background:#0b1117}
 .upload{border:1px solid var(--line);border-radius:8px;padding:7px 9px;margin-top:8px;font-size:12px}
 .bar{height:6px;background:#222b36;border-radius:3px;overflow:hidden;margin-top:6px}
 .bar>i{display:block;height:100%;width:0;background:var(--accent);transition:width .15s}
 .bar.ok>i{background:var(--ok)}
 .bar.bad>i{background:var(--bad)}
-.recvcard{border:1px solid var(--line);border-radius:8px;padding:7px 9px;margin-top:10px;background:#141b23}
-.recvrow{display:flex;align-items:center;gap:6px;padding:3px 0;font-size:12px;border-bottom:1px solid #1d2530}
-.recvrow:last-child{border-bottom:0}
-.recvrow .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;word-break:break-all}
 .logdock{flex:none;height:200px;display:flex;flex-direction:column;background:var(--panel);border-top:1px solid var(--line)}
 .logdock.collapsed{height:38px}
 .logdock.collapsed .logbody{display:none}
@@ -114,17 +105,11 @@ td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
 .logline em{color:#5d6b78;font-style:normal;flex:none}
 .logline mark{background:#3a4a2a;color:#e8f5c8}
 .drawer{position:fixed;top:44px;right:0;bottom:0;width:380px;max-width:94vw;background:var(--panel);border-left:1px solid var(--line);box-shadow:-8px 0 24px rgba(0,0,0,.45);display:flex;flex-direction:column;transform:translateX(102%);transition:transform .18s ease;z-index:30}
-.drawer.wide{width:520px}
 .drawer.open{transform:translateX(0)}
 .drawerhead{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line)}
 .drawerhead .grow{flex:1}
 .drawerhead button{padding:1px 8px}
 .drawerbody{flex:1;overflow:auto;padding:10px 12px}
-.config-field{margin-bottom:10px}
-.config-field label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
-.config-field .hint{font-size:11px;color:var(--muted);margin-top:3px}
-.config-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px 12px}
-.warnbox{border-left:3px solid #c9a227;background:rgba(201,162,39,.08);padding:8px 10px;border-radius:6px;font-size:12px;color:var(--muted);margin-bottom:12px}
 .transfer{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px;background:#141b23}
 .transfer .top{display:flex;gap:6px;align-items:baseline}
 .transfer .t{flex:1;font-size:12px;word-break:break-all}
@@ -148,6 +133,17 @@ td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
 .toast .tsub{color:var(--muted);margin-top:4px;word-break:break-all}
 .toast .tacts{display:flex;gap:6px;margin-top:6px}
 @keyframes toastIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+header .self{display:flex;align-items:center;gap:6px;min-width:0}
+.namestat{font-size:12px;color:#b9c7d3;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;z-index:20}
+.overlay.show{display:flex}
+.dialog{width:min(520px,92vw);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.dialog h3{margin:0 0 12px;font-size:15px}
+.field{margin-bottom:10px}
+.field label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.field .hint{font-size:11px;color:var(--muted);margin-top:3px}
+.dialog .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.err{color:var(--bad);font-size:12px;margin-top:6px;word-break:break-all}
 @media(max-width:1000px){
   .wrap{grid-template-columns:1fr;grid-template-rows:minmax(0,260px) minmax(0,1fr)}
   .col.left{border-right:0;border-bottom:1px solid var(--line)}
@@ -157,12 +153,12 @@ td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
 </style></head><body>
 <header>
   <h1>SharePanel 文件传输控制台</h1>
-  <span class="meta" id="clientStat">客户端 0 · 在线 0</span>
-  <span class="meta" id="groupInfo" data-tip="当前分组信息">分组信息读取中…</span>
+  <div class="self">
+    <span class="namestat" id="clientIdentity" title="当前客户端信息，不可修改">客户端-—-—-—</span>
+  </div>
   <span class="grow"></span>
   <button id="btnTasks" data-tip="查看全部传输任务与进度">任务 <span class="badge" id="taskBadge">0</span></button>
   <button id="btnLogs" data-tip="展开/收起底部运行日志">日志 <span class="badge" id="logBadge">0</span></button>
-  <button id="btnSettings" data-tip="网关配置（账号、目录、端口等内部信息仅在此维护）">设置</button>
   <button id="btnRefresh" data-tip="重新加载客户端、文件、任务与日志">刷新</button>
   <span class="meta" id="clock"></span>
 </header>
@@ -171,49 +167,34 @@ td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
     <div class="peerHead">
       <h2 style="margin:2px 0 8px">终端节点 <span class="meta" id="peerCount"></span></h2>
       <span class="grow"></span>
-      <button id="btnRefreshPeers" data-tip="重新读取客户端列表">刷新</button>
+      <button id="btnRefreshPeers" data-tip="重新读取在线客户端列表">刷新</button>
     </div>
     <div class="pullbar">
-      <select id="pushTarget" data-tip="节点文件行“推送”的中转目标客户端"></select>
       <span class="meta" id="pickInfo"></span>
       <button id="btnClearSel" disabled data-tip="清除全部勾选">清除</button>
       <button class="primary" id="btnPullSel" disabled
-        data-tip="把勾选的对端文件逐个拉取到网关 incoming/downloads 目录（Ctrl 多选，Shift 连选）">拉取到网关</button>
+        data-tip="把已勾选的文件拉取到右侧当前目录（勾选时可按住 Ctrl 多选、Shift 连选）">拉取到当前目录</button>
     </div>
     <div id="peers"></div>
   </div>
   <div class="col main">
     <div class="toolbar">
-      <select id="rootSel" data-tip="网关本地目录：incoming 为已接收，outgoing 为待发送">
-        <option value="incoming">incoming · 已接收</option>
-        <option value="outgoing">outgoing · 待发送</option>
-      </select>
-      <button class="primary" id="btnUpload" data-tip="分片上传到网关当前目录（支持断点续传）">上传文件</button>
+      <span class="meta" id="rootPathLabel">客户端根目录：—</span>
+      <button id="btnUpDir" data-tip="返回当前根目录内的上一级目录">上级</button>
+      <button id="btnRootDir" data-tip="返回配置中的客户端根目录">根目录</button>
+      <button class="primary" id="btnUpload">上传文件</button>
       <input type="file" id="fileInput" multiple style="display:none">
       <button id="btnMkdir">新建文件夹</button>
-      <button id="btnUp">返回上级</button>
-      <button id="btnRefreshFiles">刷新</button>
-      <label class="meta" style="display:flex;gap:5px;align-items:center"><input type="checkbox" id="autoRefresh" checked>自动刷新</label>
+      <button id="btnRefreshFiles" data-tip="刷新本地客户端文件列表">刷新</button>
     </div>
     <div class="crumb" id="crumb">/ </div>
     <div class="filelist">
       <table>
-        <thead><tr><th style="width:48%">名称</th><th style="width:14%">大小</th><th style="width:20%">修改时间</th><th style="text-align:right">操作</th></tr></thead>
+        <thead><tr><th style="width:48%">名称</th><th style="width:14%">大小</th><th style="width:18%">修改时间</th><th style="text-align:right">操作</th></tr></thead>
         <tbody id="files"></tbody>
       </table>
-      <div class="preview" id="preview" style="display:none"></div>
     </div>
     <div id="pending"></div>
-    <div id="uploads"></div>
-    <div class="recvcard">
-      <div style="display:flex;align-items:center;gap:6px">
-        <strong style="font-size:12px">已接收文件</strong>
-        <span class="meta" id="recvCount"></span>
-        <span class="grow" style="flex:1"></span>
-        <button class="mini" id="btnRefreshReceived">刷新</button>
-      </div>
-      <div id="received"><div class="empty">加载中…</div></div>
-    </div>
   </div>
 </div>
 <section class="logdock" id="logDock">
@@ -238,28 +219,59 @@ td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
   </div>
   <div class="drawerbody" id="transfers"><div class="meta">暂无任务</div></div>
 </aside>
-<aside class="drawer wide" id="settingsDrawer">
-  <div class="drawerhead">
-    <strong>网关配置</strong><span class="meta" id="configPath"></span>
-    <span class="grow"></span><button id="btnSettingsClose" title="关闭">×</button>
-  </div>
-  <div class="drawerbody">
-    <div class="warnbox">账号、网关目录、端口等内部信息只在此维护；主界面不显示。密码不会回显，留空表示保持不变。保存后需重启进程完全生效。</div>
-    <div id="configForm"><div class="meta">加载中…</div></div>
-    <div style="display:flex;gap:8px;margin-top:14px">
-      <button class="primary" id="configSaveBtn">保存配置</button>
-      <button id="configResetBtn">恢复表单</button>
+<div class="toasts" id="toasts"></div>
+<div class="overlay" id="overlay">
+  <div class="dialog">
+    <h3 id="dlgTitle">发起传输</h3>
+    <div class="field"><label>目标终端</label><select id="dlgPeer"></select></div>
+    <div class="field">
+      <label>动作</label>
+      <select id="dlgAction">
+        <option value="push">推送文件到对方</option>
+        <option value="pull">从对方拉取文件</option>
+        <option value="pullDir">从对方拉取目录</option>
+        <option value="syncDir">从对方同步目录到本客户端</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>本地路径（相对当前根目录）</label>
+      <input type="text" id="dlgLocal" placeholder="例如 photos/a.jpg">
+      <div class="hint" id="dlgLocalHint"></div>
+    </div>
+    <div class="field">
+      <label>对端路径（相对对方存储根目录）</label>
+      <input type="text" id="dlgRemote" placeholder="例如 backup/a.jpg">
+      <div class="hint">推送留空则使用原文件名；拉取/同步必须填写。</div>
+    </div>
+    <div class="err" id="dlgErr"></div>
+    <div class="foot">
+      <button id="dlgCancel">取消</button>
+      <button class="primary" id="dlgSubmit">开始</button>
     </div>
   </div>
-</aside>
-<div class="toasts" id="toasts"></div>
+</div>
+<div class="overlay" id="quickOverlay">
+  <div class="dialog" style="width:min(420px,92vw)">
+    <h3 id="qdTitle">请输入</h3>
+    <div class="field" id="qdTextField">
+      <label id="qdLabel">名称</label>
+      <input type="text" id="qdInput" autocomplete="off">
+      <div class="err" id="qdErr"></div>
+    </div>
+    <div class="field" id="qdMsgField" style="display:none"><div id="qdMsg"></div></div>
+    <div class="foot">
+      <button id="qdCancel">取消</button>
+      <button class="primary" id="qdOk">确定</button>
+    </div>
+  </div>
+</div>
 <script>
-var S={clients:[],peerStates:{},picked:{},pullJobs:{},anchor:null,pushTarget:'',
-  root:'incoming',cwd:'',entries:[],received:[],
-  tasks:[],taskToasts:{},seenTasks:{},
+var S={clients:[],peerStates:{},picked:{},pullJobs:{},anchor:null,
+  activeGuid:'',activePath:'',root:'incoming',
+  tasks:[],taskToasts:{},seenTasks:{},tasksSeeded:false,
   logs:[],logSeq:-1,logUnread:0,
-  pending:[],uploads:{},resumeMatch:null,
-  config:null};
+  pending:[],resumeMatch:null,
+  config:null,group:null};
 var $=function(id){return document.getElementById(id);};
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function fmt(n){n=Number(n)||0;if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB';}
@@ -270,7 +282,7 @@ function baseName(p){p=String(p||'');var i=p.lastIndexOf('/');return i<0?p:p.sli
 function clientLabel(c){c=c||{};return c.displayName||c.alias||c.name||c.guid||'未命名客户端';}
 function query(o){return Object.keys(o).map(function(k){return encodeURIComponent(k)+'='+encodeURIComponent(o[k]==null?'':o[k]);}).join('&');}
 function api(path,opt){opt=opt||{};return fetch(path,opt).then(function(r){
-  if(r.status===401){location.replace('/login');throw new Error('请先登录');}
+  if(r.status===401||r.status===403){location.replace('/login');throw new Error('请先登录客户端');}
   return r.json().then(function(j){
     if(!r.ok||j.ok===false)throw new Error(j.error||('HTTP '+r.status));return j;});});}
 function post(path,body){return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});}
@@ -283,43 +295,266 @@ function toast(text,kind,timeout){
   while($('toasts').children.length>5)$('toasts').removeChild($('toasts').firstChild);
   setTimeout(function(){if(el.parentNode)el.parentNode.removeChild(el);},timeout||4500);
 }
+function progressToast(title,kind){
+  var el=document.createElement('div');el.className='toast'+(kind?' '+kind:'');
+  el.innerHTML='<div class="tt"><b></b><span class="pct">准备中</span></div>'
+    +'<div class="tbar"><i></i></div><div class="tsub"></div><div class="tacts"></div>';
+  el.querySelector('b').textContent=title||'传输';
+  var rec={el:el,created:Date.now(),finished:false,
+    fill:el.querySelector('.tbar>i'),stat:el.querySelector('.tsub'),
+    set:function(done,total,label){
+      var pct=total>0?Math.min(100,done*100/total):100;
+      el.querySelector('.pct').textContent=pct.toFixed(0)+'%';
+      rec.fill.style.width=pct.toFixed(1)+'%';
+      if(label!=null)rec.stat.textContent=label;
+    },
+    close:function(){if(el.parentNode)el.parentNode.removeChild(el);},
+    done:function(label){
+      if(rec.finished)return;rec.finished=true;
+      el.className='toast ok';el.querySelector('.pct').textContent='完成';
+      rec.fill.style.width='100%';rec.stat.textContent=label||'完成';
+      setTimeout(rec.close,4500);
+    },
+    fail:function(label){
+      if(rec.finished)return;rec.finished=true;
+      el.className='toast bad';el.querySelector('.pct').textContent='失败';
+      rec.stat.textContent=label||'失败';
+      setTimeout(rec.close,6500);
+    }};
+  var cl=document.createElement('button');cl.className='mini';cl.textContent='关闭';cl.onclick=rec.close;
+  el.querySelector('.tacts').appendChild(cl);
+  $('toasts').appendChild(el);
+  while($('toasts').children.length>5)$('toasts').removeChild($('toasts').firstChild);
+  return rec;
+}
+var quickResolve=null;
+function closeQuick(value){
+  $('quickOverlay').classList.remove('show');
+  var resolve=quickResolve;quickResolve=null;
+  if(resolve)resolve(value);
+}
+function uiPrompt(title,label,def,placeholder){
+  return new Promise(function(resolve){
+    quickResolve=resolve;
+    $('quickOverlay').setAttribute('data-mode','prompt');
+    $('qdTitle').textContent=title||'请输入';
+    $('qdLabel').textContent=label||'名称';
+    $('qdInput').value=def||'';
+    $('qdInput').placeholder=placeholder||'';
+    $('qdErr').textContent='';
+    $('qdTextField').style.display='block';
+    $('qdMsgField').style.display='none';
+    $('quickOverlay').classList.add('show');
+    setTimeout(function(){$('qdInput').focus();$('qdInput').select();},0);
+  });
+}
+function uiConfirm(title,message){
+  return new Promise(function(resolve){
+    quickResolve=resolve;
+    $('quickOverlay').setAttribute('data-mode','confirm');
+    $('qdTitle').textContent=title||'请确认';
+    $('qdMsg').textContent=message||'';
+    $('qdTextField').style.display='none';
+    $('qdMsgField').style.display='block';
+    $('quickOverlay').classList.add('show');
+  });
+}
+$('qdCancel').onclick=function(){closeQuick(null);};
+$('qdOk').onclick=function(){
+  if($('quickOverlay').getAttribute('data-mode')==='confirm'){closeQuick(true);return;}
+  var value=$('qdInput').value.trim();
+  if(!value){$('qdErr').textContent='不能为空';return;}
+  closeQuick(value);
+};
+$('qdInput').onkeydown=function(ev){if(ev.key==='Enter')$('qdOk').click();};
+document.addEventListener('keydown',function(ev){
+  if(ev.key==='Escape'&&$('quickOverlay').classList.contains('show'))closeQuick(null);
+});
+
+function updateSelfCard(){
+  var local=findSelfClient();
+  var guid=localStorage.getItem('spClientGuid')||(local&&local.guid)||(S.config&&S.config.gatewayGuid)||'';
+  var name=localStorage.getItem('spClientName')||(local&&clientLabel(local))||(S.config&&S.config.gatewayName)||'';
+  var group=(S.group&&(S.group.displayName||S.group.account))||
+    (S.config&&(S.config.groupDisplayName||S.config.groupAccount))||'';
+  $('clientIdentity').textContent=['客户端',name||'—',guid||'—',group||'—'].join('-');
+  $('clientIdentity').title='当前客户端信息（名称、GUID、分组均不可修改）';
+}
 
 /* ---------- 客户端列表与节点树 ---------- */
+function findSelfClient(){
+  var i;
+  for(i=0;i<S.clients.length;i++){if(S.clients[i].self)return S.clients[i];}
+  if(S.config){for(i=0;i<S.clients.length;i++){if(S.clients[i].guid===S.config.gatewayGuid)return S.clients[i];}}
+  return null;
+}
 function loadClients(){
   return api('/api/clients').then(function(d){
     S.clients=d.clients||[];
-    var online=S.clients.filter(function(c){return c.online;}).length;
-    $('clientStat').textContent='客户端 '+S.clients.length+' · 在线 '+online;
-    $('peerCount').textContent='('+online+' 在线 / '+S.clients.length+' 已知)';
+    var others=S.clients.filter(function(c){return !c.self;});
+    var online=others.filter(function(c){return c.online;}).length;
+    $('peerCount').textContent='('+online+' 在线 / '+others.length+' 已知)';
     Object.keys(S.peerStates).forEach(function(g){
-      if(!S.clients.some(function(c){return c.guid===g;}))delete S.peerStates[g];
+      if(!others.some(function(c){return c.guid===g;}))delete S.peerStates[g];
     });
-    renderPeerTargets();renderPeers();
+    var local=findSelfClient();
+    if(local){
+      if(S.activeGuid!==local.guid){S.activeGuid=local.guid;S.activePath='';}
+      if(!S.activeGuid)S.activeGuid=local.guid;
+      if(!localStorage.getItem('spClientGuid'))localStorage.setItem('spClientGuid',local.guid);
+      if(!localStorage.getItem('spClientName'))localStorage.setItem('spClientName',clientLabel(local));
+    }
+    updateSelfCard();renderPeerTargets();renderPeers();
+    return loadActiveFiles();
   }).catch(function(e){toast('读取客户端失败：'+e.message,'bad');});
 }
 function loadGroupInfo(){
   return api('/api/group').then(function(d){
-    var label='分组 '+((d.displayName||d.account||'-')+' · ID '+(d.groupId==null?'-':d.groupId)+
-      ' · 账号 '+(d.account||'-')+' · 网关 '+(d.gatewayName||d.gatewayGuid||'-'));
-    $('groupInfo').textContent=label;
-    $('groupInfo').setAttribute('data-tip','网关 '+String(d.gatewayGuid||'-')+
-      '，在线 '+String(d.onlineCount||0)+'/'+String(d.clientCount||0));
-  }).catch(function(){$('groupInfo').textContent='分组信息读取失败';});
+    S.group=d;
+    updateSelfCard();
+  }).catch(function(){});
 }
 function peerTargets(){return S.clients.filter(function(c){return c.online&&!c.self;});}
 function renderPeerTargets(){
-  var sel=$('pushTarget'),old=sel.value;
-  sel.innerHTML='<option value="">中转目标客户端…</option>';
-  peerTargets().forEach(function(c){
-    var o=document.createElement('option');o.value=c.guid;o.textContent=clientLabel(c);sel.appendChild(o);
-  });
-  S.pushTarget=peerTargets().some(function(c){return c.guid===old;})?old:'';
-  if(S.pushTarget)sel.value=S.pushTarget;
+  var targets=peerTargets(),dlg=$('dlgPeer');
+  if(dlg){
+    var dlgOld=dlg.value;
+    dlg.innerHTML='';
+    targets.forEach(function(c){
+      var o=document.createElement('option');o.value=c.guid;o.textContent=clientLabel(c);dlg.appendChild(o);
+    });
+    if(targets.some(function(c){return c.guid===dlgOld;}))dlg.value=dlgOld;
+  }
 }
-$('pushTarget').onchange=function(){S.pushTarget=this.value;};
 function peerState(guid){
   if(!S.peerStates[guid])S.peerStates[guid]={open:false,root:'incoming',path:'',entries:[],loading:false,page:0};
   return S.peerStates[guid];
+}
+function activeClient(){
+  for(var i=0;i<S.clients.length;i++){if(S.clients[i].guid===S.activeGuid)return S.clients[i];}
+  return null;
+}
+function localRootPath(){
+  var root=(S.config&&S.config.peerRoot)?String(S.config.peerRoot):'';
+  return root+(S.activePath?('/'+S.activePath):'');
+}
+function currentDownload(rel){downloadFromGateway(rel,baseName(rel));}
+function currentPush(rel){openTransferDialog('push',rel);}
+function currentRename(rel){
+  uiPrompt('重命名','新名称',baseName(rel),'请输入新名称').then(function(next){
+    if(!next||next===baseName(rel))return;
+    var parent=parentPath(rel);
+    return post('/api/fs/rename',{root:'incoming',from:rel,to:joinPath(parent,next)})
+      .then(function(){toast('已重命名：'+next,'ok');loadActiveFiles();})
+      .catch(function(e){toast('重命名失败：'+e.message,'bad');});
+  });
+}
+function currentDelete(rel,isDir){
+  var c=activeClient();if(!c)return;
+  uiConfirm('删除确认',(isDir?'递归删除目录 ':'删除文件 ')+baseName(rel)+' ？该操作不可恢复。').then(function(ok){
+    if(!ok)return;
+    return peerFs(isDir?'rmdir':'delete',c,rel)
+      .then(function(){toast('已删除：'+baseName(rel),'ok');loadActiveFiles();})
+      .catch(function(e){toast('删除失败：'+e.message,'bad');});
+  });
+}
+var transferAction='push';
+function findClientByGuid(guid){
+  for(var i=0;i<S.clients.length;i++){if(S.clients[i].guid===guid)return S.clients[i];}
+  return null;
+}
+function updateTransferDialog(){
+  var action=$('dlgAction').value;
+  $('dlgLocalHint').textContent=(action==='push'?'本地相对当前根目录路径':(action==='pull'?'保存到本客户端当前目录的文件名':'本客户端当前目录'));
+}
+function openTransferDialog(action,path){
+  if(!peerTargets().length){toast('暂无可传输的在线客户端','warn');return;}
+  renderPeerTargets();transferAction=action;
+  $('dlgTitle').textContent=(action==='push'?'推送文件到对方':(action==='pull'?'从对方拉取文件':(action==='pullDir'?'从对方拉取目录':'从对方同步目录到本客户端')));
+  $('dlgAction').value=action;$('dlgLocal').value=path||'';
+  $('dlgRemote').value=(action==='push'?'':(path||''));
+  $('dlgErr').textContent='';updateTransferDialog();
+  $('overlay').classList.add('show');
+}
+function closeTransferDialog(){$('overlay').classList.remove('show');}
+function submitTransferDialog(){
+  var target=$('dlgPeer').value,action=$('dlgAction').value;
+  var local=$('dlgLocal').value.trim(),remote=$('dlgRemote').value.trim();
+  var err=$('dlgErr');err.textContent='';
+  if(!target){err.textContent='请选择目标终端';return;}
+  if(action==='push'){
+    if(!local){err.textContent='请填写本地路径';return;}
+    post('/api/push-local',{targetGuid:target,root:'incoming',path:local,remotePath:remote||baseName(local)})
+      .then(function(){closeTransferDialog();loadTasks();})
+      .catch(function(e){err.textContent=e.message;});
+    return;
+  }
+  if(!remote){err.textContent='请填写对端路径';return;}
+  var c=findClientByGuid(target);if(!c){err.textContent='目标终端不存在';return;}
+  if(action==='pull'){
+    post('/api/pull',{targetGuid:target,sourcePath:remote,localName:joinPath(S.activePath,local||baseName(remote))})
+      .then(function(){closeTransferDialog();loadTasks();})
+      .catch(function(e){err.textContent=e.message;});
+    return;
+  }
+  pullPeerFolderToCurrent(c,remote,action==='syncDir').then(closeTransferDialog);
+}
+$('dlgCancel').onclick=closeTransferDialog;
+$('dlgAction').onchange=updateTransferDialog;
+$('dlgSubmit').onclick=submitTransferDialog;
+
+function loadActiveFiles(){
+  var c=activeClient(),tb=$('files'),path=localRootPath();
+  $('rootPathLabel').textContent='客户端根目录：'+((S.config&&S.config.peerRoot)?S.config.peerRoot:'—');
+  $('btnUpDir').disabled=!S.activePath;
+  var crumb=$('crumb');crumb.innerHTML='';
+  var rootA=document.createElement('a');rootA.href='javascript:void(0)';
+  rootA.textContent=(S.config&&S.config.peerRoot)||'客户端根目录';
+  rootA.title='返回配置中的客户端根目录';
+  rootA.onclick=function(){S.activePath='';loadActiveFiles();};
+  crumb.appendChild(rootA);
+  var acc='';
+  (S.activePath||'').split('/').filter(Boolean).forEach(function(p){
+    acc=acc?acc+'/'+p:p;
+    crumb.appendChild(document.createTextNode(' / '));
+    var seg=document.createElement('a');seg.href='javascript:void(0)';seg.textContent=p;seg.title='进入该目录';
+    (function(path){seg.onclick=function(){S.activePath=path;loadActiveFiles();};})(acc);
+    crumb.appendChild(seg);
+  });
+  if(!c){
+    tb.innerHTML='<tr><td colspan="4" class="empty">未找到本客户端</td></tr>';
+    return Promise.resolve();
+  }
+  if(!c.online){
+    tb.innerHTML='<tr><td colspan="4" class="empty">本客户端离线</td></tr>';
+    return Promise.resolve();
+  }
+  return api('/api/peer/tree?'+query({guid:c.guid,path:S.activePath,root:'incoming'})).then(function(d){
+    var entries=d.entries||[];tb.innerHTML='';
+    if(!entries.length){tb.innerHTML='<tr><td colspan="4" class="empty">（空目录）</td></tr>';return;}
+    entries.forEach(function(e){
+      var rel=joinPath(S.activePath,e.name);
+      var tr=document.createElement('tr');
+      var td=document.createElement('td');td.className='name';
+      var a=document.createElement('a');a.textContent=(e.dir?'📁 ':'📄 ')+e.name;
+      if(e.dir){a.className='dir';a.onclick=function(){S.activePath=rel;loadActiveFiles();};}
+      td.appendChild(a);
+      var sz=document.createElement('td');sz.className='size';sz.textContent=e.dir?'-':fmt(e.size);
+      var mt=document.createElement('td');mt.className='size';mt.textContent=mtime(e.mtime);
+      var ops=document.createElement('td');ops.className='ops';
+      if(e.dir){
+        ops.appendChild(mkBtn('推送',function(){openTransferDialog('push',rel);},'推送目录到对方'));
+      }else{
+        ops.appendChild(mkBtn('下载',function(){currentDownload(rel);},'下载到浏览器'));
+        ops.appendChild(mkBtn('推送',function(){currentPush(rel);},'推送文件到对方'));
+      }
+      ops.appendChild(mkBtn('重命名',function(){currentRename(rel);}));
+      ops.appendChild(mkBtn('删除',function(){currentDelete(rel,!!e.dir);}));
+      tr.appendChild(td);tr.appendChild(sz);tr.appendChild(mt);tr.appendChild(ops);tb.appendChild(tr);
+    });
+  }).catch(function(e){
+    tb.innerHTML='<tr><td colspan="4" class="empty">加载失败：'+esc(e.message)+'</td></tr>';
+  });
 }
 function loadPeerDir(c,guid,path,root){
   var st=peerState(guid);
@@ -331,42 +566,24 @@ function loadPeerDir(c,guid,path,root){
     toast('读取 '+((c&&c.name)||guid)+' 目录失败：'+e.message,'bad');
   });
 }
-function crumbHtml(root,path){
-  var parts=(path||'').split('/').filter(Boolean),h='<span class="meta">/</span>';
-  h+='<span class="seg" data-path="">'+esc(root)+'</span>';
-  parts.forEach(function(p,i){h+='<span class="meta">/</span><span class="seg" data-path="'+esc(parts.slice(0,i+1).join('/'))+'">'+esc(p)+'</span>';});
-  return h;
-}
-function peerRowButtons(c,st,e,rel,key){
-  var frag=document.createDocumentFragment();
-  if(e.dir){
-    frag.appendChild(mkBtn('拉取文件夹',function(){pullPeerFolder(c,rel,false);},'递归遍历该目录，逐文件 /api/pull 到网关 incoming/downloads'));
-    frag.appendChild(mkBtn('同步文件夹',function(){pullPeerFolder(c,rel,true);},'递归覆盖拉取该目录全部文件到网关（按相对路径保存）'));
-    frag.appendChild(mkBtn('删除',function(){peerDelete(c,rel,true);},'远程删除对端该目录（递归）'));
-    frag.appendChild(mkBtn('新建目录',function(){peerMkdir(c,rel);},'在对端该目录下新建子目录'));
-  }else{
-    frag.appendChild(mkBtn('下载到浏览器',function(){peerDownload(c,rel);},'把该客户端的这个文件下载保存到你当前浏览器所在的电脑本地'));
-    frag.appendChild(mkBtn('推送',function(){peerPush(c,rel);},'经网关中转：拉取到网关后推送给顶部选中的目标客户端'));
-    frag.appendChild(mkBtn('拉取',function(){pullPeerFile(c,rel,key);},'拉取该文件到网关 incoming/downloads'));
-    frag.appendChild(mkBtn('同步',function(){pullPeerFile(c,rel,key,true);},'覆盖同步该文件；底层支持断点续传与校验'));
-    frag.appendChild(mkBtn('校验',function(){peerChecksum(c,rel,e);},'查询对端文件校验值（底层 checksum 能力就绪后可用）'));
-    frag.appendChild(mkBtn('删除',function(){peerDelete(c,rel,false);},'远程删除对端该文件'));
-  }
-  return frag;
-}
 function renderPeers(){
-  var el=$('peers');el.innerHTML='';updatePickInfo();
-  if(!S.clients.length){el.innerHTML='<div class="empty">暂无客户端</div>';return;}
-  S.clients.forEach(function(c){
-    var st=peerState(c.guid);
+  var el=$('peers'),others=S.clients.filter(function(c){return !c.self;});
+  el.innerHTML='';updatePickInfo();
+  if(!others.length){el.innerHTML='<div class="empty">暂无在线客户端</div>';return;}
+  others.forEach(function(c){
+    var st=peerState(c.guid),files=st.entries.filter(function(e){return !e.dir;});
     var box=document.createElement('div');box.className='pnode'+(c.online?'':' off');
     var row=document.createElement('div');row.className='prow';
+    var all=document.createElement('input');all.type='checkbox';all.title='全选该客户端当前目录的全部文件（跨页）';all.disabled=!c.online||!files.length;
+    var selCount=files.filter(function(e){return isPicked(c.guid,joinPath(st.path,e.name));}).length;
+    all.checked=files.length>0&&selCount===files.length;all.indeterminate=selCount>0&&selCount<files.length;
+    all.onchange=function(){var on=all.checked;files.forEach(function(e){setPicked(c.guid,joinPath(st.path,e.name),on);});syncPeerUI();};
+    row.appendChild(all);
     var tw=document.createElement('span');tw.className='twisty';tw.textContent=st.open?'▾':'▸';
     var nm=document.createElement('span');nm.className='pname';nm.textContent=clientLabel(c);
     if(c.alias&&c.name&&c.alias!==c.name)nm.title='原始名称：'+c.name;
     var dot=document.createElement('span');dot.className='dot'+(c.online?' on':'');dot.title=c.online?'在线':'离线';
-    row.appendChild(tw);row.appendChild(nm);if(c.self){var selfTag=document.createElement('span');selfTag.className='pip';selfTag.textContent='本机';row.appendChild(selfTag);}
-    row.appendChild(dot);
+    row.appendChild(tw);row.appendChild(nm);row.appendChild(dot);
     var toggle=function(){if(!c.online){toast('该客户端当前离线','warn');return;}st.open=!st.open;if(st.open&&!st.entries.length)loadPeerDir(c,c.guid,'',st.root);else renderPeers();};
     tw.onclick=toggle;nm.onclick=toggle;
     box.appendChild(row);
@@ -376,32 +593,33 @@ function renderPeers(){
     if(st.open){
       var body=document.createElement('div');body.className='pbody';
       var crumb=document.createElement('div');crumb.className='pcrumb';
-      var up=document.createElement('span');up.className='seg';up.textContent='↑ 上级';
-      up.onclick=function(){loadPeerDir(c,c.guid,parentPath(st.path),st.root);};crumb.appendChild(up);
-      crumb.insertAdjacentHTML('beforeend',crumbHtml(st.root,st.path));
-      crumb.querySelectorAll('[data-path]').forEach(function(seg){seg.onclick=function(){loadPeerDir(c,c.guid,seg.getAttribute('data-path'),st.root);};});
-      var rootTag=document.createElement('span');rootTag.className='meta';rootTag.textContent='统一目录 incoming';crumb.appendChild(rootTag);
+      var cur=document.createElement('span');cur.className='meta';cur.textContent='对端根目录';crumb.appendChild(cur);
+      var pacc='';
+      (st.path||'').split('/').filter(Boolean).forEach(function(p){
+        pacc=pacc?pacc+'/'+p:p;
+        crumb.appendChild(document.createTextNode('/'));
+        var pseg=document.createElement('span');pseg.className='seg';pseg.textContent=p;pseg.title='进入该目录';
+        (function(path){pseg.onclick=function(){loadPeerDir(c,c.guid,path,st.root);};})(pacc);
+        crumb.appendChild(pseg);
+      });
+      var upPeer=mkBtn('上级',function(){loadPeerDir(c,c.guid,parentPath(st.path),st.root);});
+      upPeer.disabled=!st.path;crumb.appendChild(upPeer);
+      crumb.appendChild(mkBtn('根目录',function(){loadPeerDir(c,c.guid,'',st.root);}));
       crumb.appendChild(mkBtn('刷新',function(){loadPeerDir(c,c.guid,st.path,st.root);}));
-      crumb.appendChild(mkBtn('上传本机文件到此目录',function(){peerUploadPick(c,st.root,st.path);},'从你当前浏览器所在的电脑选择文件，上传写入这个客户端的当前目录'));
-      crumb.appendChild(mkBtn('新建目录',function(){peerMkdir(c,st.path||'');},'在对端当前目录新建子目录'));
       body.appendChild(crumb);
       if(st.loading){body.insertAdjacentHTML('beforeend','<div class="meta">读取中…</div>');}
       else if(!st.entries.length){body.insertAdjacentHTML('beforeend','<div class="meta">（空目录）</div>');}
       else{
-        var per=100,start=st.page*per,items=st.entries.slice(start,start+per);
+        var per=100,start=st.page*per,items=st.entries.slice(start,start+per),pageFiles=items.filter(function(e){return !e.dir;});
         var head=document.createElement('div');head.className='phead';
-        var all=document.createElement('input');all.type='checkbox';all.title='全选/取消本页文件';
-        var files=st.entries.filter(function(e){return !e.dir;});
-        var pageFiles=items.filter(function(e){return !e.dir;});
+        var pageAll=document.createElement('input');pageAll.type='checkbox';pageAll.title='全选/取消全选本页文件';
         var pageSel=pageFiles.filter(function(e){return isPicked(c.guid,joinPath(st.path,e.name));}).length;
-        var allSel=files.filter(function(e){return isPicked(c.guid,joinPath(st.path,e.name));}).length;
-        all.checked=pageFiles.length>0&&pageSel===pageFiles.length;all.indeterminate=pageSel>0&&pageSel<pageFiles.length;
-        all.onchange=function(){var on=all.checked;pageFiles.forEach(function(e){setPicked(c.guid,joinPath(st.path,e.name),on);});syncPeerUI();};
-        head.appendChild(all);
+        pageAll.checked=pageFiles.length>0&&pageSel===pageFiles.length;pageAll.indeterminate=pageSel>0&&pageSel<pageFiles.length;
+        pageAll.onchange=function(){var on=pageAll.checked;pageFiles.forEach(function(e){setPicked(c.guid,joinPath(st.path,e.name),on);});syncPeerUI();};
+        head.appendChild(pageAll);
         var cnt=document.createElement('span');cnt.className='meta pcount';
-        cnt.textContent='本页 '+pageFiles.length+' 个文件 · 已选 '+allSel+(st.entries.length>per?(' / 共 '+st.entries.length+' 项'):'');
-        head.appendChild(cnt);
-        var pb=mkBtn('拉取已选',function(){pullSelected();},'把勾选文件逐个拉取到网关');pb.setAttribute('data-pullall','1');pb.disabled=!allSel;head.appendChild(pb);
+        cnt.textContent='本页 '+pageFiles.length+' 个文件 · 已选 '+selCount+(st.entries.length>per?(' / 共 '+st.entries.length+' 项'):'');head.appendChild(cnt);
+        var pullAll=mkBtn('拉取已选',function(){pullSelected();});pullAll.setAttribute('data-pullall','1');pullAll.disabled=!selCount;head.appendChild(pullAll);
         if(st.entries.length>per){
           var pages=Math.ceil(st.entries.length/per);
           var prev=mkBtn('‹ 上一页',function(){if(st.page>0){st.page--;renderPeers();}});prev.disabled=st.page<=0;head.appendChild(prev);
@@ -410,8 +628,8 @@ function renderPeers(){
         }
         body.appendChild(head);
         var list=document.createElement('div');
-        items.forEach(function(e,off){
-          var idx=start+off,rel=joinPath(st.path,e.name),key=keyOf(c.guid,rel);
+        items.forEach(function(e,offset){
+          var idx=start+offset,rel=joinPath(st.path,e.name),key=keyOf(c.guid,rel);
           var f=document.createElement('div');f.className='pfrow';f.setAttribute('data-key',key);
           if(!e.dir&&S.picked[key])f.classList.add('sel');
           if(e.dir){var sp=document.createElement('span');sp.className='spacer';f.appendChild(sp);}
@@ -423,13 +641,12 @@ function renderPeers(){
           }
           var n2=document.createElement('span');n2.className='nm'+(e.dir?' dir':'');
           n2.textContent=(e.dir?'📁 ':'📄 ')+baseName(e.name);
-          if(!e.dir&&(e.sha256||e.checksum))n2.title='校验值：'+(e.sha256||e.checksum);
           if(e.dir)n2.onclick=function(ev){ev.stopPropagation();loadPeerDir(c,c.guid,rel,st.root);};
           f.appendChild(n2);
           var sz=document.createElement('span');sz.className='size';sz.textContent=e.dir?'':fmt(e.size);f.appendChild(sz);
-          if(!e.dir){var stt=document.createElement('span');stt.className='pstatus';stt.setAttribute('data-status',key);
-            var info0=jobInfo(key);if(info0){stt.textContent=info0.text;stt.className='pstatus '+info0.state;}f.appendChild(stt);}
-          var acts=peerRowButtons(c,st,e,rel,key);while(acts.firstChild)f.appendChild(acts.firstChild);
+          if(!e.dir){var stat=document.createElement('span');stat.className='pstatus';stat.setAttribute('data-status',key);
+            var info0=jobInfo(key);if(info0){stat.textContent=info0.text;stat.className='pstatus '+info0.state;}f.appendChild(stat);}
+          f.appendChild(mkBtn(e.dir?'拉取目录':'拉取',function(){pullFromPeer(c,rel,e.dir,key);}));
           if(!e.dir)f.onclick=function(ev){if(ev.target.tagName==='BUTTON'||ev.target.tagName==='INPUT')return;selectRange(c,st,idx,ev);};
           list.appendChild(f);
         });
@@ -440,6 +657,26 @@ function renderPeers(){
     el.appendChild(box);
   });
   syncPeerUI();
+}
+function pullFromPeer(c,rel,isDir,key){
+  if(!isDir)return pullPeerFile(c,rel,key);
+  return pullPeerFolderToCurrent(c,rel,false).then(function(){
+    if(key)S.pullJobs[key]={id:-1};loadTasks();
+  });
+}
+function pullPeerFolderToCurrent(c,rel,isSync){
+  var out=[];
+  return listPeerAll(c,rel,'incoming',out,0,{n:0}).then(function(){
+    var chain=Promise.resolve();
+    out.forEach(function(f){
+      chain=chain.then(function(){
+        return post('/api/pull',{targetGuid:c.guid,sourcePath:f,
+          localName:joinPath(S.activePath,f),sync:!!isSync});
+      });
+    });
+    return chain;
+  }).then(function(){loadTasks();toast('已提交目录拉取到本客户端','ok');})
+    .catch(function(e){toast('目录拉取失败：'+e.message,'bad');});
 }
 function keyOf(guid,rel){return guid+'|'+rel;}
 function isPicked(guid,rel){return !!S.picked[keyOf(guid,rel)];}
@@ -490,13 +727,13 @@ function selectRange(c,st,idx,ev){
 $('btnClearSel').onclick=function(){S.picked={};S.pullJobs={};S.anchor=null;updatePickInfo();renderPeers();};
 
 /* ---------- 对端文件操作 ---------- */
-function localPullName(rel){return 'downloads/'+String(rel||'').replace(/^\/+/,'');}
+function localPullName(rel){return joinPath(S.activePath,baseName(rel));}
 function pullPeerFile(c,rel,key,sync){
   var body={targetGuid:c.guid,sourcePath:rel,localName:localPullName(rel)};
   if(sync)body.sync=true;
   return post('/api/pull',body).then(function(r){
     if(key)S.pullJobs[key]={id:r.taskId};
-    toast('已开始'+(sync?'同步':'拉取')+'：'+baseName(rel),'ok');loadTasks();syncPeerUI();return r;
+    loadTasks();syncPeerUI();return r;
   }).catch(function(e){
     if(key)S.pullJobs[key]={id:-1,error:e.message};
     toast((sync?'同步':'拉取')+'失败：'+e.message,'bad');syncPeerUI();
@@ -514,48 +751,27 @@ function pullSelected(){
   });
   chain.then(function(){loadTasks();syncPeerUI();toast('已提交 '+keys.length+' 个拉取任务'+(failed?('，失败 '+failed):''),failed?'warn':'ok');});
 }
-function waitTask(id,timeout){
-  var limit=timeout||30000,start=Date.now();
-  function step(){
-    return api('/api/tasks?id='+encodeURIComponent(id)).then(function(d){
-      var t=(d.tasks||[])[0];
-      if(t&&t.status==='completed')return t;
-      if(t&&(t.status==='failed'||t.status==='cancelled'))throw new Error(t.error||t.status);
-      if(Date.now()-start>limit)throw new Error('任务等待超时');
-      return new Promise(function(r){setTimeout(r,500);}).then(step);
-    });
-  }
-  return step();
-}
 function downloadVia(url,name){
-  var a=document.createElement('a');a.href=url;a.download=name||baseName(url);
-  document.body.appendChild(a);a.click();a.remove();
+  var label=name||baseName(url),ui=progressToast('下载 · '+label);
+  var x=new XMLHttpRequest();x.open('GET',url,true);x.responseType='blob';
+  x.onprogress=function(e){
+    if(e.lengthComputable)ui.set(e.loaded,e.total,'下载 '+fmt(e.loaded)+' / '+fmt(e.total));
+    else ui.stat.textContent='下载 '+fmt(e.loaded);
+  };
+  x.onload=function(){
+    if(x.status===401||x.status===403){location.replace('/login');return;}
+    if(x.status!==200){var msg='';try{msg=(JSON.parse(x.responseText||'{}')||{}).error||'';}catch(e){}
+      ui.fail(msg||('下载失败：HTTP '+x.status));return;}
+    var blob=x.response,href=URL.createObjectURL(blob),a=document.createElement('a');
+    a.href=href;a.download=label;document.body.appendChild(a);a.click();a.remove();
+    ui.done('完成 · '+fmt(blob.size));setTimeout(function(){URL.revokeObjectURL(href);},1000);
+  };
+  x.onerror=function(){ui.fail('网络错误');};
+  x.send();
 }
 /* /api/download 支持 root/path；同时带 name 兼容当前按 name 取 incoming 相对路径的网关 */
 function downloadFromGateway(path,name){
   downloadVia('/api/download?'+query({root:'incoming',path:path,name:path}),name||baseName(path));
-}
-function peerDownload(c,rel){
-  toast('正在拉取到网关：'+baseName(rel));
-  post('/api/pull',{targetGuid:c.guid,sourcePath:rel,localName:localPullName(rel)}).then(function(r){
-    return waitTask(r.taskId).then(function(){downloadFromGateway(localPullName(rel),baseName(rel));toast('已开始下载：'+baseName(rel),'ok');loadTasks();});
-  }).catch(function(e){toast('下载失败：'+e.message,'bad');loadTasks();});
-}
-function peerPush(c,rel){
-  var target=S.pushTarget;
-  if(!target){toast('请先在左上方选择中转目标客户端','warn');return;}
-  if(target===c.guid){toast('目标客户端与来源客户端相同','warn');return;}
-  var name=baseName(rel);
-  var remote=prompt('目标客户端保存路径（相对其 incomingDirectory）','received/'+name);
-  if(!remote)return;
-  var staged='relay/'+Date.now()+'-'+name;
-  toast('中转推送：先拉取到网关…');
-  post('/api/pull',{targetGuid:c.guid,sourcePath:rel,localName:staged}).then(function(r){
-    return waitTask(r.taskId).then(function(){
-      return post('/api/push-local',{targetGuid:target,root:'incoming',path:staged,remotePath:remote});
-    });
-  }).then(function(){toast('已开始推送：'+name,'ok');loadTasks();loadReceived();})
-    .catch(function(e){toast('中转推送失败：'+e.message,'bad');loadTasks();});
 }
 function listPeerAll(c,path,root,out,depth,guard){
   depth=depth||0;guard=guard||{n:0};
@@ -572,132 +788,21 @@ function listPeerAll(c,path,root,out,depth,guard){
     return chain;
   });
 }
-function pullPeerFolder(c,rel,isSync){
-  var st=peerState(c.guid),root=st.root;
-  toast('正在遍历目录：'+baseName(rel));
-  listPeerAll(c,rel,root,[],0,{n:0}).then(function(files){
-    if(!files.length){toast('目录内没有可拉取的文件','warn');return;}
-    var chain=Promise.resolve(),ok=0,failed=0;
-    files.forEach(function(f){
-      chain=chain.then(function(){
-        return post('/api/pull',{targetGuid:c.guid,sourcePath:f,localName:localPullName(f)})
-          .then(function(){ok++;}).catch(function(){failed++;});
-      });
-    });
-    chain.then(function(){loadTasks();loadReceived();
-      toast((isSync?'同步':'拉取')+'文件夹已提交：'+ok+' 个文件'+(failed?('，失败 '+failed):''),failed?'warn':'ok');
-    });
-  }).catch(function(e){toast('遍历目录失败：'+e.message,'bad');});
-}
 /* 远程目录操作：网关新增 /api/peer/fs/{mkdir,delete,rmdir}，统一使用 incoming 根目录 */
 function peerFs(action,c,path){
   return post('/api/peer/fs/'+action,{guid:c.guid,root:'incoming',path:path});
 }
-/* checksum 能力预留：优先读取树条目自带的校验值，否则查询网关校验接口 */
-function peerChecksum(c,rel,entry){
-  var local=entry&&(entry.sha256||entry.checksum);
-  if(local){toast('校验值 '+baseName(rel)+'：'+local,'ok');return Promise.resolve(local);}
-  return api('/api/peer/checksum?'+query({guid:c.guid,path:rel,root:'incoming'}))
-    .then(function(d){var v=d.sha256||d.checksum||'-';toast('校验值 '+baseName(rel)+'：'+v,'ok');return v;})
-    .catch(function(){toast('该网关版本暂未提供校验查询；底层 checksum 就绪后可显示','warn');});
-}
-function peerDelete(c,rel,isDir){
-  var st=peerState(c.guid);
-  if(!confirm((isDir?'递归删除对端目录 ':'删除对端文件 ')+baseName(rel)+' ？该操作不可恢复。'))return;
-  peerFs(isDir?'rmdir':'delete',c,rel)
-    .then(function(){toast('已删除：'+baseName(rel),'ok');loadPeerDir(c,c.guid,st.path,st.root);})
-    .catch(function(e){toast('远程删除失败：'+e.message,'bad');});
-}
-function peerMkdir(c,parentRel){
-  var name=prompt('在对端新建子目录名称');if(!name)return;
-  var st=peerState(c.guid),path=joinPath(parentRel,name);
-  peerFs('mkdir',c,path)
-    .then(function(){toast('已新建目录：'+path,'ok');loadPeerDir(c,c.guid,st.path,st.root);})
-    .catch(function(e){toast('远程新建目录失败：'+e.message,'bad');});
-}
-var peerUploadInput=document.createElement('input');peerUploadInput.type='file';peerUploadInput.multiple=true;peerUploadInput.style.display='none';document.body.appendChild(peerUploadInput);
-function peerUploadPick(c,root,dir){
-  peerUploadInput.onchange=function(ev){
-    var files=Array.prototype.slice.call(ev.target.files||[]);ev.target.value='';
-    if(!files.length)return;
-    var chain=Promise.resolve();
-    files.forEach(function(f){chain=chain.then(function(){return pushBrowserFile(f,c.guid,joinPath(dir||'',f.name));});});
-    chain.then(function(){loadPeerDir(c,c.guid,dir||'',root);toast('已提交 '+files.length+' 个上传到客户端','ok');loadTasks();});
-  };
-  peerUploadInput.click();
-}
-/* 浏览器上传文件到客户端目录：分片上传到网关 outgoing，再 /api/push-local 中转 */
-function pushBrowserFile(file,guid,remotePath){
-  toast('上传到客户端：'+file.name);
-  var ui=addUploadRow(file.name+' → 客户端');
-  return uploadFile(file,ui,'outgoing','').then(function(){
-    return post('/api/push-local',{targetGuid:guid,root:'outgoing',path:file.name,remotePath:remotePath});
-  });
-}
-
-/* ---------- 网关本地文件区 ---------- */
-function openLocalDir(path){S.cwd=path||'';loadLocalTree();}
-function loadLocalTree(){
-  $('crumb').textContent='/'+S.cwd;
-  return api('/api/tree?'+query({root:S.root,path:S.cwd})).then(function(d){
-    S.entries=d.entries||[];renderLocalFiles();
-  }).catch(function(e){
-    S.entries=[];$('files').innerHTML='<tr><td colspan="4" class="empty">加载失败：'+esc(e.message)+'</td></tr>';
-  });
-}
-function renderLocalFiles(){
-  var tb=$('files');tb.innerHTML='';
-  if(!S.entries.length){tb.innerHTML='<tr><td colspan="4" class="empty">（空目录）</td></tr>';return;}
-  S.entries.forEach(function(e){
-    var tr=document.createElement('tr'),rel=joinPath(S.cwd,e.name);
-    var td=document.createElement('td');td.className='name';
-    var a=document.createElement('a');a.textContent=(e.dir?'📁 ':'📄 ')+e.name;
-    if(e.dir)a.className='dir';a.onclick=function(){openLocalDir(rel);};
-    td.appendChild(a);
-    var sz=document.createElement('td');sz.className='size';sz.textContent=e.dir?'-':fmt(e.size);
-    var mt=document.createElement('td');mt.className='size';mt.textContent=mtime(e.mtime);
-    var ops=document.createElement('td');ops.className='ops';
-    if(!e.dir){
-      ops.appendChild(mkBtn('下载',function(){downloadLocal(rel);}));
-      ops.appendChild(mkBtn('推送',function(){pushLocal(rel);},'推送给顶部选中的目标客户端'));
-      ops.appendChild(mkBtn('预览',function(){previewLocal(rel);}));
-    }
-    ops.appendChild(mkBtn('删除',function(){deleteLocal(rel,e.dir);}));
-    tr.appendChild(td);tr.appendChild(sz);tr.appendChild(mt);tr.appendChild(ops);tb.appendChild(tr);
-  });
-}
-function previewLocal(path){
-  api('/api/preview?'+query({root:S.root,path:path})).then(function(d){
-    var box=$('preview');box.style.display='block';
-    if(d.kind==='text'){box.innerHTML='<h3>'+esc(path)+' · '+fmt(d.size)+'</h3><pre></pre>';box.querySelector('pre').textContent=d.text;}
-    else if(d.kind==='image'){box.innerHTML='<h3>'+esc(path)+'</h3><img alt="preview">';box.querySelector('img').src='/raw?'+query({root:S.root,path:path});}
-    else{box.innerHTML='<h3>'+esc(path)+'</h3><div class="meta">该类型暂不支持在线预览，可下载后查看。</div>';}
-  }).catch(function(e){toast('预览失败：'+e.message,'bad');});
-}
-function downloadLocal(path){
-  if(S.root==='incoming'){downloadFromGateway(path,baseName(path));return;}
-  downloadVia('/download?'+query({root:S.root,path:path}),baseName(path));
-}
-function pushLocal(path){
-  if(!S.pushTarget){toast('请先在左上方选择中转目标客户端','warn');return;}
-  post('/api/push-local',{targetGuid:S.pushTarget,root:S.root,path:path,remotePath:'received/'+baseName(path)})
-    .then(function(){toast('已开始推送：'+baseName(path),'ok');loadTasks();})
-    .catch(function(e){toast('推送失败：'+e.message,'bad');});
-}
-function deleteLocal(path,isDir){
-  if(!confirm((isDir?'递归删除目录 ':'删除文件 ')+baseName(path)+' ？'))return;
-  post('/api/fs/delete',{root:S.root,path:path,recursive:!!isDir})
-    .then(function(){toast('已删除：'+baseName(path),'ok');loadLocalTree();})
-    .catch(function(e){toast('删除失败：'+e.message,'bad');});
-}
-$('rootSel').onchange=function(){S.root=this.value;S.cwd='';loadLocalTree();};
-$('btnUp').onclick=function(){openLocalDir(parentPath(S.cwd));};
-$('btnRefreshFiles').onclick=function(){loadLocalTree().catch(function(){});};
+$('btnUpDir').onclick=function(){S.activePath=parentPath(S.activePath);loadActiveFiles().catch(function(){});};
+$('btnRootDir').onclick=function(){S.activePath='';loadActiveFiles().catch(function(){});};
+$('btnRefreshFiles').onclick=function(){loadActiveFiles().catch(function(){});};
 $('btnMkdir').onclick=function(){
-  var name=prompt('新文件夹名称');if(!name)return;
-  post('/api/fs/mkdir',{root:S.root,path:joinPath(S.cwd,name)})
-    .then(function(){toast('已新建目录：'+name,'ok');loadLocalTree();})
-    .catch(function(e){toast('新建目录失败：'+e.message,'bad');});
+  var c=activeClient();if(!c){toast('未找到本客户端','warn');return;}
+  uiPrompt('新建文件夹','文件夹名称','','例如 photos').then(function(name){
+    if(!name)return;
+    return peerFs('mkdir',c,joinPath(S.activePath,name))
+      .then(function(){toast('已新建目录：'+name,'ok');loadActiveFiles();})
+      .catch(function(e){toast('新建目录失败：'+e.message,'bad');});
+  });
 };
 
 /* ---------- 分片上传 + 断点续传（localStorage） ---------- */
@@ -721,13 +826,7 @@ function renderPending(){
     box.appendChild(d);
   });
 }
-function addUploadRow(name){
-  var d=document.createElement('div');d.className='upload';
-  d.innerHTML='<div style="display:flex;gap:8px"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><span class="size">等待</span></div><div class="bar"><i></i></div>';
-  d.querySelector('span').textContent=name;
-  $('uploads').appendChild(d);
-  return {el:d,stat:d.querySelector('.size'),fill:d.querySelector('.bar>i')};
-}
+function addUploadRow(name){return progressToast('上传 · '+name); }
 function uploadStatus(root,dir,name){
   var url='/api/upload/status?'+query({root:root,dir:dir,name:name});
   return new Promise(function(res,rej){var x=new XMLHttpRequest();x.open('GET',url);
@@ -750,20 +849,17 @@ function uploadChunk(root,dir,name,file,offset,total,onProgress){
 }
 function uploadFile(file,ui,root,dir){
   if(root===undefined||root===null)root=S.root;
-  if(dir===undefined||dir===null)dir=S.cwd;
+  if(dir===undefined||dir===null)dir=S.activePath;
   var name=file.name,total=file.size,offset=0,at=Date.now(),last=0,speed=0;
-  function paint(label){var p=total>0?Math.min(100,offset*100/total):100;ui.fill.style.width=p.toFixed(1)+'%';
-    ui.stat.textContent=label||('上传 '+p.toFixed(0)+'% · '+fmt(offset)+'/'+fmt(total)+(speed>1?' · '+fmt(speed)+'/s':''));}
+  function paint(label){ui.set(offset,total,label||('上传 '+fmt(offset)+'/'+fmt(total)+(speed>1?' · '+fmt(speed)+'/s':'')));}
   function chunk(attempt){
     return uploadChunk(root,dir,name,file,offset,total,function(loaded){
       var now=Date.now(),dt=(now-at)/1000;
       if(dt>0.4){var inst=(loaded-last)/dt;if(inst>0)speed=speed>0?speed*0.6+inst*0.4:inst;at=now;last=loaded;}
-      var p=total>0?Math.min(100,(offset+loaded)*100/total):100;
-      ui.fill.style.width=p.toFixed(1)+'%';
-      ui.stat.textContent='上传 '+p.toFixed(0)+'% · '+fmt(offset+loaded)+'/'+fmt(total)+(speed>1?' · '+fmt(speed)+'/s':'');
+      ui.set(offset+loaded,total,'上传 '+fmt(offset+loaded)+'/'+fmt(total)+(speed>1?' · '+fmt(speed)+'/s':''));
     }).then(function(body){
       offset=typeof body.offset==='number'?body.offset:Math.min(offset+CHUNK,total);at=Date.now();last=0;
-      if(body.complete||offset>=total){paint('完成 · '+fmt(total));dropPending(file,root,dir);return;}
+      if(body.complete||offset>=total){paint('完成 · '+fmt(total));ui.done('完成 · '+fmt(total));dropPending(file,root,dir);return;}
       upsertPending(file,root,dir,offset);return chunk(0);
     }).catch(function(err){
       if(typeof err.offset==='number'&&err.offset!==offset&&err.offset<=total){offset=err.offset;upsertPending(file,root,dir,offset);return chunk(0);}
@@ -772,7 +868,7 @@ function uploadFile(file,ui,root,dir){
     });
   }
   return uploadStatus(root,dir,name).then(function(st){
-    if(st.complete&&st.size===total){paint('已存在 · 跳过');dropPending(file,root,dir);return;}
+    if(st.complete&&st.size===total){paint('已存在 · 跳过');ui.done('已存在 · 跳过');dropPending(file,root,dir);return;}
     offset=Math.min(st.offset||0,total);
     if(offset>0){upsertPending(file,root,dir,offset);paint('续传 '+fmt(offset)+'/'+fmt(total));}
     return chunk(0);
@@ -780,47 +876,25 @@ function uploadFile(file,ui,root,dir){
 }
 $('fileInput').onchange=function(ev){
   var files=Array.prototype.slice.call(ev.target.files||[]);if(!files.length)return;
-  var root=S.root,dir=S.cwd,chain=Promise.resolve();
+  var root=S.root,dir=S.activePath,chain=Promise.resolve();
   files.forEach(function(f){var ui=addUploadRow(f.name),p=null;
     if(S.resumeMatch&&S.resumeMatch.name===f.name&&S.resumeMatch.size===f.size&&S.resumeMatch.last===f.lastModified)p=S.resumeMatch;
     if(!p)p=pendingOf(f,root,dir);
     S.resumeMatch=null;
     var r=p?p.root:root,d=p?p.dir:dir;
-    chain=chain.then(function(){return uploadFile(f,ui,r,d).catch(function(err){ui.fill.style.width='0%';
-      ui.stat.textContent='已暂停（可续传）：'+(err&&err.message?err.message:'失败');toast('上传暂停：'+f.name,'warn');});});
+    chain=chain.then(function(){return uploadFile(f,ui,r,d).catch(function(err){
+      ui.fail('已暂停（可续传）：'+(err&&err.message?err.message:'失败'));});});
   });
-  chain.then(function(){ev.target.value='';loadLocalTree();loadReceived();loadTasks();});
+  chain.then(function(){ev.target.value='';loadActiveFiles();loadTasks();});
 };
 $('btnUpload').onclick=function(){$('fileInput').click();};
-
-/* ---------- 已接收文件 ---------- */
-function loadReceived(){
-  return api('/api/files').then(function(d){
-    S.received=d.files||[];
-    var box=$('received');box.innerHTML='';
-    $('recvCount').textContent=S.received.length+' 个';
-    if(!S.received.length){box.innerHTML='<div class="empty">暂无已接收文件</div>';return;}
-    S.received.slice(0,100).forEach(function(f){
-      var row=document.createElement('div');row.className='recvrow';
-      var nm=document.createElement('span');nm.className='nm';nm.textContent=f.name;row.appendChild(nm);
-      var sz=document.createElement('span');sz.className='size';sz.textContent=fmt(f.size);row.appendChild(sz);
-      row.appendChild(mkBtn('下载',function(){downloadFromGateway(f.name,f.name.split('/').pop());}));
-      row.appendChild(mkBtn('推送',function(){
-        if(!S.pushTarget){toast('请先在左上方选择中转目标客户端','warn');return;}
-        post('/api/push-local',{targetGuid:S.pushTarget,root:'incoming',path:f.name,remotePath:'received/'+baseName(f.name)})
-          .then(function(){toast('已开始推送：'+baseName(f.name),'ok');loadTasks();})
-          .catch(function(e){toast('推送失败：'+e.message,'bad');});
-      },'推送给顶部选中的目标客户端'));
-      box.appendChild(row);
-    });
-  }).catch(function(e){$('received').innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>';});
-}
-$('btnRefreshReceived').onclick=function(){loadReceived();};
 
 /* ---------- 任务抽屉与浮动提示 ---------- */
 function loadTasks(){
   return api('/api/tasks').then(function(d){
-    S.tasks=d.tasks||[];renderTasks();syncTaskToasts();
+    S.tasks=d.tasks||[];
+    if(!S.tasksSeeded){S.tasks.forEach(function(t){S.seenTasks[t.id]=true;});S.tasksSeeded=true;}
+    renderTasks();syncTaskToasts();
     var active=S.tasks.filter(function(t){return t.status==='queued'||t.status==='uploading'||t.status==='transferring';}).length;
     var b=$('taskBadge');b.textContent=active;b.className='badge'+(active>0?' hot':'');
     $('drawerStat').textContent=active?('进行中 '+active+' / 共 '+S.tasks.length):('共 '+S.tasks.length+' 条');
@@ -864,9 +938,10 @@ function syncTaskToasts(){
     var active=t.status==='queued'||t.status==='uploading'||t.status==='transferring';
     var bad=t.status==='failed'||t.status==='cancelled';
     if(!active&&!bad&&t.status!=='completed')return;
-    if(t.status==='completed'&&!S.seenTasks[t.id])return;
-    current[t.id]=true;S.seenTasks[t.id]=true;
+    current[t.id]=true;
     var rec=S.taskToasts[t.id];
+    if(!rec&&(bad||t.status==='completed')&&S.seenTasks[t.id])return;
+    S.seenTasks[t.id]=true;
     if(!rec){var el=document.createElement('div');el.className='toast';
       el.innerHTML='<div class="tt"><b></b><span class="pct"></span></div><div class="tbar"><i></i></div><div class="tsub"></div><div class="tacts"></div>';
       var det=document.createElement('button');det.className='mini';det.textContent='详情';det.onclick=function(){setDrawer(true);};
@@ -875,11 +950,19 @@ function syncTaskToasts(){
       $('toasts').appendChild(el);rec={el:el,created:Date.now()};S.taskToasts[t.id]=rec;
       while($('toasts').children.length>5)$('toasts').removeChild($('toasts').firstChild);}
     var pct=t.total>0?Math.min(100,t.transferred*100/t.total):(t.status==='completed'?100:0);
+    var extras=[];
+    if(t.resumed||t.resume)extras.push('断点续传');
+    if(t.checksumOk===true)extras.push('校验通过');
+    if(t.checksumOk===false)extras.push('校验失败');
+    if(t.sha256||t.checksum)extras.push('SHA-256 '+String(t.sha256||t.checksum).slice(0,12)+'…');
+    var detail=fmt(t.transferred||0)+' / '+fmt(t.total||0)+(t.speedBps>0?(' · '+fmt(t.speedBps)+'/s'):'');
+    if(t.targetGuid)detail+=' · '+t.targetGuid;
+    if(extras.length)detail+=' · '+extras.join(' · ');
     rec.el.className='toast '+(bad?'bad':t.status==='completed'?'ok':'');
-    rec.el.querySelector('b').textContent=(t.direction==='push'?'推送':'拉取')+' · '+baseName(t.remotePath||'');
+    rec.el.querySelector('b').textContent=(t.direction==='push'?'推送':'拉取')+' · '+baseName(t.remotePath||t.localPath||'');
     rec.el.querySelector('.pct').textContent=t.status==='completed'?'完成':(bad?'失败':pct.toFixed(0)+'%');
     rec.el.querySelector('.tbar>i').style.width=pct.toFixed(1)+'%';
-    rec.el.querySelector('.tsub').textContent=t.status==='completed'?('成功 '+fmt(t.total)):(bad?(t.error||t.status):(t.status));
+    rec.el.querySelector('.tsub').textContent=t.status==='completed'?('成功 '+fmt(t.total||0)+(extras.length?(' · '+extras.join(' · ')):'')):(bad?(t.error||t.status):(t.status+' · '+detail));
     if(t.status==='completed'&&Date.now()-rec.created>4000){if(rec.el.parentNode)rec.el.parentNode.removeChild(rec.el);delete S.taskToasts[t.id];delete current[t.id];}
   });
   Object.keys(S.taskToasts).forEach(function(id){if(!current[id]){var rec=S.taskToasts[id];if(rec.el.parentNode)rec.el.parentNode.removeChild(rec.el);delete S.taskToasts[id];}});
@@ -928,65 +1011,24 @@ $('btnLogClear').onclick=function(){S.logs=[];renderLogs();};
 $('logList').onscroll=function(){var b=this,atBottom=b.scrollHeight-b.scrollTop-b.clientHeight<24;
   if($('logAuto').checked!==atBottom)$('logAuto').checked=atBottom;};
 
-/* ---------- 设置抽屉：按 schema 渲染 /api/config ---------- */
 function loadConfig(){
   return api('/api/config').then(function(d){
     S.config=d;
+    updateSelfCard();
     if(Number(d.uploadChunkSize)>=64*1024)CHUNK=Number(d.uploadChunkSize);
-    if(!d.schema)return api('/api/config.schema').then(function(x){S.config.schema=x.schema||x.fields||[];}).catch(function(){S.config.schema=[];});
-  }).then(function(){
-    renderConfigForm();
+    return loadActiveFiles();
   }).catch(function(e){toast('读取配置失败：'+e.message,'bad');});
 }
-function configInput(f){
-  var v=S.config[f.key],key=esc(f.key);
-  if(f.type==='bool')return '<input type="checkbox" data-config-key="'+key+'"'+(v?' checked':'')+'>';
-  if(f.type==='password')return '<input type="password" data-config-key="'+key+'" value="" placeholder="'+(S.config.passwordConfigured?'已设置，留空保持不变':'未设置')+'">';
-  var t=(f.type==='int'||f.type==='port'||f.type==='bytes')?'number':'text';
-  return '<input type="'+t+'" data-config-key="'+key+'" value="'+esc(v==null?f.default:v)+'">';
-}
-function renderConfigForm(){
-  var schema=S.config&&S.config.schema||[],groups={},order=[];
-  schema.forEach(function(f){if(!groups[f.group]){groups[f.group]=[];order.push(f.group);}groups[f.group].push(f);});
-  var box=$('configForm');box.innerHTML='';box.dataset.init='1';
-  $('configPath').textContent=S.config&&S.config.configPath?('保存至 '+S.config.configPath):'';
-  order.forEach(function(g){
-    var sec=document.createElement('div');sec.className='config-group';
-    sec.innerHTML='<h3 style="font-size:13px;margin:0 0 6px">'+esc(g)+'</h3><div class="config-grid">'
-      +groups[g].map(function(f){return '<div class="config-field"><label>'+esc(f.label)+'</label>'+configInput(f)
-        +'<div class="hint">'+esc(f.hint||'')+(f.restartRequired?' · 需重启':'')+'</div></div>';}).join('')+'</div>';
-    box.appendChild(sec);
-  });
-  if(!order.length)box.innerHTML='<div class="meta">配置 schema 为空</div>';
-}
-function collectConfig(){
-  var body={};$('configForm').querySelectorAll('[data-config-key]').forEach(function(el){
-    var k=el.dataset.configKey;
-    if(el.type==='checkbox')body[k]=el.checked;
-    else if(el.type==='number')body[k]=Number(el.value);
-    else if(el.value!=='')body[k]=el.value;
-  });return body;
-}
-function saveConfig(){
-  post('/api/config',collectConfig()).then(function(){return loadConfig();})
-    .then(function(){renderConfigForm();toast('配置已保存，重启进程后完全生效','ok');})
-    .catch(function(e){toast('保存配置失败：'+e.message,'bad');});
-}
-function setSettingsOpen(open){$('settingsDrawer').classList.toggle('open',!!open);if(open&&S.config)renderConfigForm();}
-$('btnSettings').onclick=function(){setSettingsOpen(true);};
-$('btnSettingsClose').onclick=function(){setSettingsOpen(false);};
-$('configSaveBtn').onclick=saveConfig;
-$('configResetBtn').onclick=function(){renderConfigForm();};
 
 /* ---------- 启动与轮询 ---------- */
-$('btnRefresh').onclick=function(){loadClients();loadLocalTree();loadReceived();loadTasks();loadLogs();};
+$('btnRefresh').onclick=function(){loadClients();loadActiveFiles();loadTasks();loadLogs();};
 $('btnRefreshPeers').onclick=function(){loadClients();};
-function refreshAll(){loadConfig();loadGroupInfo();loadClients();loadLocalTree();loadReceived();loadTasks();loadLogs();}
-loadPending();renderPending();loadClients();refreshAll();setLogsOpen(window.innerWidth>1000);
+function refreshAll(){loadConfig();loadGroupInfo();loadClients();loadActiveFiles();loadTasks();loadLogs();}
+loadPending();renderPending();updateSelfCard();loadClients();refreshAll();setLogsOpen(window.innerWidth>1000);
 setInterval(function(){$('clock').textContent=new Date().toLocaleTimeString();},1000);
 setInterval(function(){loadClients().catch(function(){});},4000);
 setInterval(function(){loadGroupInfo().catch(function(){});},10000);
 setInterval(function(){loadTasks().catch(function(){});},2500);
 setInterval(function(){loadLogs().catch(function(){});},1500);
-setInterval(function(){if(!Object.keys(S.uploads).length&&!document.hidden)loadLocalTree().catch(function(){});},4000);
+setInterval(function(){if(!document.hidden)loadActiveFiles().catch(function(){});},4000);
 </script></body></html>

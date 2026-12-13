@@ -11,6 +11,7 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -154,9 +155,9 @@ struct WebGatewayConfig {
     QString demoPeerName = QStringLiteral("Web Demo Peer");
     QString incomingDirectory = QStringLiteral("web-incoming");
     QString outgoingDirectory = QStringLiteral("web-outgoing");
-    QString peerIncomingDirectory = QStringLiteral("web-peer-incoming");
-    QString peerOutgoingDirectory = QStringLiteral("web-peer-outgoing");
-    QString peerRoot = QStringLiteral("web-peer-root");
+    QString peerIncomingDirectory = QStringLiteral("rootfile");
+    QString peerOutgoingDirectory = QStringLiteral("rootfile");
+    QString peerRoot = QStringLiteral("rootfile");
     quint32 fileChunkSize = 64u * 1024u;
     bool fileOverwrite = true;
     bool fileResume = true;
@@ -1436,11 +1437,14 @@ private:
         bool totalOk = false;
         const qint64 offset = query.queryItemValue(QStringLiteral("offset"), QUrl::FullyDecoded).toLongLong(&offsetOk);
         const qint64 total = query.queryItemValue(QStringLiteral("total"), QUrl::FullyDecoded).toLongLong(&totalOk);
+        const bool emptyUpload = offsetOk && totalOk && offset == 0 && total == 0 &&
+            state->contentLength == 0;
         QString error;
         const QString directory = resolveDirPath(root, dir, &error);
         if (!error.isEmpty() || name.isEmpty() || !offsetOk || !totalOk ||
-            offset < 0 || total <= 0 || offset > total ||
-            state->contentLength <= 0 || offset + state->contentLength > total) {
+            offset < 0 || offset > total ||
+            (!emptyUpload && (total <= 0 || state->contentLength <= 0)) ||
+            offset + state->contentLength > total) {
             sendError(state, 400, QStringLiteral("root, dir, name, offset, total and Content-Length are required"));
             return;
         }
@@ -1449,6 +1453,27 @@ private:
             return;
         }
         const QString finalPath = QDir(directory).filePath(name);
+        if (emptyUpload) {
+            if (QFileInfo::exists(finalPath) && !QFile::remove(finalPath)) {
+                sendError(state, 500, QStringLiteral("cannot replace existing file"));
+                return;
+            }
+            QFile emptyFile(finalPath);
+            if (!emptyFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                sendError(state, 500, QStringLiteral("cannot create empty file"));
+                return;
+            }
+            emptyFile.close();
+            clearExecutablePermissions(finalPath);
+            appendLog(QStringLiteral("info"), QStringLiteral("upload"),
+                      QStringLiteral("上传完成（空文件）：%1/%2").arg(root, dir));
+            sendJson(state, QJsonObject{{QStringLiteral("ok"), true},
+                                        {QStringLiteral("name"), name},
+                                        {QStringLiteral("size"), 0},
+                                        {QStringLiteral("offset"), 0},
+                                        {QStringLiteral("complete"), true}});
+            return;
+        }
         const QString partPath = finalPath + QStringLiteral(".part");
         const qint64 existing = QFileInfo::exists(partPath) ? QFileInfo(partPath).size() : 0;
         if (offset != existing) {
@@ -1841,9 +1866,45 @@ private:
         }
         for (const QString& key : expired) {
             sessions_.remove(key);
+            sessionClients_.remove(key);
         }
         sessions_.insert(token, now + 12 * 60 * 60 * 1000LL);
         return token;
+    }
+
+    void authorizeClientForToken(const QString& token,
+                                 const QString& guid) const {
+        if (token.isEmpty() || guid.isEmpty()) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(sessionsMutex_);
+        QStringList authorized = sessionClients_.value(token);
+        if (!authorized.contains(guid)) {
+            authorized.append(guid);
+            sessionClients_.insert(token, authorized);
+        }
+    }
+
+    void authorizeClientForSession(const ConnectionPtr& state,
+                                   const QString& guid) const {
+        authorizeClientForToken(sessionToken(state), guid);
+    }
+
+    bool isClientAuthorized(const ConnectionPtr& state,
+                            const QString& guid) const {
+        if (guid.isEmpty() || !isAuthenticated(state)) {
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(sessionsMutex_);
+        return sessionClients_.value(sessionToken(state)).contains(guid);
+    }
+
+    bool requireClientAuth(const ConnectionPtr& state, const QString& guid) {
+        if (guid.isEmpty() || isClientAuthorized(state, guid)) {
+            return true;
+        }
+        sendError(state, 403, QStringLiteral("请先使用该客户端账号登录"));
+        return false;
     }
 
     void handleRequest(const ConnectionPtr& state) {
@@ -1854,6 +1915,14 @@ private:
         if (state->method == QLatin1String("GET") &&
             (path == QLatin1String("/login") || path == QLatin1String("/login.html"))) {
             sendLoginPage(state);
+            return;
+        }
+        // Browser navigation to the console page should land on the login page
+        // instead of showing a raw 401 JSON body when the session is absent.
+        if (!isAuthenticated(state) && state->method == QLatin1String("GET") &&
+            (path == QLatin1String("/") || path == QLatin1String("/index.html"))) {
+            sendBytes(state, 302, QStringLiteral("text/plain; charset=utf-8"),
+                      QByteArray(), "Location: /login\r\n");
             return;
         }
         if (state->method == QLatin1String("GET") && path == QLatin1String("/api/session")) {
@@ -1889,8 +1958,70 @@ private:
                      200, cookie);
             return;
         }
+        if (state->method == QLatin1String("POST") &&
+            path == QLatin1String("/api/client-login")) {
+            QString error;
+            const QJsonObject body = parseBody(state, &error);
+            if (!error.isEmpty()) {
+                sendError(state, 400, error);
+                return;
+            }
+            const std::string account =
+                body.value(QStringLiteral("account")).toString().toStdString();
+            const std::string password =
+                body.value(QStringLiteral("password")).toString().toStdString();
+            const std::string guid =
+                body.value(QStringLiteral("guid")).toString().toStdString();
+            ClientAccountInfo info;
+            const auto result = admin_.authenticateClient(account, password, guid, &info);
+            if (!result.ok()) {
+                sendError(state, 401, QString::fromStdString(result.message));
+                return;
+            }
+            const QString clientGuid = QString::fromStdString(info.guid);
+            if (!isTargetKnown(clientGuid)) {
+                sendError(state, 403, QStringLiteral("客户端不属于当前分组或不在线"));
+                return;
+            }
+            const QString token = issueSession();
+            authorizeClientForToken(token, clientGuid);
+            authorizeClientForToken(token, gatewayGuid_);
+            const QByteArray cookie =
+                "Set-Cookie: sp_session=" + token.toUtf8() +
+                "; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200";
+            sendJson(state, QJsonObject{{QStringLiteral("ok"), true},
+                                        {QStringLiteral("authenticated"), true},
+                                        {QStringLiteral("guid"), clientGuid},
+                                        {QStringLiteral("displayName"),
+                                         QString::fromStdString(info.displayName)}},
+                     200, cookie);
+            return;
+        }
         if (!isAuthenticated(state)) {
             sendError(state, 401, QStringLiteral("请先登录"));
+            return;
+        }
+
+        const bool needsClientLogin =
+            (state->method == QLatin1String("GET") &&
+             (path == QLatin1String("/api/peer/tree") ||
+              path == QLatin1String("/api/peer/checksum"))) ||
+            (state->method == QLatin1String("POST") &&
+             (path.startsWith(QLatin1String("/api/peer/fs/")) ||
+              path == QLatin1String("/api/peer/sync") ||
+              path == QLatin1String("/api/pull") ||
+              path == QLatin1String("/api/push-local"))) ||
+            path == QLatin1String("/upload") ||
+            path == QLatin1String("/api/upload/status") ||
+            path == QLatin1String("/api/download") ||
+            path == QLatin1String("/api/file") ||
+            path == QLatin1String("/api/fs/rename") ||
+            path == QLatin1String("/api/fs/delete") ||
+            path == QLatin1String("/api/fs/mkdir") ||
+            path == QLatin1String("/download") ||
+            path == QLatin1String("/raw");
+        if (needsClientLogin &&
+            !requireClientAuth(state, gatewayGuid_)) {
             return;
         }
 
@@ -2321,33 +2452,67 @@ private:
     }
 
     void sendLoginPage(const ConnectionPtr& state) const {
-        const QByteArray html = R"html(<!doctype html>
+        QByteArray guidJson =
+            QJsonDocument(QJsonObject{{QStringLiteral("guid"), config_.gatewayGuid}})
+                .toJson(QJsonDocument::Compact);
+        guidJson.replace(QByteArray("<"), QByteArray("\\u003c"));
+        guidJson.replace(QByteArray(">"), QByteArray("\\u003e"));
+        guidJson.replace(QByteArray("&"), QByteArray("\\u0026"));
+        const bool guidConfigured = !config_.gatewayGuid.isEmpty();
+        const QString guidToggleChecked =
+            guidConfigured ? QString() : QStringLiteral(" checked");
+        const QString guidBoxHidden =
+            guidConfigured ? QStringLiteral(" hidden") : QString();
+        const QString guidHint =
+            guidConfigured
+                ? QStringLiteral("可展开后覆盖配置 GUID；留空则继续使用配置值。")
+                : QStringLiteral("配置未填写 GUID，请展开并输入该客户端账号绑定的 GUID。");
+        const QByteArray html = QString::fromUtf8(R"html(<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SharePanel 登录</title>
 <style>
 :root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f141a;color:#dde3e8;font:14px/1.5 system-ui,sans-serif}
 .card{width:min(420px,92vw);background:#161d25;border:1px solid #232c37;border-radius:12px;padding:28px;box-shadow:0 16px 48px #0008}
-h1{margin:0 0 6px;font-size:20px}p.meta{margin:0 0 22px;color:#7a8894}
+h1{margin:0 0 6px;font-size:20px}p.meta{margin:0 0 22px;color:#7a8894}p.hint{margin:6px 0 12px;color:#7a8894;font-size:12px}
 label{display:block;margin:0 0 6px;color:#9fb0bd}input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #2b3948;border-radius:6px;background:#0f151c;color:#dde3e8;outline:none}
+.guid-toggle{display:flex;align-items:center;gap:8px;margin:14px 0 8px;font-size:12px;cursor:pointer}
+.guid-toggle input{width:auto;accent-color:#3b82f6}
+.guid-box{border-left:2px solid #2b3948;padding-left:12px;margin-bottom:12px}
+.guid-box[hidden]{display:none}
 input:focus{border-color:#3b82f6}button{margin-top:18px;width:100%;padding:10px;border:0;border-radius:6px;background:#3b82f6;color:#fff;font-weight:600;cursor:pointer}
 button:disabled{opacity:.6;cursor:wait}#error{margin-top:12px;color:#ff8b8b;min-height:20px}
 </style></head><body><div class="card">
-<h1>SharePanel 文件传输控制台</h1><p class="meta">该页面部署在云服务器上，请先输入分组 Web 登录密码。</p>
-<form id="form"><label for="password">登录密码</label>
-<input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+<h1>SharePanel 文件传输控制台</h1><p class="meta">请输入客户端账号与密码登录。</p>
+<form id="form">
+<label for="account">账号</label><input id="account" name="account" autocomplete="username" required autofocus>
+<label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+<label class="guid-toggle"><input type="checkbox" id="guidToggle"%2>显示 GUID（可选）</label>
+<div id="guidBox" class="guid-box"%3>
+<label for="guid">GUID</label><input id="guid" name="guid" autocomplete="off" autocapitalize="off" spellcheck="false">
+<p class="hint">%4</p>
+</div>
 <button id="submit" type="submit">登录</button><div id="error"></div></form></div>
 <script>
+var configuredGuid = %1.guid;
+var guidToggle = document.getElementById('guidToggle');
+var guidBox = document.getElementById('guidBox');
+function syncGuidBox(){ guidBox.hidden = !guidToggle.checked; }
+guidToggle.addEventListener('change', syncGuidBox);
+syncGuidBox();
 document.getElementById('form').addEventListener('submit',function(ev){
   ev.preventDefault();
   var btn=document.getElementById('submit'),err=document.getElementById('error');
   btn.disabled=true;err.textContent='';
-  fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('password').value})})
+  var customGuid = document.getElementById('guid').value.trim();
+  var guid = guidToggle.checked ? (customGuid || configuredGuid) : configuredGuid;
+  if(!guid){err.textContent='请勾选“显示 GUID（可选）”并填写 GUID';btn.disabled=false;return;}
+  fetch('/api/client-login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({account:document.getElementById('account').value,password:document.getElementById('password').value,guid:guid})})
     .then(function(r){return r.json().then(function(j){return {status:r.status,body:j};});})
-    .then(function(x){if(x.status===200&&x.body.ok){location.replace('/');return;}err.textContent=x.body.error||('登录失败：HTTP '+x.status);btn.disabled=false;})
+    .then(function(x){if(x.status===200&&x.body.ok){localStorage.setItem('spClientGuid',x.body.guid||'');localStorage.setItem('spClientName',x.body.displayName||'');location.replace('/');return;}err.textContent=x.body.error||('登录失败：HTTP '+x.status);btn.disabled=false;})
     .catch(function(e){err.textContent='网络错误：'+e.message;btn.disabled=false;});
 });
-</script></body></html>)html";
+</script></body></html>)html").arg(QString::fromUtf8(guidJson), guidToggleChecked, guidBoxHidden, guidHint).toUtf8();
         sendBytes(state, 200, QStringLiteral("text/html; charset=utf-8"), html);
     }
 
@@ -2385,8 +2550,8 @@ document.getElementById('form').addEventListener('submit',function(ev){
             return;
         }
         QByteArray header = "HTTP/1.1 " + QByteArray::number(status) + " ";
-        header += status == 200 ? "OK" : status == 400 ? "Bad Request"
-                  : status == 401 ? "Unauthorized"
+        header += status == 200 ? "OK" : status == 302 ? "Found"
+                  : status == 400 ? "Bad Request" : status == 401 ? "Unauthorized"
                   : status == 403 ? "Forbidden" : status == 404 ? "Not Found"
                                                                   : "Internal Server Error";
         header += "\r\nContent-Type: " + contentType.toUtf8() + "\r\n";
@@ -2421,6 +2586,7 @@ document.getElementById('form').addEventListener('submit',function(ev){
     QHash<QTcpSocket*, ConnectionPtr> connections_;
     mutable QHash<QString, qint64> sessions_;
     mutable std::mutex sessionsMutex_;
+    mutable QHash<QString, QStringList> sessionClients_;
     QHash<QString, ConnectionPtr> peerTreeRequests_;
     QHash<QString, ConnectionPtr> peerChecksumRequests_;
     QHash<QString, ConnectionPtr> peerFsRequests_;
@@ -2531,9 +2697,21 @@ int main(int argc, char** argv) {
     const QString groupAccount = config.groupAccount;
     const QString groupPassword = config.groupPassword;
     const QString groupDisplayName = config.groupDisplayName;
-    const QString gatewayGuid = config.gatewayGuid;
+    // A fresh install may not have a configured gateway GUID. Keep the login
+    // page aware of that (config.gatewayGuid stays empty), but give the backend
+    // a stable identity derived from the database and group so it can join.
+    QString gatewayGuid = config.gatewayGuid;
+    if (gatewayGuid.isEmpty()) {
+        const QByteArray seed =
+            (config.databasePath + QLatin1Char('\n') + config.groupAccount).toUtf8();
+        const QByteArray digest =
+            QCryptographicHash::hash(seed, QCryptographicHash::Sha256);
+        gatewayGuid = QStringLiteral("web-gateway-") +
+                      QString::fromLatin1(digest.toHex().left(24));
+    }
     const QString demoPeerGuid = config.demoPeerGuid;
-    const QString incomingDirectory = config.incomingDirectory;
+    // 当前客户端统一使用 peerRoot 作为本地文件根目录，页面右侧也展示该目录。
+    const QString incomingDirectory = config.peerRoot;
     const QString gatewayOutgoing = config.outgoingDirectory;
     const QString peerIncoming = config.peerIncomingDirectory;
     const QString peerOutgoing = config.peerOutgoingDirectory;

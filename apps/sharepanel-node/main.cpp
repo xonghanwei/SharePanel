@@ -1,10 +1,16 @@
 #include <QCommandLineParser>
+#include <QAbstractSocket>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QHostAddress>
+#include <QList>
+#include <QNetworkInterface>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTimer>
 
 #include <csignal>
@@ -44,6 +50,78 @@ void installStopWatcher(QCoreApplication& app) {
     timer->start(250);
 }
 
+class HttpProxyLink final : public QObject {
+public:
+    HttpProxyLink(qintptr descriptor, const QString& host, quint16 port,
+                  QObject* parent)
+        : QObject(parent), upstreamPort_(port) {
+        downstream_.setSocketDescriptor(descriptor);
+        connect(&downstream_, &QTcpSocket::readyRead, this,
+                &HttpProxyLink::onDownstreamReady);
+        connect(&downstream_, &QTcpSocket::disconnected, this,
+                &HttpProxyLink::closeLater);
+        connect(&downstream_, &QTcpSocket::errorOccurred, this,
+                [this]() { closeLater(); });
+        connect(&upstream_, &QTcpSocket::connected, this,
+                &HttpProxyLink::onUpstreamConnected);
+        connect(&upstream_, &QTcpSocket::readyRead, this,
+                &HttpProxyLink::onUpstreamReady);
+        connect(&upstream_, &QTcpSocket::disconnected, this,
+                &HttpProxyLink::closeLater);
+        connect(&upstream_, &QTcpSocket::errorOccurred, this,
+                [this]() { closeLater(); });
+        upstream_.connectToHost(host, upstreamPort_);
+    }
+
+private:
+    void onDownstreamReady() {
+        const QByteArray data = downstream_.readAll();
+        if (upstream_.state() == QAbstractSocket::ConnectedState) {
+            upstream_.write(data);
+        } else {
+            pending_ += data;
+        }
+    }
+
+    void onUpstreamConnected() {
+        if (pending_.isEmpty()) {
+            return;
+        }
+        upstream_.write(pending_);
+        pending_.clear();
+    }
+
+    void onUpstreamReady() {
+        downstream_.write(upstream_.readAll());
+    }
+
+    void closeLater() {
+        downstream_.disconnectFromHost();
+        upstream_.disconnectFromHost();
+        QTimer::singleShot(1000, this, &QObject::deleteLater);
+    }
+
+    QTcpSocket downstream_{this};
+    QTcpSocket upstream_{this};
+    QByteArray pending_;
+    quint16 upstreamPort_ = 19080;
+};
+
+class HttpReverseProxy final : public QTcpServer {
+public:
+    HttpReverseProxy(const QString& host, quint16 port, QObject* parent)
+        : QTcpServer(parent), upstreamHost_(host), upstreamPort_(port) {}
+
+protected:
+    void incomingConnection(qintptr descriptor) override {
+        new HttpProxyLink(descriptor, upstreamHost_, upstreamPort_, this);
+    }
+
+private:
+    QString upstreamHost_;
+    quint16 upstreamPort_;
+};
+
 QString envOr(const char* name, const QString& fallback) {
     const QByteArray value = qgetenv(name);
     return value.isEmpty() ? fallback : QString::fromUtf8(value);
@@ -53,6 +131,41 @@ quint16 envPort(const char* name, quint16 fallback) {
     bool ok = false;
     const quint16 value = static_cast<quint16>(envOr(name, {}).toUShort(&ok));
     return ok && value != 0 ? value : fallback;
+}
+
+quint16 envPortAllowZero(const char* name, quint16 fallback) {
+    const QString raw = envOr(name, {});
+    if (raw.isEmpty()) {
+        return fallback;
+    }
+    bool ok = false;
+    const auto value = raw.toUShort(&ok);
+    return ok ? static_cast<quint16>(value) : fallback;
+}
+
+bool isLocalUpstreamHost(const QString& value) {
+    const QString host = value.trimmed();
+    if (host.isEmpty()) {
+        return false;
+    }
+    if (host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0 ||
+        host == QLatin1String("127.0.0.1") || host == QLatin1String("::1")) {
+        return true;
+    }
+    const QHostAddress address(host);
+    if (address.isNull()) {
+        return false;
+    }
+    if (address.isLoopback()) {
+        return true;
+    }
+    const QList<QHostAddress> localAddresses = QNetworkInterface::allAddresses();
+    for (const QHostAddress& local : localAddresses) {
+        if (local == address) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::uint32_t envUInt(const char* name, std::uint32_t fallback) {
@@ -98,6 +211,18 @@ quint16 optionPort(QCommandLineParser& parser,
     bool ok = false;
     const auto value = parser.value(name).toUShort(&ok);
     return ok && value != 0 ? static_cast<quint16>(value) : fallback;
+}
+
+quint16 optionPortAllowZero(QCommandLineParser& parser,
+                            const char* name,
+                            const char* envName,
+                            quint16 fallback) {
+    if (!parser.isSet(name)) {
+        return envPortAllowZero(envName, fallback);
+    }
+    bool ok = false;
+    const auto value = parser.value(name).toUShort(&ok);
+    return ok ? static_cast<quint16>(value) : fallback;
 }
 
 std::uint32_t optionUInt(QCommandLineParser& parser,
@@ -225,6 +350,15 @@ void configureParser(QCommandLineParser* parser) {
         QCommandLineOption(QStringList() << QStringLiteral("chunk-size"),
                            QStringLiteral("Broadcast chunk size in bytes"),
                            QStringLiteral("bytes")),
+        QCommandLineOption(QStringList() << QStringLiteral("web-proxy-port"),
+                           QStringLiteral("HTTP proxy listen port; 0 disables it"),
+                           QStringLiteral("port"), QStringLiteral("19080")),
+        QCommandLineOption(QStringList() << QStringLiteral("web-upstream-host"),
+                           QStringLiteral("HTTP proxy upstream Web gateway host"),
+                           QStringLiteral("host")),
+        QCommandLineOption(QStringList() << QStringLiteral("web-upstream-port"),
+                           QStringLiteral("HTTP proxy upstream Web gateway port"),
+                           QStringLiteral("port"), QStringLiteral("19080")),
     });
 }
 
@@ -309,6 +443,7 @@ bool ensureClientAccount(GroupAdminHandle* admin,
                          const QString& superAccount,
                          const QString& superPassword,
                          const QString& groupAccount,
+                         const QString& groupPassword,
                          const QString& account,
                          const QString& guid,
                          std::uint32_t groupId,
@@ -338,6 +473,36 @@ bool ensureClientAccount(GroupAdminHandle* admin,
     if (groupId == 0) {
         *error = QStringLiteral("unknown bridge group id");
         return false;
+    }
+
+    // A locally empty database (e.g. a freshly installed mobile client that
+    // was given a known group id) has no group record yet. Bootstrap it with
+    // the bridge credentials so client-account provisioning can proceed.
+    {
+        std::vector<GroupInfo> groups;
+        auto listed = admin->listGroups(&groups);
+        if (!listed.ok()) {
+            *error = QString::fromStdString(listed.message);
+            return false;
+        }
+        bool groupExists = false;
+        for (const GroupInfo& group : groups) {
+            if (group.groupId == groupId) {
+                groupExists = true;
+                break;
+            }
+        }
+        if (!groupExists) {
+            auto created = admin->createGroup(
+                toStd(superAccount), toStd(superPassword),
+                toStd(groupAccount), toStd(groupPassword),
+                toStd(displayName.isEmpty() ? groupAccount : displayName),
+                groupId, nullptr);
+            if (!created.ok()) {
+                *error = QString::fromStdString(created.message);
+                return false;
+            }
+        }
     }
 
     std::vector<ClientAccountInfo> accounts;
@@ -403,7 +568,8 @@ bool prepareClientLogin(QCommandLineParser& parser,
         return false;
     }
     const bool ok = ensureClientAccount(&admin, superAdmin, superPassword,
-                                        groupAccount, *clientAccount, guid,
+                                        groupAccount, groupPassword,
+                                        *clientAccount, guid,
                                         knownGroupId, *clientPassword, name, error);
     admin.close();
     return ok;
@@ -570,7 +736,9 @@ int runClientFileOp(QCoreApplication& app, QCommandLineParser& parser) {
     QString clientAccount;
     QString clientPassword;
     QString loginError;
-    if (!prepareClientLogin(parser, account, 0, guid, name, password,
+    const std::uint32_t clientGroupId = optionUInt(parser, "group-id",
+                                                   "SHAREPANEL_GROUP_ID", 0);
+    if (!prepareClientLogin(parser, account, clientGroupId, guid, name, password,
                             &clientAccount, &clientPassword, &loginError)) {
         qCritical().noquote() << "prepare client account failed:" << loginError;
         return 2;
@@ -910,7 +1078,9 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
     QString clientAccount;
     QString clientPassword;
     QString loginError;
-    if (!prepareClientLogin(parser, account, 0, guid, name, password,
+    const std::uint32_t clientGroupId = optionUInt(parser, "group-id",
+                                                   "SHAREPANEL_GROUP_ID", 0);
+    if (!prepareClientLogin(parser, account, clientGroupId, guid, name, password,
                             &clientAccount, &clientPassword, &loginError)) {
         qCritical().noquote() << "prepare client account failed:" << loginError;
         return 2;
@@ -973,6 +1143,31 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
     }
     qInfo().noquote() << "tcp client connected host=" << host
                       << "port=" << tcpPort;
+
+    const quint16 webProxyPort = optionPortAllowZero(
+        parser, "web-proxy-port", "SHAREPANEL_WEB_PROXY_PORT", 19080);
+    if (webProxyPort == 0) {
+        qInfo().noquote() << "web proxy disabled by configuration";
+    } else {
+        const QString upstreamHost = optionValue(
+            parser, "web-upstream-host", "SHAREPANEL_WEB_UPSTREAM_HOST", host);
+        const quint16 upstreamPort = optionPort(
+            parser, "web-upstream-port", "SHAREPANEL_WEB_UPSTREAM_PORT", 19080);
+        if (webProxyPort == upstreamPort && isLocalUpstreamHost(upstreamHost)) {
+            qInfo().noquote() << "web proxy skipped to avoid local port conflict"
+                              << "port=" << webProxyPort
+                              << "upstream=" << upstreamHost << ":" << upstreamPort;
+        } else {
+            auto* proxy = new HttpReverseProxy(upstreamHost, upstreamPort, &app);
+            if (!proxy->listen(QHostAddress::Any, webProxyPort)) {
+                qCritical().noquote() << "web proxy listen failed port=" << webProxyPort
+                                      << "error=" << proxy->errorString();
+                return 3;
+            }
+            qInfo().noquote() << "web proxy listening port=" << webProxyPort
+                              << "upstream=" << upstreamHost << ":" << upstreamPort;
+        }
+    }
 
     auto* authTimer = new QTimer(&app);
     QObject::connect(authTimer, &QTimer::timeout, &app, [&]() {
