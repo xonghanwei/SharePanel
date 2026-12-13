@@ -1,12 +1,16 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include <QList>
 #include <QMainWindow>
 #include <QString>
 
+#include "SharePanel/File/FileTransferService.h"
 #include "SharePanel/Net/LocalClient.h"
 #include "SharePanel/Net/LocalServer.h"
 
@@ -51,9 +55,26 @@ struct MainWindowWidgets {
 
     QLabel* stats = nullptr;
     QPlainTextEdit* log = nullptr;
+
+    QPushButton* initFileServicesButton = nullptr;
+    QLineEdit* fileLocalRoot = nullptr;
+    QLineEdit* filePeerRoot = nullptr;
+    QComboBox* fileOperation = nullptr;
+    QLineEdit* fileSource = nullptr;
+    QLineEdit* fileRemotePath = nullptr;
+    QLineEdit* fileDestination = nullptr;
+    QComboBox* fileRoot = nullptr;
+    QComboBox* fileSyncAction = nullptr;
+    QPushButton* runFileOperationButton = nullptr;
 };
 
 } // namespace Ui
+
+struct FileRelayFrame {
+    std::string senderGuid;
+    std::string targetGuid;
+    sc::Bytes frame;
+};
 
 class MainWindow : public QMainWindow {
 public:
@@ -76,7 +97,14 @@ private:
     void sendGrantedB();
     void onPriorityResult(std::uint32_t clientId,
                           const sc::priority::PriorityResult& result);
+    void initFileServices();
+    void runFileOperation();
+    void pumpFileFrames();
+    void logFileList(const sc::sdk::Result& result,
+                     const std::vector<sc::filetransfer::FileListEntry>& entries,
+                     const std::string& requestId);
     static QList<std::uint32_t> parseScopes(const QString& text);
+    static QString digestHex(const sc::filetransfer::FileTransferDigest& digest);
 
     Ui::MainWindowWidgets ui;
     sc::LocalServer server_;
@@ -86,4 +114,11 @@ private:
     QTimer* statsTimer_ = nullptr;
     std::uint64_t remaining_ = 0;
     std::uint64_t sent_ = 0;
+
+    std::unique_ptr<sc::filetransfer::FileTransferService> localFileService_;
+    std::unique_ptr<sc::filetransfer::FileTransferService> peerFileService_;
+    std::deque<FileRelayFrame> fileFrames_;
+    QTimer* filePumpTimer_ = nullptr;
+    std::string fileLocalGuid_ = "guid-ui-local";
+    std::string filePeerGuid_ = "guid-ui-peer";
 };

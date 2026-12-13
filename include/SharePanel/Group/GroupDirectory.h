@@ -49,6 +49,25 @@ public:
                             const std::string& superAdminPassword,
                             std::vector<AdministratorInfo>* out,
                             std::string* error = nullptr) const;
+    bool createClientAccount(const std::string& superAdminAccount,
+                             const std::string& superAdminPassword,
+                             const std::string& account,
+                             const std::string& guid,
+                             std::uint32_t groupId,
+                             const std::string& password,
+                             const std::string& displayName,
+                             ClientAccountInfo* out,
+                             std::string* error);
+    bool listClientAccounts(const std::string& superAdminAccount,
+                            const std::string& superAdminPassword,
+                            std::uint32_t groupId,
+                            std::vector<ClientAccountInfo>* out,
+                            std::string* error) const;
+    bool deleteClientAccount(const std::string& superAdminAccount,
+                             const std::string& superAdminPassword,
+                             std::uint32_t groupId,
+                             const std::string& account,
+                             std::string* error);
     bool changeSuperAdminPassword(const std::string& account,
                                   const std::string& currentPassword,
                                   const std::string& newPassword,

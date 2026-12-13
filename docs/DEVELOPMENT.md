@@ -3,8 +3,8 @@
 | 项目 | 内容 |
 |---|---|
 | 文档名称 | SHarePanel S/C 通讯框架开发文档 |
-| 版本 | v1.44 |
-| 日期 | 2026-12-12 |
+| 版本 | v1.46 |
+| 日期 | 2026-12-13 |
 | 状态 | 基线稿 |
 | 适用范围 | 局域网 S/C 通讯、云同步、多平台客户端、高密度必达验收 |
 | 技术基线 | Qt6、C++17/20、CMake、TCP、UDP、MQTT、WebSocket、HTTP |
@@ -50,6 +50,7 @@
 33. 修复 UDP 发送 shard 停止时跨线程销毁 QObject 导致的 Qt Debug 断言。
 34. 压测工具支持心跳、业务发送窗口与空闲窗口，并完成带心跳稳定性测试。
 35. 心跳默认间隔与最小间隔统一约束为 15 秒。
+36. 数据负荷与编解码器（见 5.12）：数据负荷结构、`ILoadDataCodec` 抽象接口、编解码器注册工厂与扩展指南。
 
 后续任何需求变更，必须同步更新本文档、接口定义、测试用例和验收标准。
 
@@ -94,7 +95,7 @@
 - Web 管理后台。
 - 完整证书 CA 体系。
 - 跨地域 WAN 加速。
-- FEC 前向纠错、LZ4 压缩作为后续增强项。
+- FEC 前向纠错作为后续增强项；业务载荷层已实现 LZ4/Zstd 压缩。
 
 ---
 
@@ -123,7 +124,7 @@
 | FR-019 | 响应式 UI | P1 | 多屏幕尺寸适配 |
 | FR-020 | 安全鉴权、签名、ACL | P0 | 云链路安全 |
 | FR-021 | 指标采集与日志 | P0 | 延迟、吞吐、丢包 |
-| FR-022 | LZ4 压缩 | P2 | 后续版本 |
+| FR-022 | LZ4/Zstd 压缩 | P1 | 已实现：业务载荷 sections 按 `compression` 字段压缩，默认 `None` |
 | FR-023 | FEC 前向纠错 | P2 | 后续版本 |
 | FR-024 | Web 管理后台 | P2 | 后续版本 |
 | FR-025 | 消息体目的方 ID 过滤 | P0 | 独立 4 字节结构，控制接收范围 |
@@ -164,7 +165,7 @@
 | FR-060 | 分组管理账号 | P0 | 一个管理账号对应一个分组，账号密码用于客户端鉴权 |
 | FR-061 | 分组成员资料查询 | P0 | 客户端向服务器申请当前分组其他客户端的名称、GUID 等资料 |
 | FR-062 | 按 GUID 分组定向发送 | P0 | 客户端指定分组内目标 GUID 发送消息，跨分组目标拒绝 |
-| FR-063 | 文件分块消息与专用编解码器 | P0 | 定义 95 字节固定帧头、req/ready/data/done/ok/error/cancel 七类消息、CRC32C 与 SHA-256 校验 |
+| FR-063 | 文件分块消息与专用编解码器 | P0 | 定义 128 字节固定帧头、req/ready/data/done/ok/error/cancel 七类消息、CRC32C 与 SHA-256 校验 |
 | FR-064 | 文件推送与拉取会话 | P0 | 实现 push/upload 与 pull/download 状态机，支持分块确认、断点偏移、结束确认与取消 |
 | FR-065 | 服务端纯转发文件传输 | P0 | 复用分组 GUID 定向通道，服务端只转发原始文件帧，不解析文件内容、不落盘 |
 | FR-066 | 超级管理员引导账号 | P0 | 首次打开数据库自动创建 `admin/admin` 超级管理员，仅保存随机盐与迭代哈希 |
@@ -174,6 +175,7 @@
 | FR-070 | MQTT 分组广播文件分发 | P0 | 需要一对多分发时使用 MQTT 主题发布/订阅，按桥接分组隔离主题并校验成员身份，复用统一文件消息与校验机制 |
 | FR-071 | 跨平台 SDK 与独立进程 | P0 | SDK 与 `sharepanel-node` 独立进程同时覆盖 Windows、Android、Linux x86-64 与 Linux arm64；统一使用 Qt6 Core/Network/WebSockets/Sql |
 | FR-072 | 常驻进程守护程序 | P0 | 在 Windows、Android、Linux x86-64、Linux arm64 上开机自启并常驻；配置文件/命令行管理多个目标进程；异常退出自动重启、记录日志；提供启动/停止/重启/状态查询并限制资源占用 |
+| FR-073 | 数据负荷编解码器与可扩展注册机制 | P0 | 定义 `sc::load` 数据负荷结构与 `ILoadDataCodec` 抽象接口；提供按 `protocolId`/`name` 注册与查找的编解码器注册表和 SDK 工厂，支持二次集成者扩展更多协议类型 |
 
 ---
 
@@ -450,9 +452,13 @@ struct Message {
 
 1. 版本化，便于长期演进。
 2. 可扩展，不改变消息头即可增加业务字段。
-3. 支持压缩、加密、附件引用。
+3. 支持 LZ4/Zstd 压缩；加密与附件引用按协议字段预留。
 4. 可被分片传输，重组后再解析。
 5. 对 Core 层透明，业务层只面对 `BusinessPayload` 对象。
+
+说明：负荷内部的字段级编解码见 5.12，与 `BusinessPayload` 的外层 TLV 编解码是不同层次。
+
+当前 `BusinessPayloadCodec` 按 `header.compression` 对 sections 区域执行 `None` / LZ4 block / Zstd frame 编解码：`logicalLength` 记录压缩前 sections 长度，`wireLength` 记录线上长度，`contentCrc` 始终覆盖压缩前的 canonical sections；`PayloadCompressed` 标志由编码器根据算法自动设置。未知算法、压缩标志不一致、解压失败、长度异常与加密载荷均被拒绝。
 
 ### 结构定义
 
@@ -575,10 +581,10 @@ Section 处理规则：
 
 ```text
 1. 构造 Meta/Body/Attachments/Extension Sections
-2. 计算 logicalLength 与 contentCrc
-3. 对 sections 区域执行压缩
-4. 对压缩后数据执行加密
-5. 生成 PayloadHeader
+2. 计算压缩前 logicalLength 与 contentCrc
+3. 按 compression 对 sections 区域执行 None/LZ4/Zstd 压缩
+4. 加密为协议预留，当前实现返回 Unsupported
+5. 生成 PayloadHeader，并按算法设置 PayloadCompressed
 6. wirePayload = PayloadHeader + sectionsWire
 7. 生成 MessageBodyGuard
 8. MessageHeader.payloadCrc = CRC32C(MessageBodyGuard + MessageDestination + wirePayload)
@@ -593,13 +599,14 @@ Section 处理规则：
 3. 校验 MessageBodyGuard 固定字节
 4. 校验 MessageHeader.payloadCrc
 5. 解析 MessageDestination 并执行目的方过滤
-6. 解析 PayloadHeader 并校验 headerCrc
-7. 解密 sectionsWire
-8. 解压 sectionsWire
-9. 校验 contentCrc
-10. 按 sectionCount 解析 TLV
-11. 校验 Body 必选性与未知 Critical 段
-12. 构造 BusinessPayload 并交给业务层
+6. 解析 PayloadHeader
+7. 校验 compression/encryption 枚举与 PayloadCompressed 标志一致性；加密当前返回 Unsupported
+8. 校验 headerCrc
+9. 按 compression 解压 sectionsWire 为 canonical sections
+10. 校验 contentCrc
+11. 按 sectionCount 解析 TLV
+12. 校验 Body 必选性与未知 Critical 段
+13. 构造 BusinessPayload 并交给业务层
 ```
 
 ### 约束参数
@@ -613,7 +620,12 @@ Section 处理规则：
 | `payload.extensionMaxBytes` | 65536 | Extension 段上限 |
 | `payload.defaultEncoding` | Cbor | 默认业务编码 |
 | `payload.defaultCompression` | None | 默认不压缩，保证低延迟 |
-| `payload.defaultEncryption` | None | 由安全配置决定是否开启 |
+| `payload.maxLogicalBytes` | 64 MiB | 解压保护上限，防止恶意 `logicalLength` 过度分配 |
+| `payload.defaultEncryption` | None | 协议预留，当前实现返回 `Unsupported` |
+
+### 验证
+
+`tests/test_core/main.cpp` 的 `testBusinessPayloadCompressionRoundTrip()` 覆盖 `None` / LZ4 / Zstd 三种算法的编码后解码往返，校验 `logicalLength`、`wireLength`、`contentCrc` 与 `PayloadCompressed` 标志；`testBusinessPayloadCompressionFailures()` 覆盖未知算法、加密载荷、压缩标志不一致、`logicalLength` 异常、截断数据以及 LZ4/Zstd 数据损坏。`testCustomPayloadDatasetCodec()` 在默认实现与自定义前缀实现两条解码器路径上重复三种压缩模式的往返。`examples/sdk/sdk_payload_codec.cpp` 使用 Zstd 演示 SDK 侧调用。
 
 ## 5.2 核心枚举
 
@@ -1516,6 +1528,263 @@ ctest --test-dir d:/CodeBudd/SHarePanel/build-mingw --output-on-failure
 
 ---
 
+## 5.12 数据负荷与编解码器
+
+本节落实 `FR-073`。`sc::load` 系列定义数据负荷（Load）的字段级结构与编解码抽象：把负荷内容与网络帧、业务载荷外层 TLV、文件块编码分离，通过抽象接口和注册表让二次集成者定义自己的负荷格式，以涵盖更多协议内容。
+
+### 5.12.1 设计目标与定位
+
+1. 负荷编解码器只处理数据负荷：把 `LoadBlock` 中的字段编码为线字节，或把线字节还原为 `LoadBlock`；不处理 UDP/TCP 帧、网络头、分片、ACK/NACK 或云信封。
+2. 通过 `ILoadDataEncoder` / `ILoadDataDecoder` / `ILoadDataCodec` 隔离接口与实现，调用方只依赖抽象接口，便于替换和 mock。
+3. 通过 `ILoadCodecRegistry` 按 `protocolId` 与 `name` 注册、查找编解码器，同一进程内可并存多种负荷协议。
+4. 通过 `ILoadSchemaRegistry` 对 `schemaId` 对应的字段定义做可选校验，保证字段类型、范围和必选性符合约定。
+5. 错误通过 `CodecResult<T>` 与 `Diagnostic` 返回，不依赖异常。
+
+| 层次 | 组件 | 职责 |
+|---|---|---|
+| 网络帧层 | `IProtocolCodec`、UDP/TCP 传输 | 消息头、CRC、目的方、云信封，不解释负荷字段 |
+| 业务载荷外层 | `IBusinessPayloadCodec`、`BusinessPayload`（5.1.2） | 固定头 + TLV 段、LZ4/Zstd 压缩、附件引用；加密为协议预留 |
+| 文件块层 | `FileBlockCodec`（10.31.1.1） | 文件传输消息头、块描述与块载荷校验 |
+| 数据负荷字段层 | `sc::load` 系列（本节） | 定长槽位内的字段级编解码、schema 校验与编解码器选择 |
+
+### 5.12.2 数据负荷结构
+
+结构定义位于 `include/SharePanel/Load/LoadCodec.h`，实现位于 `src/load/LoadCodec.cpp`。
+
+#### 5.12.2.1 Profile 与容量常量
+
+| 常量 | 值 | 说明 |
+|---|---:|---|
+| `kLoadMagic` | `0x444C`（`"LD"`） | 块头魔数 |
+| `kLoadVersion` | `1` | 负荷格式版本 |
+| `kBlockHeaderSize` | `40` | 块头字节数 |
+| `kSlotHeaderSize` | `6` | 单槽位头字节数 |
+| `kLogicalBytes` | `1024` | 全部槽位区总字节数 |
+| `kBlockCrcSize` | `4` | CRC32C 字节数 |
+| `kWireBytes` | `1068` | `40 + 1024 + 4`，含 CRC 的线长度；不含 CRC 时为 `1064` |
+
+`LoadProfile` 有三种规格，槽位数 × 单槽大小恒为 `kLogicalBytes`：
+
+| Profile | 编码值 | `slotCount` | `slotSize` | `maxFieldValueBytes` | `maxUserBytes` |
+|---|---:|---:|---:|---:|---:|
+| `K1_32` | `0` | 32 | 32 | 26 | 832 |
+| `K1_16` | `1` | 16 | 64 | 58 | 928 |
+| `K1_8` | `2` | 8 | 128 | 122 | 976 |
+
+`ProfileInfo` 描述规格容量，由 `LoadDataCodec::profileInfo()` 返回：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `profile` | `LoadProfile` | 规格枚举 |
+| `slotCount` | `uint16` | 可用槽位数，也是最大字段数 |
+| `slotSize` | `uint16` | 单槽位字节数 |
+| `slotHeaderSize` | `uint16` | 固定为 `kSlotHeaderSize` |
+| `maxFieldValueBytes` | `uint16` | 单字段值上限，等于 `slotSize - slotHeaderSize` |
+| `maxUserBytes` | `uint32` | 用户字段值总上限，等于 `slotCount * maxFieldValueBytes` |
+| `wireBytes` | `uint32` | 固定为 `kWireBytes` |
+
+#### 5.12.2.2 核心结构与字段
+
+`LoadBlock` 是一个待编码的数据负荷：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `profile` | `LoadProfile` | 编码所用规格 |
+| `sequence` | `uint64` | 负荷序号 |
+| `timestampUs` | `uint64` | 微秒时间戳 |
+| `sourceId` / `targetId` | `uint32` | 来源与目标 ID |
+| `schemaId` | `uint32` | `0` 表示不做 schema 校验 |
+| `flags` | `uint16` | `LoadBlockFlag` 位组合 |
+| `fields` | `vector<LoadField>` | 字段列表，数量不得超过 `slotCount` |
+
+`LoadField` 描述单个字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | `uint16` | 字段 ID，`0` 保留，块内不得重复 |
+| `type` | `LoadFieldType` | 字段类型 |
+| `flags` | `uint8` | `LoadFieldFlag` 位组合 |
+| `value` | `Bytes` | 字段值字节 |
+
+`LoadFieldType` 包括 `U8`、`U16`、`U32`、`U64`、`I8`、`I16`、`I32`、`I64`、`F32`、`F64`、`TimestampUs`、`Uuid`、`Bytes`、`Utf8`、`Custom`。定长类型按 1/2/4/8/16 字节校验值长度，`Bytes` / `Utf8` / `Custom` 为变长，所有类型的 `value.size()` 均不得超过 `maxFieldValueBytes`。
+
+`LoadFieldFlag` 包括 `FieldCritical`、`FieldCompressed`、`FieldReference`、`FieldSigned`、`FieldInline`；`LoadBlockFlag` 包括 `BlockHasCrc` 与 `BlockSchemaChecked`，分别标识 CRC 是否存在与是否已按 schema 校验。
+
+`LoadSchema` 由 `schemaId`、`name`、`fields` 组成；每个 `FieldDefinition` 含 `id`、`name`、`type`、`critical`、`minValue`、`maxValue`、`maxBytes`，用于 `ILoadSchemaRegistry::validate()`。`CapacityUsage` 返回 `usedSlots`、`usedValueBytes`、`usedSlotBytes` 与 `utilization`，供调用方观察容量使用情况。
+
+`LoadFieldType`、`LoadFieldFlag`、`LoadBlockFlag` 的完整枚举值以 `include/SharePanel/Load/LoadCodec.h` 为准。
+
+#### 5.12.2.3 线格式与校验
+
+```text
+[BlockHeader 40B][slot 0][slot 1]...[slot fieldCount-1][CRC32C 4B，可选]
+
+单个 slot（固定 slotSize 字节，由编码器内部按 Profile 组织）：
+[fieldId 2B][type 1B][flags 1B][valueLength 2B][value（其余字节补零）]
+```
+
+`BlockHeader` 为 40 字节小端序，主要字段按偏移排列：
+
+| 偏移 | 类型 | 字段 |
+|---:|---|---|
+| 0 | `uint16` | `magic`（`kLoadMagic`） |
+| 2 | `uint8` | `version`（`kLoadVersion`） |
+| 3 | `uint8` | `profile` 编码值 |
+| 4 | `uint16` | `flags`（`LoadBlockFlag`） |
+| 8 | `uint64` | `sequence` |
+| 16 | `uint64` | `timestampUs` |
+| 24 | `uint32` | `sourceId` |
+| 28 | `uint32` | `targetId` |
+| 32 | `uint32` | `schemaId` |
+| 36 | `uint16` | `fieldCount` |
+| 38 | `uint16` | 保留（当前为 0） |
+
+解码时先校验魔数、版本、profile 与长度，再按 `fieldCount` 与 `ProfileInfo` 解析槽位；`BlockHasCrc` 置位时 CRC32C 覆盖前 `1064` 字节，多余字节按 `TrailingBytes` 拒绝。是否追加 CRC、是否按 schema 校验分别由 `EncodeRequest::appendCrc` / `validateBySchema` 与 `DecodeRequest::verifyCrc` / `validateBySchema` 控制。
+
+### 5.12.3 编解码器抽象接口
+
+```cpp
+namespace sc::load {
+
+class ILoadSchemaRegistry {
+public:
+    virtual ~ILoadSchemaRegistry() = default;
+
+    virtual CodecStatus registerSchema(const LoadSchema& schema) = 0;
+    virtual bool hasSchema(std::uint32_t schemaId) const = 0;
+    virtual CodecStatus validate(std::uint32_t schemaId,
+                                 const LoadBlock& block) const = 0;
+};
+
+class ILoadDataEncoder {
+public:
+    virtual ~ILoadDataEncoder() = default;
+
+    virtual CodecResult<EncodeOutput> encode(const EncodeRequest& request) const = 0;
+    virtual ProfileInfo profileInfo(LoadProfile profile) const = 0;
+};
+
+class ILoadDataDecoder {
+public:
+    virtual ~ILoadDataDecoder() = default;
+    virtual CodecResult<DecodeOutput> decode(const DecodeRequest& request) const = 0;
+};
+
+class ILoadDataCodec : public ILoadDataEncoder, public ILoadDataDecoder {};
+
+} // namespace sc::load
+```
+
+错误模型：`CodecResult<T>` 含 `status`、`value`、`diagnostic` 与 `ok()`；`Diagnostic` 含 `status`、`message`、`offset`、`fieldId`，可定位到具体字段。`CodecStatus` 共 15 种：`Ok`、`InvalidArgument`、`UnsupportedProfile`、`FieldCountOverflow`、`FieldTooLarge`、`DuplicateFieldId`、`InvalidFieldType`、`ValueOutOfRange`、`SchemaMismatch`、`CrcMismatch`、`TruncatedInput`、`TrailingBytes`、`VersionUnsupported`、`UnknownField`、`InternalError`，可用 `codecStatusName()` 转为名称。
+
+请求与输出结构：
+
+| 结构 | 字段 | 说明 |
+|---|---|---|
+| `EncodeRequest` | `block` / `appendCrc` / `validateBySchema` | 待编码负荷、是否追加 CRC、是否按 schema 校验 |
+| `EncodeOutput` | `encoded` / `profile` / `profileInfo` / `usage` | 线字节、规格、容量信息与 `CapacityUsage` 使用情况 |
+| `DecodeRequest` | `data` / `verifyCrc` / `validateBySchema` / `expectedProfile` / `checkExpectedProfile` | 输入字节与校验开关、期望规格 |
+| `DecodeOutput` | `block` / `profileInfo` / `usage` | 还原的负荷与容量信息 |
+| `CapacityUsage` | `usedSlots` / `usedValueBytes` / `usedSlotBytes` / `utilization` | 槽位、字节与利用率统计 |
+
+默认实现为 `LoadDataCodec final`，构造时可按 `shared_ptr<ILoadSchemaRegistry>` 注入 schema 注册表，也提供 `setSchemaRegistry()`；静态辅助方法 `isValidProfile()`、`profileCode()`、`profileFromCode()` 处理规格枚举与线格式编码值的转换。`LoadSchemaRegistry final` 以 `std::map<uint32_t, LoadSchema>` 实现 `ILoadSchemaRegistry` 的注册、存在性查询与校验；`LoadSchema` 由 `schemaId`、`name`、`fields`（`FieldDefinition`）组成。
+
+### 5.12.4 编解码器注册与选择
+
+注册表接口定义在 `include/SharePanel/Load/LoadCodecRegistry.h`，实现位于 `src/load/LoadCodecRegistry.cpp`：
+
+```cpp
+namespace sc::load {
+
+struct LoadCodecInfo {
+    std::uint16_t protocolId;
+    std::string name;
+};
+
+class ILoadCodecRegistry {
+public:
+    virtual ~ILoadCodecRegistry() = default;
+    virtual CodecStatus registerCodec(std::uint16_t protocolId,
+                                      const std::string& name,
+                                      std::shared_ptr<ILoadDataCodec> codec) = 0;
+    virtual std::shared_ptr<ILoadDataCodec> findCodec(std::uint16_t protocolId) const = 0;
+    virtual std::shared_ptr<ILoadDataCodec> findCodec(const std::string& name) const = 0;
+    virtual bool hasCodec(std::uint16_t protocolId) const = 0;
+    virtual std::vector<LoadCodecInfo> listCodecs() const = 0;
+};
+
+class LoadCodecRegistry final : public ILoadCodecRegistry {
+    // 内部以 std::map<uint16_t, Entry> 保存条目，并通过互斥量保证线程安全
+};
+
+} // namespace sc::load
+```
+
+| 方法 | 语义 |
+|---|---|
+| `registerCodec(protocolId, name, codec)` | 以 `protocolId` 与 `name` 双键登记编解码器实例，返回 `CodecStatus` 表示成功或拒绝（如重复注册） |
+| `findCodec(protocolId)` / `findCodec(name)` | 按数字键或名称键查找，返回 `shared_ptr<ILoadDataCodec>` 供调用方取得已注册实例 |
+| `hasCodec(protocolId)` | 判断数字键是否已注册 |
+| `listCodecs()` | 列出全部已注册条目的 `LoadCodecInfo`（`protocolId` 与 `name`） |
+
+`protocolId` 用于线协议选择，`name` 提供可读标识，两者共同构成双键；`LoadCodecRegistry` 的注册、查找与列举受互斥量保护，可在多线程场景下使用。SDK 默认注册表预注册 `protocolId = 1`、`name = "load-native-k1"` 的默认编解码器，其余协议由集成者自行注册。
+
+### 5.12.5 SDK 暴露与扩展指南
+
+`include/SharePanel/SDK/SharePanelSdk.h` 暴露以下别名与工厂：
+
+| SDK 名称 | 对应类型 | 用途 |
+|---|---|---|
+| `LoadCodec` | `ILoadDataCodec` | 自定义负荷编解码器接口 |
+| `DefaultLoadCodec` | `LoadDataCodec` | 默认实现 |
+| `LoadCodecRegistry` | `ILoadCodecRegistry` | 编解码器注册表接口 |
+| `DefaultLoadCodecRegistry` | `LoadCodecRegistry` | 默认注册表实现 |
+
+| 工厂函数 | 说明 |
+|---|---|
+| `SharePanelSdk::makeDefaultLoadCodec()` | 构造默认 `LoadDataCodec` |
+| `SharePanelSdk::makeDefaultLoadDataCodec()` | `makeDefaultLoadCodec()` 的兼容别名，同样构造默认 `LoadDataCodec` |
+| `SharePanelSdk::makeDefaultLoadCodecRegistry()` | 构造默认注册表，并预注册 `protocolId=1`、`name="load-native-k1"` 的默认编解码器 |
+
+扩展新协议类型的步骤：
+
+1. 实现 `ILoadDataCodec` 的 `encode()`、`decode()`、`profileInfo()`；`encode()` 输出自定义负荷线字节，`decode()` 从输入字节还原 `LoadBlock`，错误一律通过 `CodecResult<T>` 返回。
+2. 调用 `makeDefaultLoadCodecRegistry()`（或自行构造 `LoadCodecRegistry`）取得注册表，用唯一的 `protocolId` 与 `name` 调用 `registerCodec()`。
+3. 收发两端按同一 `protocolId` 查找编解码器，再调用 `encode()` / `decode()`，并按需要使用 `LoadSchemaRegistry` 校验字段定义。
+
+```cpp
+class MyProtocolLoadCodec final : public sc::load::ILoadDataCodec {
+public:
+    sc::load::CodecResult<sc::load::EncodeOutput> encode(
+        const sc::load::EncodeRequest& request) const override;
+    sc::load::CodecResult<sc::load::DecodeOutput> decode(
+        const sc::load::DecodeRequest& request) const override;
+    sc::load::ProfileInfo profileInfo(sc::load::LoadProfile profile) const override;
+};
+
+auto registry = SharePanelSdk::makeDefaultLoadCodecRegistry();
+auto codec = std::make_shared<MyProtocolLoadCodec>();
+sc::load::CodecStatus status = registry->registerCodec(7, "my-protocol-v1", codec);
+if (status == sc::load::CodecStatus::Ok) {
+    auto chosen = registry->findCodec(std::uint16_t{7});   // 或 findCodec("my-protocol-v1")
+    auto result = chosen->decode(request);                 // request 为 DecodeRequest
+}
+```
+
+示例中 `protocolId = 7` 仅用于示意，集成者应为自己的协议分配不与默认 `1` 及其他协议冲突的编号。
+
+### 5.12.6 验证结果
+
+1. `tests/test_core/load_codec_tests.cpp` 的 `testProfileInfo()` 验证三种 Profile 的槽位、单字段上限与用户字节上限。
+2. `testAllProfilesRoundTrip()` 验证 `K1_32`、`K1_16`、`K1_8` 三种规格的编码后解码往返。
+3. `testFieldTypes()` 验证各字段类型的编解码与取值。
+4. `testDuplicatesAndLimits()` 验证重复字段 ID、字段过多、字段值过大等限制与拒绝。
+5. `testCorruptionDetection()` 验证魔数、版本、截断、尾部多余字节与 CRC 损坏的检测。
+6. `testSchemaRegistry()` 验证 `LoadSchemaRegistry` 的注册、`hasSchema()` 与按 schema 校验。
+7. 新增注册工厂测试覆盖编解码器注册、重复注册拒绝、按 `protocolId` 与 `name` 查找、取出后编解码往返，以及 SDK 默认工厂（含预注册 `protocolId=1` / `"load-native-k1"`）。
+
+---
+
 # 6. 分层、多接口设计与主要接口对象规划
 
 ## 6.1 设计原则
@@ -1548,6 +1817,9 @@ ctest --test-dir d:/CodeBudd/SHarePanel/build-mingw --output-on-failure
 | Core | `IFlowController` | `FlowController` | 流控 |
 | Core | `ISyncJournal` | `SqliteSyncJournal` | 持久化 |
 | Core | `IMetricsCollector` | `MetricsCollector` | 指标 |
+| Core | `ILoadDataCodec` | `LoadDataCodec` | 数据负荷字段级编解码（组合编码与解码） |
+| Core | `ILoadCodecRegistry` | `LoadCodecRegistry` | 按 `protocolId` / `name` 注册、查找与列举负荷编解码器 |
+| Core | `ILoadSchemaRegistry` | `LoadSchemaRegistry` | 负荷 schema 注册、存在性查询与字段校验 |
 | Extension | `IIntervalScheduler` | `IntervalScheduler` | 最小间隔、排队、限速、公平调度 |
 | Extension | `IPriorityProtocolCodec` | `PriorityProtocolCodec` | 竞争短消息与裁决结果编解码 |
 | Extension | `IPriorityArbiter` | `PriorityArbiter` | 服务端集中裁决、令牌与发送窗口 |
@@ -1682,6 +1954,46 @@ public:
     virtual void release(const RouteKey& key, std::size_t bytes) = 0;
     virtual void updateCredit(const RouteKey& key, std::uint32_t creditBytes) = 0;
     virtual bool highWaterMarkReached() const = 0;
+};
+```
+
+数据负荷编解码接口（`namespace sc::load`，详见 5.12）：
+
+```cpp
+class ILoadSchemaRegistry {
+public:
+    virtual ~ILoadSchemaRegistry() = default;
+    virtual CodecStatus registerSchema(const LoadSchema& schema) = 0;
+    virtual bool hasSchema(std::uint32_t schemaId) const = 0;
+    virtual CodecStatus validate(std::uint32_t schemaId,
+                                 const LoadBlock& block) const = 0;
+};
+
+class ILoadDataEncoder {
+public:
+    virtual ~ILoadDataEncoder() = default;
+    virtual CodecResult<EncodeOutput> encode(const EncodeRequest& request) const = 0;
+    virtual ProfileInfo profileInfo(LoadProfile profile) const = 0;
+};
+
+class ILoadDataDecoder {
+public:
+    virtual ~ILoadDataDecoder() = default;
+    virtual CodecResult<DecodeOutput> decode(const DecodeRequest& request) const = 0;
+};
+
+class ILoadDataCodec : public ILoadDataEncoder, public ILoadDataDecoder {};
+
+class ILoadCodecRegistry {
+public:
+    virtual ~ILoadCodecRegistry() = default;
+    virtual CodecStatus registerCodec(std::uint16_t protocolId,
+                                      const std::string& name,
+                                      std::shared_ptr<ILoadDataCodec> codec) = 0;
+    virtual std::shared_ptr<ILoadDataCodec> findCodec(std::uint16_t protocolId) const = 0;
+    virtual std::shared_ptr<ILoadDataCodec> findCodec(const std::string& name) const = 0;
+    virtual bool hasCodec(std::uint16_t protocolId) const = 0;
+    virtual std::vector<LoadCodecInfo> listCodecs() const = 0;
 };
 ```
 
@@ -3937,6 +4249,7 @@ Disabled → Stopped → Starting → Running → Stopping → Stopped
 | FR-063~065 | File/Group/SDK | M3/M5/M6 | testFileTransferCodec、testPushFlow、testPullFlow、testRelayDoesNotStoreFiles、sdk_file_transfer |
 | FR-066~067 | Group/SDK | M5/M6 | testSuperAdminManagement、authenticateSuperAdmin、deleteAdministrator、listAdministrators |
 | FR-068 | File/Web/SDK | M6 | sdk_file_transfer_web、/api/clients、/api/push、/api/pull、/api/tasks、/api/files |
+| FR-073 | Load/LoadCodecRegistry/SDK | M3/M5 | testProfileInfo、testAllProfilesRoundTrip、testFieldTypes、testDuplicatesAndLimits、testCorruptionDetection、testSchemaRegistry、编解码器注册/查重/查找/往返与 SDK 默认工厂测试 |
 | FR-011/028/029/030 | Acceptance | M4/M7 | TC-A-001~012、D0~D5 |
 | FR-004~008 | Transport/Routing | M3 | TC-I-001~011 |
 | FR-009~012 | Reliability/Flow | M4 | D2/D3/D4 |
@@ -4012,3 +4325,5 @@ Disabled → Stopped → Starting → Running → Stopping → Stopped
 | v1.42 | 2026-12-12 | 明确文件数据面仅支持单播，拒绝多目标/通配符/伪目标并阻止广播帧进入单播状态机；新增 MQTT 按主题发布与按主题分发入口，实现 `MqttFileBroadcast` 分组文件分发、control/data 主题规则、成员/分组过滤与错误事件；补充单播边界和广播分发测试，构建与 CTest 通过 |
 | v1.43 | 2026-12-12 | 新增 FR-071：SDK 与 `sharepanel-node` 独立进程覆盖 Windows、Android、Linux x86-64、Linux arm64；SDK 导出仅依赖 Core/Network/WebSockets/Sql，非 Windows 使用 Qt 跨平台硬件采集器；独立进程支持 server/client/broadcast-send/broadcast-receive 四种模式与统一退出信号；补充四平台构建矩阵 |
 | v1.44 | 2026-12-12 | 新增 FR-072 常驻内存守护程序方案：多目标进程配置、异常检测与退避重启、隔离熔断、生命周期状态机、本地 IPC 管理命令、JSONL 轮转日志、资源阈值控制、四平台开机自启映射与分阶段实现/验收标准 |
+| v1.45 | 2026-12-13 | 新增 FR-073 与 5.12 数据负荷与编解码器章节：定义 `LoadBlock` / `LoadField` / `LoadProfile` / `LoadSchema` 结构与 `ILoadDataCodec` 抽象接口，新增编解码器注册工厂、SDK 别名与默认工厂；同步接口总览、Core 接口声明、测试追踪矩阵，并修正 FR-063 帧头字节数为 128 |
+| v1.46 | 2026-12-13 | 实现 FR-022：业务载荷 sections 支持 LZ4 block 与 Zstd frame 压缩，内置精简第三方源码并关闭 Zstd 汇编路径；补齐 `logicalLength`/`wireLength`/`contentCrc`/`PayloadCompressed` 语义、未知算法与损坏数据拒绝、默认与自定义载荷编解码器往返测试；SDK 暴露 `PayloadCompression` 别名，`sdk_payload_codec` 示例演示 Zstd |

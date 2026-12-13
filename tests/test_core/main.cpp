@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -38,15 +39,23 @@ Bytes makePayload(std::size_t size) {
     return data;
 }
 
+BusinessPayload makeCompressedPayload(PayloadCompression compression,
+                                      std::size_t size) {
+    auto payload = BusinessPayloadCodec::makeSimple(makePayload(size),
+                                                    PayloadEncoding::Raw);
+    payload.header.compression = static_cast<std::uint8_t>(compression);
+    return payload;
+}
+
 class PrefixPayloadCodec final : public IBusinessPayloadCodec {
 public:
     Result<Bytes> encode(const BusinessPayload& payload) const override {
-        auto sections = delegate_.encodeSections(payload);
-        if (!sections.ok()) {
-            return {sections.error, {}};
+        auto encoded = delegate_.encode(payload);
+        if (!encoded.ok()) {
+            return {encoded.error, {}};
         }
         Bytes out = prefix();
-        out.insert(out.end(), sections.value.begin(), sections.value.end());
+        out.insert(out.end(), encoded.value.begin(), encoded.value.end());
         return {ErrorCode::Ok, std::move(out)};
     }
 
@@ -56,15 +65,8 @@ public:
             !std::equal(magic.begin(), magic.end(), wirePayload.begin())) {
             return {ErrorCode::InvalidPayload, {}};
         }
-        const Bytes sections(wirePayload.begin() + magic.size(),
-                             wirePayload.end());
-        auto decoded = delegate_.decodeSections(sections);
-        if (!decoded.ok()) {
-            return {decoded.error, {}};
-        }
-        decoded.value.header.magic = kPayloadMagic;
-        decoded.value.header.version = kPayloadVersion;
-        return decoded;
+        const Bytes inner(wirePayload.begin() + magic.size(), wirePayload.end());
+        return delegate_.decode(inner);
     }
 
     Result<Bytes> encodeSections(const BusinessPayload& payload) const override {
@@ -218,28 +220,120 @@ void testBusinessPayloadCodec() {
     assert(!codec.decode(broken).ok());
 }
 
+void testBusinessPayloadCompressionRoundTrip() {
+    BusinessPayloadCodec codec;
+    constexpr std::size_t kBodySize = 8192;
+
+    for (auto compression : {PayloadCompression::None, PayloadCompression::Lz4,
+                             PayloadCompression::Zstd}) {
+        auto payload = makeCompressedPayload(compression, kBodySize);
+        const auto logical = codec.encodeSections(payload);
+        assert(logical.ok());
+
+        auto wire = codec.encode(payload);
+        assert(wire.ok());
+        assert(wire.value.size() > sizeof(PayloadHeader));
+
+        auto decoded = codec.decode(wire.value);
+        assert(decoded.ok());
+        assert(decoded.value.header.compression ==
+               static_cast<std::uint8_t>(compression));
+        assert(decoded.value.header.logicalLength == logical.value.size());
+        assert(decoded.value.header.wireLength ==
+               static_cast<std::uint32_t>(wire.value.size() - sizeof(PayloadHeader)));
+        assert(decoded.value.sections.size() == 1);
+        assert(decoded.value.sections[0].value == makePayload(kBodySize));
+
+        const bool compressed = compression != PayloadCompression::None;
+        assert(((decoded.value.header.flags & PayloadCompressed) != 0) == compressed);
+        if (compressed) {
+            assert(decoded.value.header.wireLength <
+                   decoded.value.header.logicalLength);
+        } else {
+            assert(decoded.value.header.wireLength ==
+                   decoded.value.header.logicalLength);
+        }
+    }
+}
+
+void testBusinessPayloadCompressionFailures() {
+    BusinessPayloadCodec codec;
+
+    auto unsupportedPayload = makeCompressedPayload(PayloadCompression::None, 256);
+    unsupportedPayload.header.compression = 99;
+    assert(codec.encode(unsupportedPayload).error == ErrorCode::Unsupported);
+
+    auto encryptedPayload = makeCompressedPayload(PayloadCompression::None, 256);
+    encryptedPayload.header.encryption =
+        static_cast<std::uint8_t>(PayloadEncryption::AesGcm);
+    assert(codec.encode(encryptedPayload).error == ErrorCode::Unsupported);
+
+    auto plainWire = codec.encode(makeCompressedPayload(PayloadCompression::None, 256));
+    assert(plainWire.ok());
+
+    Bytes unknown = plainWire.value;
+    unknown[4] = 99;
+    assert(codec.decode(unknown).error == ErrorCode::Unsupported);
+
+    Bytes falseFlag = plainWire.value;
+    falseFlag[6] = static_cast<std::uint8_t>(falseFlag[6] | PayloadCompressed);
+    assert(codec.decode(falseFlag).error == ErrorCode::InvalidPayload);
+
+    auto lz4Wire = codec.encode(makeCompressedPayload(PayloadCompression::Lz4, 8192));
+    assert(lz4Wire.ok());
+
+    Bytes missingFlag = lz4Wire.value;
+    missingFlag[6] = static_cast<std::uint8_t>(missingFlag[6] & ~PayloadCompressed);
+    assert(codec.decode(missingFlag).error == ErrorCode::InvalidPayload);
+
+    Bytes badLogical = lz4Wire.value;
+    badLogical[12] = 0;
+    badLogical[13] = 0;
+    badLogical[14] = 0;
+    badLogical[15] = 0;
+    assert(codec.decode(badLogical).error == ErrorCode::InvalidPayload);
+
+    Bytes corruptLz4 = lz4Wire.value;
+    corruptLz4[sizeof(PayloadHeader) + 5] ^= 0xFF;
+    assert(!codec.decode(corruptLz4).ok());
+
+    Bytes truncated = lz4Wire.value;
+    truncated.resize(sizeof(PayloadHeader) + 2);
+    assert(!codec.decode(truncated).ok());
+
+    auto zstdWire = codec.encode(makeCompressedPayload(PayloadCompression::Zstd, 8192));
+    assert(zstdWire.ok());
+    Bytes corruptZstd = zstdWire.value;
+    corruptZstd[sizeof(PayloadHeader) + 5] ^= 0xFF;
+    assert(!codec.decode(corruptZstd).ok());
+}
+
 void testCustomPayloadDatasetCodec() {
     ProtocolCodec codec;
     codec.setBusinessPayloadCodec(std::make_shared<PrefixPayloadCodec>());
 
-    Message message;
-    message.header.senderId = 40;
-    message.header.targetId = 41;
-    message.header.messageId = 400;
-    message.businessPayload =
-        BusinessPayloadCodec::makeSimple(makePayload(256), PayloadEncoding::Raw);
+    for (auto compression : {PayloadCompression::None, PayloadCompression::Lz4,
+                             PayloadCompression::Zstd}) {
+        Message message;
+        message.header.senderId = 40;
+        message.header.targetId = 41;
+        message.header.messageId = 400;
+        message.businessPayload = makeCompressedPayload(compression, 256);
 
-    const auto encoded = codec.encodeFullMessage(message);
-    assert(encoded.ok());
-    const auto decoded = codec.decodeFullMessage(encoded.value);
-    assert(decoded.ok());
-    assert(decoded.value.businessPayload.sections.size() == 1);
-    assert(decoded.value.businessPayload.sections[0].value == makePayload(256));
+        const auto encoded = codec.encodeFullMessage(message);
+        assert(encoded.ok());
+        const auto decoded = codec.decodeFullMessage(encoded.value);
+        assert(decoded.ok());
+        assert(decoded.value.businessPayload.sections.size() == 1);
+        assert(decoded.value.businessPayload.sections[0].value == makePayload(256));
+        assert(decoded.value.businessPayload.header.compression ==
+               static_cast<std::uint8_t>(compression));
 
-    const Bytes prefix{'S', 'P', 'C', '1'};
-    assert(decoded.value.wirePayload.size() >= prefix.size());
-    assert(std::equal(prefix.begin(), prefix.end(),
-                      decoded.value.wirePayload.begin()));
+        const Bytes prefix{'S', 'P', 'C', '1'};
+        assert(decoded.value.wirePayload.size() >= prefix.size());
+        assert(std::equal(prefix.begin(), prefix.end(),
+                          decoded.value.wirePayload.begin()));
+    }
 }
 
 } // namespace
@@ -255,6 +349,8 @@ int main(int argc, char** argv) {
     testFragmentation();
     testCorruption();
     testBusinessPayloadCodec();
+    testBusinessPayloadCompressionRoundTrip();
+    testBusinessPayloadCompressionFailures();
     testCustomPayloadDatasetCodec();
     sc::tests::runLoadCodecTests();
     sc::tests::runIntervalSchedulerTests();

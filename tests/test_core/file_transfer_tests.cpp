@@ -164,6 +164,51 @@ void pumpUntilIdle(MemoryRelay& relay,
     assert(delivered < 100000);
 }
 
+Bytes relayThroughGroupServer(const RelayFrame& frame) {
+    GroupDataRouting request;
+    Bytes body;
+    assert(decodeGroupDataMessage(frame.frame, &request, &body));
+    assert(request.kind == kGroupDataSendRequest);
+    assert(request.guid == frame.senderGuid);
+    assert(request.targetGuid == frame.targetGuid);
+
+    GroupDataRouting deliver;
+    deliver.kind = kGroupDataDeliver;
+    deliver.requestId = request.requestId;
+    deliver.senderGuid = frame.senderGuid;
+    deliver.targetGuid = frame.targetGuid;
+    deliver.application = request.application;
+
+    Bytes wire;
+    assert(buildGroupDataMessage(deliver, body, &wire));
+    return wire;
+}
+
+void pumpThroughGroupServer(MemoryRelay& relay,
+                            FileTransferService& a,
+                            FileTransferService& b,
+                            const std::string& guidA) {
+    std::size_t delivered = 0;
+    while (!relay.empty() && delivered < 100000) {
+        RelayFrame frame = relay.pop();
+        const Bytes wire = relayThroughGroupServer(frame);
+        std::string error;
+        const bool consumed = frame.targetGuid == guidA
+                                  ? a.handleFrame(frame.senderGuid, wire, &error)
+                                  : b.handleFrame(frame.senderGuid, wire, &error);
+        assert(consumed);
+        if (!error.empty()) {
+            std::cerr << "pumpThroughGroupServer error: " << error
+                      << " sender=" << frame.senderGuid
+                      << " target=" << frame.targetGuid
+                      << " frameBytes=" << wire.size() << std::endl;
+        }
+        assert(error.empty());
+        ++delivered;
+    }
+    assert(delivered < 100000);
+}
+
 void testFileBlockCodec() {
     assert(FileBlockCodec::blockCountFor(6000, 2048) == 3);
     assert(FileBlockCodec::blockCountFor(0, 2048) == 0);
@@ -545,6 +590,61 @@ void testPullFlow() {
 
     assert(std::filesystem::is_regular_file(destination));
     assert(readBytes(destination) == source);
+    const auto destinationPermissions = std::filesystem::status(destination).permissions();
+    assert((destinationPermissions &
+            (std::filesystem::perms::owner_exec |
+             std::filesystem::perms::group_exec |
+             std::filesystem::perms::others_exec)) ==
+           std::filesystem::perms::none);
+    assert(a.activeTransferCount() == 0);
+    assert(b.activeTransferCount() == 0);
+    assert(a.stats().completed == 1);
+    assert(b.stats().completed == 1);
+    assert(logA.has(transferId, EventType::Completed));
+    assert(logB.has(transferId, EventType::Completed));
+}
+
+void testGroupServerDeliveredFrames() {
+    TempDirGuard temp("sharepanel_file_group_deliver_tests");
+    const std::string guidA = "guid-file-a";
+    const std::string guidB = "guid-file-b";
+
+    MemoryRelay relay;
+    EventLog logA;
+    EventLog logB;
+
+    FileTransferOptions optionsA;
+    optionsA.selfGuid = guidA;
+    optionsA.incomingDirectory = temp.path() / "a-incoming";
+    optionsA.outgoingRoot = temp.path() / "a-outgoing";
+    optionsA.chunkSize = 317;
+
+    FileTransferOptions optionsB = optionsA;
+    optionsB.selfGuid = guidB;
+    optionsB.incomingDirectory = temp.path() / "b-incoming";
+    optionsB.outgoingRoot = temp.path() / "b-outgoing";
+
+    FileTransferService a(optionsA, relay.handlerFor(guidA));
+    FileTransferService b(optionsB, relay.handlerFor(guidB));
+    logA.install(a);
+    logB.install(b);
+
+    const Bytes source = makeBytes(913);
+    const auto sourcePath = temp.path() / "a-outgoing" / "shared" / "relayed.bin";
+    writeBytes(sourcePath, source);
+    const auto destination = temp.path() / "b-download" / "relayed.bin";
+
+    std::string transferId;
+    const auto start = b.pullFile(guidA, "shared/relayed.bin", destination,
+                                  &transferId);
+    assert(start.ok());
+    assert(!transferId.empty());
+    assert(!relay.empty());
+
+    pumpThroughGroupServer(relay, a, b, guidA);
+
+    assert(std::filesystem::is_regular_file(destination));
+    assert(readBytes(destination) == source);
     assert(a.activeTransferCount() == 0);
     assert(b.activeTransferCount() == 0);
     assert(a.stats().completed == 1);
@@ -587,6 +687,55 @@ void testRelayDoesNotStoreFiles() {
     assert(relayFiles == 0);
     assert(std::filesystem::is_regular_file(
         temp.path() / "client-incoming" / "copy.bin"));
+}
+
+void testChecksumRequest() {
+    TempDirGuard temp("sharepanel_file_checksum_tests");
+    const std::string guidA = "guid-checksum-a";
+    const std::string guidB = "guid-checksum-b";
+
+    MemoryRelay relay;
+    FileTransferOptions optionsA;
+    optionsA.selfGuid = guidA;
+    optionsA.incomingDirectory = temp.path() / "a-incoming";
+    optionsA.outgoingRoot = temp.path() / "a-outgoing";
+
+    FileTransferOptions optionsB = optionsA;
+    optionsB.selfGuid = guidB;
+    optionsB.incomingDirectory = temp.path() / "b-incoming";
+    optionsB.outgoingRoot = temp.path() / "b-outgoing";
+
+    FileTransferService a(optionsA, relay.handlerFor(guidA));
+    FileTransferService b(optionsB, relay.handlerFor(guidB));
+
+    const Bytes payload = makeBytes(321);
+    const auto filePath =
+        optionsB.incomingDirectory / "nested" / "checksum.bin";
+    std::filesystem::create_directories(filePath.parent_path());
+    writeBytes(filePath, payload);
+
+    bool called = false;
+    sdk::Result callbackResult;
+    FileTransferDigest digest{};
+    bool hasSha256 = false;
+    const auto started = a.requestChecksum(
+        guidB, "nested/checksum.bin", true,
+        [&](const sdk::Result& result, const FileTransferDigest& sha256,
+            bool has, const std::string&) {
+            called = true;
+            callbackResult = result;
+            digest = sha256;
+            hasSha256 = has;
+        },
+        nullptr);
+    assert(started.ok());
+    pumpUntilIdle(relay, a, b, guidA);
+
+    assert(called);
+    assert(callbackResult.ok());
+    assert(hasSha256);
+    assert(digest == FileBlockCodec::checksum(payload,
+                                              BlockChecksumMethod::Sha256));
 }
 
 void testUnicastOnlyConstraints() {
@@ -737,7 +886,9 @@ void runFileTransferTests() {
     testFileTransferCodec();
     testPushFlow();
     testPullFlow();
+    testGroupServerDeliveredFrames();
     testRelayDoesNotStoreFiles();
+    testChecksumRequest();
     testUnicastOnlyConstraints();
     testMqttTopicAwareTransport();
     testMqttFileBroadcast();

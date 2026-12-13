@@ -24,8 +24,11 @@ foreach(example IN LISTS SHAREPANEL_SDK_EXAMPLES)
     )
 endforeach()
 
-add_custom_command(TARGET sdk_file_transfer_web POST_BUILD
+add_custom_target(sdk_file_transfer_web_html ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/web/file_transfer_console.html"
         "$<TARGET_FILE_DIR:sdk_file_transfer_web>/file_transfer_console.html"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/file_transfer_console.html"
+    COMMENT "Copying SharePanel file transfer web console page"
 )
+add_dependencies(sdk_file_transfer_web sdk_file_transfer_web_html)

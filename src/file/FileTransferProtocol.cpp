@@ -96,6 +96,8 @@ const char* messageTypeName(MessageType type) {
         return "delete";
     case MessageType::Rmdir:
         return "rmdir";
+    case MessageType::Mkdir:
+        return "mkdir";
     }
     return "unknown";
 }
@@ -245,7 +247,7 @@ bool FileTransferCodec::decode(const Bytes& wire,
     if (header.messageType <
             static_cast<std::uint8_t>(MessageType::Req) ||
         header.messageType >
-            static_cast<std::uint8_t>(MessageType::Rmdir)) {
+            static_cast<std::uint8_t>(MessageType::Mkdir)) {
         return setError(error, "invalid file transfer type");
     }
 

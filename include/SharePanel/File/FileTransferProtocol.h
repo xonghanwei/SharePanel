@@ -34,7 +34,8 @@ enum class MessageType : std::uint8_t {
     SyncPlan = 12,
     Progress = 13,
     Delete = 14,
-    Rmdir = 15
+    Rmdir = 15,
+    Mkdir = 16
 };
 
 enum TransferFlag : std::uint8_t {

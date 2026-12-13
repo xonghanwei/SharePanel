@@ -10,9 +10,11 @@
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "SharePanel/File/FileTransferService.h"
 #include "SharePanel/File/MqttFileBroadcast.h"
 #include "SharePanel/SDK/SharePanelSdk.h"
 
@@ -65,6 +67,15 @@ std::string toStd(const QString& value) {
 
 std::filesystem::path toPath(const QString& value) {
     return std::filesystem::path(value.toStdString());
+}
+
+QString digestHex(const filetransfer::FileTransferDigest& digest) {
+    QString text;
+    text.reserve(64);
+    for (const auto byte : digest) {
+        text += QString::number(byte, 16).rightJustified(2, QLatin1Char('0'));
+    }
+    return text;
 }
 
 QString optionValue(QCommandLineParser& parser,
@@ -148,6 +159,14 @@ void configureParser(QCommandLineParser* parser) {
         QCommandLineOption(QStringList() << QStringLiteral("group-password"),
                            QStringLiteral("Bridge group password"),
                            QStringLiteral("password")),
+        QCommandLineOption(QStringList() << QStringLiteral("client-account"),
+                           QStringLiteral("Client login account (ASCII; defaults to "
+                                          "an ASCII name derived from --guid)"),
+                           QStringLiteral("account")),
+        QCommandLineOption(QStringList() << QStringLiteral("client-password"),
+                           QStringLiteral("Client login password (defaults to "
+                                          "--group-password)"),
+                           QStringLiteral("password")),
         QCommandLineOption(QStringList() << QStringLiteral("group-name"),
                            QStringLiteral("Bridge group display name"),
                            QStringLiteral("name")),
@@ -172,10 +191,30 @@ void configureParser(QCommandLineParser* parser) {
                                           "topic when group auth is enabled"),
                            QStringLiteral("topic")),
         QCommandLineOption(QStringList() << QStringLiteral("file"),
-                           QStringLiteral("Local file to broadcast"),
+                           QStringLiteral("Local file to broadcast, push source or "
+                                          "pull destination"),
                            QStringLiteral("path")),
+        QCommandLineOption(QStringList() << QStringLiteral("file-op"),
+                           QStringLiteral("Client file operation: push, pull, list, "
+                                          "mkdir, delete, rmdir, checksum or sync"),
+                           QStringLiteral("operation")),
+        QCommandLineOption(QStringList() << QStringLiteral("target-guid"),
+                           QStringLiteral("Target client GUID for file operations"),
+                           QStringLiteral("guid")),
+        QCommandLineOption(QStringList() << QStringLiteral("local-name"),
+                           QStringLiteral("Pull destination name under --incoming-dir"),
+                           QStringLiteral("name")),
+        QCommandLineOption(QStringList() << QStringLiteral("root"),
+                           QStringLiteral("File operation root: outgoing (default) "
+                                          "or incoming"),
+                           QStringLiteral("root"), QStringLiteral("outgoing")),
+        QCommandLineOption(QStringList() << QStringLiteral("sync-action"),
+                           QStringLiteral("Sync item action: copy (default), delete, "
+                                          "rmdir or skip"),
+                           QStringLiteral("action"), QStringLiteral("copy")),
         QCommandLineOption(QStringList() << QStringLiteral("remote-path"),
-                           QStringLiteral("Receiver-relative broadcast path"),
+                           QStringLiteral("Receiver-relative broadcast path or "
+                                          "file operation path"),
                            QStringLiteral("path")),
         QCommandLineOption(QStringList() << QStringLiteral("incoming-dir"),
                            QStringLiteral("Directory for received files"),
@@ -244,6 +283,132 @@ bool ensureBridgeGroup(GroupAdminHandle* admin,
     return true;
 }
 
+// Group clients log in with individual client accounts; the group is resolved
+// from the client guid, never from the login account. Derive a stable ASCII
+// account from the guid by default (accounts must not contain Chinese chars).
+QString defaultClientAccount(const QString& guid) {
+    QString sanitized;
+    for (const QChar ch : guid) {
+        const ushort code = ch.unicode();
+        if ((code >= 'a' && code <= 'z') || (code >= 'A' && code <= 'Z') ||
+            (code >= '0' && code <= '9') || ch == QLatin1Char('-') ||
+            ch == QLatin1Char('_')) {
+            sanitized.append(ch);
+        } else {
+            sanitized.append(QLatin1Char('x'));
+        }
+    }
+    return sanitized.isEmpty() ? QStringLiteral("node-client")
+                               : QStringLiteral("node-client-") + sanitized;
+}
+
+// Find the bridge group by its (unchanged) group account and make sure a
+// client account exists for this guid before the connection authenticates.
+// A zero groupId means "resolve it from groupAccount" via listGroups.
+bool ensureClientAccount(GroupAdminHandle* admin,
+                         const QString& superAccount,
+                         const QString& superPassword,
+                         const QString& groupAccount,
+                         const QString& account,
+                         const QString& guid,
+                         std::uint32_t groupId,
+                         const QString& password,
+                         const QString& displayName,
+                         QString* error) {
+    if (groupId == 0 && !groupAccount.isEmpty()) {
+        std::vector<GroupInfo> groups;
+        auto result = admin->listGroups(&groups);
+        if (!result.ok()) {
+            *error = QString::fromStdString(result.message);
+            return false;
+        }
+        bool found = false;
+        for (const GroupInfo& group : groups) {
+            if (QString::fromStdString(group.account) == groupAccount) {
+                groupId = group.groupId;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            *error = QStringLiteral("bridge group not found: %1").arg(groupAccount);
+            return false;
+        }
+    }
+    if (groupId == 0) {
+        *error = QStringLiteral("unknown bridge group id");
+        return false;
+    }
+
+    std::vector<ClientAccountInfo> accounts;
+    auto result = admin->listClientAccounts(toStd(superAccount), toStd(superPassword),
+                                            groupId, &accounts);
+    if (!result.ok()) {
+        *error = QString::fromStdString(result.message);
+        return false;
+    }
+    for (const ClientAccountInfo& info : accounts) {
+        if (QString::fromStdString(info.account) == account) {
+            if (QString::fromStdString(info.guid) != guid) {
+                *error = QStringLiteral("client account %1 belongs to guid %2, not %3")
+                             .arg(account, QString::fromStdString(info.guid), guid);
+                return false;
+            }
+            return true;
+        }
+    }
+    result = admin->createClientAccount(toStd(superAccount), toStd(superPassword),
+                                        toStd(account), toStd(guid), groupId,
+                                        toStd(password), toStd(displayName),
+                                        nullptr);
+    if (!result.ok()) {
+        *error = QString::fromStdString(result.message);
+        return false;
+    }
+    return true;
+}
+
+// Open the same group database the bridge server uses, provision the client
+// account and return the credentials the connection should log in with.
+bool prepareClientLogin(QCommandLineParser& parser,
+                        const QString& groupAccount,
+                        std::uint32_t knownGroupId,
+                        const QString& guid,
+                        const QString& name,
+                        const QString& groupPassword,
+                        QString* clientAccount,
+                        QString* clientPassword,
+                        QString* error) {
+    *clientAccount = optionValue(parser, "client-account", "SHAREPANEL_CLIENT_ACCOUNT",
+                                 defaultClientAccount(guid));
+    *clientPassword = optionValue(parser, "client-password", "SHAREPANEL_CLIENT_PASSWORD",
+                                  groupPassword);
+    const QString superAdmin = optionValue(
+        parser, "super-admin", "SHAREPANEL_SUPER_ADMIN",
+        QString::fromLatin1(kSuperAdminAccount));
+    const QString superPassword = optionValue(
+        parser, "super-password", "SHAREPANEL_SUPER_PASSWORD",
+        QString::fromLatin1(kSuperAdminInitialPassword));
+    const QString dbPath = optionValue(
+        parser, "db", "SHAREPANEL_DB",
+        dataDirectory() + QStringLiteral("/sharepanel_groups.sqlite3"));
+
+    GroupServerOptions adminOptions;
+    adminOptions.enabled = true;
+    adminOptions.databasePath = toStd(dbPath);
+    GroupAdminHandle admin;
+    auto result = SharePanelSdk::openGroupDatabase(adminOptions, &admin);
+    if (!result.ok()) {
+        *error = QString::fromStdString(result.message);
+        return false;
+    }
+    const bool ok = ensureClientAccount(&admin, superAdmin, superPassword,
+                                        groupAccount, *clientAccount, guid,
+                                        knownGroupId, *clientPassword, name, error);
+    admin.close();
+    return ok;
+}
+
 MqttOptions makeMqttOptions(const QString& broker,
                             const QString& topic,
                             const QString& subscribeTopic,
@@ -257,6 +422,355 @@ MqttOptions makeMqttOptions(const QString& broker,
     options.groupClient = profile;
     options.groupServer = groupServer;
     return options;
+}
+
+int runClientFileOp(QCoreApplication& app, QCommandLineParser& parser) {
+    const QString operation = optionValue(parser, "file-op", "SHAREPANEL_FILE_OP", {})
+                                  .trimmed().toLower();
+    static const QStringList supported{
+        QStringLiteral("push"),    QStringLiteral("pull"),
+        QStringLiteral("list"),    QStringLiteral("mkdir"),
+        QStringLiteral("delete"),  QStringLiteral("rmdir"),
+        QStringLiteral("checksum"), QStringLiteral("sync")};
+    if (!supported.contains(operation)) {
+        qCritical().noquote() << "--file-op must be one of" << supported.join(QStringLiteral(", "));
+        return 2;
+    }
+    const QString targetGuid = optionValue(parser, "target-guid",
+                                           "SHAREPANEL_TARGET_GUID", {}).trimmed();
+    if (targetGuid.isEmpty()) {
+        qCritical() << "--file-op requires --target-guid";
+        return 2;
+    }
+    const QString rootName = optionValue(parser, "root", "SHAREPANEL_FILE_ROOT",
+                                         QStringLiteral("outgoing"))
+                                 .trimmed().toLower();
+    if (rootName != QStringLiteral("incoming") &&
+        rootName != QStringLiteral("outgoing")) {
+        qCritical() << "--root must be incoming or outgoing";
+        return 2;
+    }
+    const bool incomingRoot = rootName == QStringLiteral("incoming");
+    const QString remoteText = optionValue(parser, "remote-path",
+                                           "SHAREPANEL_REMOTE_PATH", {});
+    const QString localFile = optionValue(parser, "file", "SHAREPANEL_FILE", {});
+    const QString localName = optionValue(parser, "local-name",
+                                          "SHAREPANEL_LOCAL_NAME", {});
+    const QString defaultDir = dataDirectory();
+    const QString incoming = optionValue(parser, "incoming-dir",
+                                         "SHAREPANEL_INCOMING",
+                                         defaultDir + QStringLiteral("/incoming"));
+    const QString outgoing = optionValue(parser, "outgoing-dir",
+                                         "SHAREPANEL_OUTGOING",
+                                         defaultDir + QStringLiteral("/outgoing"));
+    QDir().mkpath(incoming);
+    QDir().mkpath(outgoing);
+
+    std::filesystem::path pushSource;
+    std::filesystem::path pullDestination;
+    std::string remotePath = toStd(remoteText);
+    filetransfer::FileSystemAction fsAction = filetransfer::FileSystemAction::Mkdir;
+    filetransfer::SyncAction syncAction = filetransfer::SyncAction::Copy;
+    std::string syncSource;
+
+    if (operation == QStringLiteral("push")) {
+        if (localFile.isEmpty()) {
+            qCritical() << "push requires --file";
+            return 2;
+        }
+        pushSource = toPath(localFile);
+        if (QFileInfo(localFile).isRelative() && !std::filesystem::exists(pushSource)) {
+            pushSource = toPath(QDir(outgoing).filePath(localFile));
+        }
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(pushSource, error)) {
+            qCritical().noquote() << "push source not found:"
+                                  << QString::fromStdString(pushSource.string());
+            return 2;
+        }
+        if (remotePath.empty()) {
+            remotePath = QFileInfo(localFile).fileName().toStdString();
+        }
+    } else if (operation == QStringLiteral("pull")) {
+        if (remotePath.empty()) {
+            qCritical() << "pull requires --remote-path";
+            return 2;
+        }
+        const QString destination = !localFile.isEmpty()
+                                        ? localFile
+                                        : (!localName.isEmpty()
+                                               ? QDir(incoming).filePath(localName)
+                                               : QDir(incoming).filePath(
+                                                     remoteText.section(QLatin1Char('/'), -1)));
+        pullDestination = toPath(QFileInfo(destination).isRelative()
+                                     ? QDir(incoming).filePath(destination)
+                                     : destination);
+        QDir().mkpath(QFileInfo(QString::fromStdString(
+                          pullDestination.parent_path().string())).absolutePath());
+    } else if (operation == QStringLiteral("mkdir") ||
+               operation == QStringLiteral("delete") ||
+               operation == QStringLiteral("rmdir")) {
+        if (remotePath.empty()) {
+            qCritical().noquote() << operation << "requires --remote-path";
+            return 2;
+        }
+        fsAction = operation == QStringLiteral("mkdir")
+                       ? filetransfer::FileSystemAction::Mkdir
+                       : (operation == QStringLiteral("delete")
+                              ? filetransfer::FileSystemAction::Delete
+                              : filetransfer::FileSystemAction::Rmdir);
+    } else if (operation == QStringLiteral("checksum")) {
+        if (remotePath.empty()) {
+            qCritical() << "checksum requires --remote-path";
+            return 2;
+        }
+    } else if (operation == QStringLiteral("sync")) {
+        if (remotePath.empty()) {
+            qCritical() << "sync requires --remote-path as the target path";
+            return 2;
+        }
+        const QString action = optionValue(parser, "sync-action",
+                                           "SHAREPANEL_SYNC_ACTION",
+                                           QStringLiteral("copy"))
+                                   .trimmed().toLower();
+        if (action == QStringLiteral("delete")) {
+            syncAction = filetransfer::SyncAction::Delete;
+        } else if (action == QStringLiteral("rmdir")) {
+            syncAction = filetransfer::SyncAction::Rmdir;
+        } else if (action == QStringLiteral("skip")) {
+            syncAction = filetransfer::SyncAction::Skip;
+        } else if (action != QStringLiteral("copy")) {
+            qCritical() << "--sync-action must be copy, delete, rmdir or skip";
+            return 2;
+        }
+        if (syncAction == filetransfer::SyncAction::Copy) {
+            if (localFile.isEmpty()) {
+                qCritical() << "sync copy requires --file as the source path";
+                return 2;
+            }
+            syncSource = toStd(localFile);
+        }
+    }
+
+    const QString host = optionValue(parser, "host", "SHAREPANEL_HOST",
+                                     QStringLiteral("127.0.0.1"));
+    const quint16 tcpPort = optionPort(parser, "tcp-port",
+                                       "SHAREPANEL_TCP_PORT", 19020);
+    const QString account = optionValue(parser, "group-account",
+                                        "SHAREPANEL_GROUP",
+                                        QStringLiteral("admin1"));
+    const QString password = optionValue(parser, "group-password",
+                                         "SHAREPANEL_GROUP_PASSWORD",
+                                         QStringLiteral("secret"));
+    const QString guid = optionValue(parser, "guid", "SHAREPANEL_GUID",
+                                     QStringLiteral("guid-node-client"));
+    const QString name = optionValue(parser, "name", "SHAREPANEL_NAME",
+                                     QStringLiteral("SharePanel Node"));
+
+    QString clientAccount;
+    QString clientPassword;
+    QString loginError;
+    if (!prepareClientLogin(parser, account, 0, guid, name, password,
+                            &clientAccount, &clientPassword, &loginError)) {
+        qCritical().noquote() << "prepare client account failed:" << loginError;
+        return 2;
+    }
+
+    TcpClientHandle client;
+    filetransfer::FileTransferOptions fileOptions;
+    fileOptions.selfGuid = toStd(guid);
+    fileOptions.incomingDirectory = toPath(incoming);
+    fileOptions.outgoingRoot = toPath(outgoing);
+    fileOptions.chunkSize = optionUInt(parser, "chunk-size",
+                                       "SHAREPANEL_CHUNK_SIZE",
+                                       static_cast<std::uint32_t>(
+                                           filetransfer::kDefaultChunkBytes));
+    auto fileService = std::make_shared<filetransfer::FileTransferService>(
+        fileOptions, [&client](const std::string&, const Bytes& wire) {
+            return client.send(wire);
+        });
+
+    bool finished = false;
+    bool succeeded = false;
+    QString resultText;
+    std::string activeId;
+    const auto complete = [&](bool ok, const QString& message) {
+        if (finished) {
+            return;
+        }
+        finished = true;
+        succeeded = ok;
+        resultText = message;
+        (ok ? qInfo() : qCritical()).noquote() << message;
+        app.quit();
+    };
+    fileService->setEventHandler(
+        [&](const filetransfer::FileTransferEvent& event) {
+            qInfo().noquote() << "file event type=" << static_cast<int>(event.type)
+                              << "id=" << QString::fromStdString(event.transferId)
+                              << "peer=" << QString::fromStdString(event.peerGuid)
+                              << "bytes=" << event.transferredBytes << "/"
+                              << event.totalSize
+                              << "error=" << QString::fromStdString(
+                                     filetransfer::errorCodeName(event.error))
+                              << "message=" << QString::fromStdString(event.message);
+            if (!activeId.empty() && event.transferId != activeId) {
+                return;
+            }
+            if (event.type == filetransfer::EventType::Completed) {
+                complete(true, QStringLiteral("file %1 completed id=%2 path=%3 bytes=%4/%5")
+                                   .arg(operation,
+                                        QString::fromStdString(event.transferId),
+                                        QString::fromStdString(event.path))
+                                   .arg(event.transferredBytes)
+                                   .arg(event.totalSize));
+            } else if (event.type == filetransfer::EventType::Failed ||
+                       event.type == filetransfer::EventType::Cancelled) {
+                complete(false, QStringLiteral("file %1 failed id=%2 error=%3 message=%4")
+                                    .arg(operation,
+                                         QString::fromStdString(event.transferId),
+                                         QString::fromStdString(
+                                             filetransfer::errorCodeName(event.error)),
+                                         QString::fromStdString(event.message)));
+            }
+        });
+
+    TcpClientOptions clientOptions;
+    clientOptions.host = toStd(host);
+    clientOptions.port = tcpPort;
+    clientOptions.groupClient =
+        makeGroupClient(clientAccount, clientPassword, guid, name);
+    clientOptions.groupClient.dataMessageHandler =
+        [fileService](const std::string& sender, const Bytes& wire) {
+            std::string error;
+            if (!fileService->handleFrame(sender, wire, &error) || !error.empty()) {
+                qWarning().noquote() << "drop file frame from"
+                                     << QString::fromStdString(sender)
+                                     << "error=" << QString::fromStdString(error);
+            }
+        };
+    auto result = SharePanelSdk::connectTcpClient(clientOptions, &client);
+    if (!result.ok()) {
+        qCritical().noquote() << "connect TCP failed:"
+                              << QString::fromStdString(result.message);
+        return 2;
+    }
+    qInfo().noquote() << "tcp client connected host=" << host << "port=" << tcpPort;
+
+    const auto runOperation = [&]() {
+        std::string id;
+        sdk::Result started;
+        if (operation == QStringLiteral("push")) {
+            started = fileService->pushFile(toStd(targetGuid), pushSource, remotePath, &id);
+        } else if (operation == QStringLiteral("pull")) {
+            started = fileService->pullFile(toStd(targetGuid), remotePath,
+                                            pullDestination, &id);
+        } else if (operation == QStringLiteral("list")) {
+            started = fileService->listDirectory(
+                toStd(targetGuid), remotePath, incomingRoot,
+                [&](const sdk::Result& result,
+                    const std::vector<filetransfer::FileListEntry>& entries,
+                    const std::string&) {
+                    if (!result.ok()) {
+                        complete(false, QStringLiteral("list failed: %1")
+                                            .arg(QString::fromStdString(result.message)));
+                        return;
+                    }
+                    QStringList lines;
+                    for (const auto& entry : entries) {
+                        lines << QStringLiteral("%1 %2 %3 %4")
+                                     .arg(entry.directory ? QStringLiteral("dir")
+                                                          : QStringLiteral("file"))
+                                     .arg(QString::fromStdString(entry.path))
+                                     .arg(entry.size)
+                                     .arg(entry.hasSha256 ? digestHex(entry.sha256)
+                                                          : QStringLiteral("-"));
+                    }
+                    complete(true, QStringLiteral("list completed path=%1 entries=%2\n%3")
+                                       .arg(remoteText)
+                                       .arg(entries.size())
+                                       .arg(lines.join(QStringLiteral("\n"))));
+                },
+                &id);
+        } else if (operation == QStringLiteral("checksum")) {
+            started = fileService->requestChecksum(
+                toStd(targetGuid), remotePath, incomingRoot,
+                [&](const sdk::Result& result,
+                    const filetransfer::FileTransferDigest& digest,
+                    bool hasSha256, const std::string&) {
+                    if (!result.ok() || !hasSha256) {
+                        complete(false, QStringLiteral("checksum failed: %1")
+                                            .arg(result.ok()
+                                                     ? QStringLiteral("peer returned no digest")
+                                                     : QString::fromStdString(result.message)));
+                        return;
+                    }
+                    complete(true, QStringLiteral("checksum path=%1 sha256=%2")
+                                       .arg(remoteText, digestHex(digest)));
+                },
+                &id);
+        } else {
+            const auto ackHandler = [&](const sdk::Result& result, const std::string&) {
+                if (!result.ok()) {
+                    complete(false, QStringLiteral("%1 failed: %2")
+                                        .arg(operation,
+                                             QString::fromStdString(result.message)));
+                    return;
+                }
+                complete(true, QStringLiteral("%1 completed path=%2")
+                                   .arg(operation, remoteText));
+            };
+            if (operation == QStringLiteral("sync")) {
+                filetransfer::FileSyncItem item;
+                item.sourcePath = syncSource;
+                item.targetPath = remotePath;
+                item.action = syncAction;
+                started = fileService->syncFiles(toStd(targetGuid), {item},
+                                                 ackHandler, &id);
+            } else {
+                started = fileService->requestFileSystemAction(
+                    toStd(targetGuid), remotePath, incomingRoot, fsAction,
+                    ackHandler, &id);
+            }
+        }
+        if (!started.ok()) {
+            complete(false, QStringLiteral("file %1 start failed: %2")
+                                .arg(operation,
+                                     QString::fromStdString(started.message)));
+            return;
+        }
+        activeId = id;
+        qInfo().noquote() << "file op" << operation
+                          << "started=" << QString::fromStdString(
+                                 sdk::statusName(started.status))
+                          << "id=" << QString::fromStdString(id);
+    };
+
+    auto* startTimer = new QTimer(&app);
+    QObject::connect(startTimer, &QTimer::timeout, &app, [&]() {
+        if (!client.groupAuthState().authenticated) {
+            return;
+        }
+        startTimer->stop();
+        runOperation();
+    });
+    startTimer->start(20);
+    QTimer::singleShot(30000, &app, [&]() {
+        if (!finished) {
+            complete(false, QStringLiteral("file %1 timed out").arg(operation));
+        }
+    });
+
+    app.exec();
+    if (!finished) {
+        if (resultText.isEmpty()) {
+            qCritical() << "file operation stopped without result";
+        } else {
+            qCritical().noquote() << resultText;
+        }
+        return 3;
+    }
+    return succeeded ? 0 : 3;
 }
 
 int runServer(QCoreApplication& app, QCommandLineParser& parser) {
@@ -373,6 +887,10 @@ int runServer(QCoreApplication& app, QCommandLineParser& parser) {
 }
 
 int runClient(QCoreApplication& app, QCommandLineParser& parser) {
+    if (parser.isSet("file-op") || !envOr("SHAREPANEL_FILE_OP", {}).isEmpty()) {
+        return runClientFileOp(app, parser);
+    }
+
     const QString host = optionValue(parser, "host", "SHAREPANEL_HOST",
                                      QStringLiteral("127.0.0.1"));
     const quint16 tcpPort = optionPort(parser, "tcp-port",
@@ -388,23 +906,65 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
                                      QStringLiteral("guid-node-client"));
     const QString name = optionValue(parser, "name", "SHAREPANEL_NAME",
                                      QStringLiteral("SharePanel Node"));
+
+    QString clientAccount;
+    QString clientPassword;
+    QString loginError;
+    if (!prepareClientLogin(parser, account, 0, guid, name, password,
+                            &clientAccount, &clientPassword, &loginError)) {
+        qCritical().noquote() << "prepare client account failed:" << loginError;
+        return 2;
+    }
+
     const QString incoming = optionValue(parser, "incoming-dir",
                                          "SHAREPANEL_INCOMING",
                                          defaultDir + QStringLiteral("/incoming"));
+    const QString outgoing = optionValue(parser, "outgoing-dir",
+                                         "SHAREPANEL_OUTGOING",
+                                         defaultDir + QStringLiteral("/outgoing"));
+    QDir().mkpath(incoming);
+    QDir().mkpath(outgoing);
+
+    TcpClientHandle client;
+    filetransfer::FileTransferOptions fileOptions;
+    fileOptions.selfGuid = toStd(guid);
+    fileOptions.incomingDirectory = toPath(incoming);
+    fileOptions.outgoingRoot = toPath(outgoing);
+    fileOptions.chunkSize = optionUInt(parser, "chunk-size",
+                                       "SHAREPANEL_CHUNK_SIZE",
+                                       static_cast<std::uint32_t>(
+                                           filetransfer::kDefaultChunkBytes));
+    auto fileService = std::make_shared<filetransfer::FileTransferService>(
+        fileOptions, [&client](const std::string&, const Bytes& wire) {
+            return client.send(wire);
+        });
+    fileService->setEventHandler([](const filetransfer::FileTransferEvent& event) {
+        qInfo().noquote() << "file event type=" << static_cast<int>(event.type)
+                          << "id=" << QString::fromStdString(event.transferId)
+                          << "peer=" << QString::fromStdString(event.peerGuid)
+                          << "bytes=" << event.transferredBytes << "/"
+                          << event.totalSize
+                          << "error=" << QString::fromStdString(
+                                 filetransfer::errorCodeName(event.error));
+    });
 
     TcpClientOptions options;
     options.host = toStd(host);
     options.port = tcpPort;
-    options.groupClient = makeGroupClient(account, password, guid, name);
+    options.groupClient =
+        makeGroupClient(clientAccount, clientPassword, guid, name);
     options.groupClient.dataMessageHandler =
-        [](const std::string& senderGuid, const Bytes& payload) {
-            qInfo().noquote() << "group data from"
-                              << QString::fromStdString(senderGuid)
-                              << "bytes=" << payload.size();
+        [fileService](const std::string& senderGuid, const Bytes& payload) {
+            std::string error;
+            if (!fileService->handleFrame(senderGuid, payload, &error) ||
+                !error.empty()) {
+                qWarning().noquote() << "drop file frame from"
+                                     << QString::fromStdString(senderGuid)
+                                     << "bytes=" << payload.size()
+                                     << "error=" << QString::fromStdString(error);
+            }
         };
-    QDir().mkpath(incoming);
 
-    TcpClientHandle client;
     auto result = SharePanelSdk::connectTcpClient(options, &client);
     if (!result.ok()) {
         qCritical().noquote() << "connect TCP failed:"
@@ -469,7 +1029,16 @@ int runBroadcastSend(QCoreApplication& app, QCommandLineParser& parser) {
         return 2;
     }
 
-    const auto profile = makeGroupClient(account, password, guid, name);
+    QString clientAccount;
+    QString clientPassword;
+    QString loginError;
+    if (!prepareClientLogin(parser, account, fixedGroupId, guid, name, password,
+                            &clientAccount, &clientPassword, &loginError)) {
+        qCritical().noquote() << "prepare client account failed:" << loginError;
+        return 2;
+    }
+
+    const auto profile = makeGroupClient(clientAccount, clientPassword, guid, name);
     auto mqttOptions = makeMqttOptions(broker, topic, subscribeTopic, profile);
     MqttHandle mqtt;
     auto result = SharePanelSdk::connectMqttClient(mqttOptions, &mqtt);
@@ -554,12 +1123,20 @@ int runBroadcastReceive(QCoreApplication& app, QCommandLineParser& parser) {
         qCritical() << "broadcast-receive requires --group-id or group credentials";
         return 2;
     }
+    QString clientAccount;
+    QString clientPassword;
+    QString loginError;
+    if (!prepareClientLogin(parser, account, groupId, guid, name, password,
+                            &clientAccount, &clientPassword, &loginError)) {
+        qCritical().noquote() << "prepare client account failed:" << loginError;
+        return 2;
+    }
     const QString incoming = optionValue(
         parser, "incoming-dir", "SHAREPANEL_INCOMING",
         dataDirectory() + QStringLiteral("/mqtt-incoming"));
     QDir().mkpath(incoming);
 
-    const auto profile = makeGroupClient(account, password, guid, name);
+    const auto profile = makeGroupClient(clientAccount, clientPassword, guid, name);
     auto mqttOptions = makeMqttOptions(broker, topic, subscribeTopic, profile);
     MqttHandle mqtt;
     auto result = SharePanelSdk::connectMqttClient(mqttOptions, &mqtt);

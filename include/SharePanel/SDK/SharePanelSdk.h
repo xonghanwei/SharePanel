@@ -20,6 +20,8 @@
 #include "SharePanel/Core/Types.h"
 #include "SharePanel/Group/GroupTypes.h"
 #include "SharePanel/Identity/ClientId.h"
+#include "SharePanel/Load/LoadCodec.h"
+#include "SharePanel/Load/LoadCodecRegistry.h"
 
 namespace sc {
 
@@ -88,6 +90,12 @@ using PayloadDatasetSection = PayloadSection;
 using PayloadDatasetHeader = PayloadHeader;
 using PayloadDatasetCodec = IBusinessPayloadCodec;
 using DefaultPayloadDatasetCodec = BusinessPayloadCodec;
+using PayloadCompression = sc::PayloadCompression;
+
+using LoadCodec = sc::load::ILoadDataCodec;
+using DefaultLoadCodec = sc::load::LoadDataCodec;
+using LoadCodecRegistry = sc::load::ILoadCodecRegistry;
+using DefaultLoadCodecRegistry = sc::load::LoadCodecRegistry;
 
 enum class RejectReason : std::uint8_t {
     None = 0,
@@ -240,6 +248,7 @@ struct TcpServerStats {
 
 using GroupInfo = sc::GroupInfo;
 using AdministratorInfo = sc::AdministratorInfo;
+using ClientAccountInfo = sc::ClientAccountInfo;
 using GroupPeerInfo = sc::GroupPeerInfo;
 using GroupClientProfile = sc::GroupClientConfig;
 using GroupAuthHandler = sc::GroupAuthHandler;
@@ -287,6 +296,22 @@ public:
     Result listAdministrators(const std::string& superAdminAccount,
                               const std::string& superAdminPassword,
                               std::vector<AdministratorInfo>* out);
+    Result createClientAccount(const std::string& superAdminAccount,
+                               const std::string& superAdminPassword,
+                               const std::string& account,
+                               const std::string& guid,
+                               std::uint32_t groupId,
+                               const std::string& password,
+                               const std::string& displayName = {},
+                               ClientAccountInfo* out = nullptr);
+    Result listClientAccounts(const std::string& superAdminAccount,
+                              const std::string& superAdminPassword,
+                              std::uint32_t groupId,
+                              std::vector<ClientAccountInfo>* out);
+    Result deleteClientAccount(const std::string& superAdminAccount,
+                               const std::string& superAdminPassword,
+                               std::uint32_t groupId,
+                               const std::string& account);
     Result changeSuperAdminPassword(const std::string& account,
                                     const std::string& currentPassword,
                                     const std::string& newPassword);
@@ -704,6 +729,11 @@ public:
     static Bytes makePayload(const Bytes& body);
     static Bytes makePayload(const std::string& text);
     static std::shared_ptr<PayloadDatasetCodec> makeDefaultPayloadDatasetCodec();
+
+    static std::shared_ptr<LoadCodec> makeDefaultLoadCodec();
+    static std::shared_ptr<LoadCodec> makeDefaultLoadDataCodec();
+    static std::shared_ptr<LoadCodecRegistry> makeDefaultLoadCodecRegistry();
+
     static PayloadDataset makePayloadDataset(
         const Bytes& body,
         PayloadEncoding encoding = PayloadEncoding::Cbor);

@@ -14,13 +14,13 @@ class PrefixPayloadCodec final : public sc::sdk::PayloadDatasetCodec {
 public:
     sc::Result<sc::Bytes> encode(
         const sc::sdk::PayloadDataset& payload) const override {
-        auto sections = delegate_.encodeSections(payload);
-        if (!sections.ok()) {
-            return {sections.error, {}};
+        auto encoded = delegate_.encode(payload);
+        if (!encoded.ok()) {
+            return {encoded.error, {}};
         }
 
         sc::Bytes out = prefix();
-        out.insert(out.end(), sections.value.begin(), sections.value.end());
+        out.insert(out.end(), encoded.value.begin(), encoded.value.end());
         return {sc::ErrorCode::Ok, std::move(out)};
     }
 
@@ -32,15 +32,9 @@ public:
             return {sc::ErrorCode::InvalidPayload, {}};
         }
 
-        const sc::Bytes sections(wirePayload.begin() + magic.size(),
-                                 wirePayload.end());
-        auto decoded = delegate_.decodeSections(sections);
-        if (!decoded.ok()) {
-            return {decoded.error, {}};
-        }
-        decoded.value.header.magic = sc::kPayloadMagic;
-        decoded.value.header.version = sc::kPayloadVersion;
-        return decoded;
+        const sc::Bytes inner(wirePayload.begin() + magic.size(),
+                              wirePayload.end());
+        return delegate_.decode(inner);
     }
 
     sc::Result<sc::Bytes> encodeSections(
@@ -124,6 +118,8 @@ int main(int argc, char** argv) {
         meta.header.length = static_cast<std::uint32_t>(meta.value.size());
         dataset.sections.insert(dataset.sections.begin(), meta);
         dataset.header.encoding = static_cast<std::uint8_t>(sc::PayloadEncoding::Raw);
+        dataset.header.compression =
+            static_cast<std::uint8_t>(sc::PayloadCompression::Zstd);
 
         const auto sendResult = client.publish(dataset);
         if (!sendResult.ok()) {

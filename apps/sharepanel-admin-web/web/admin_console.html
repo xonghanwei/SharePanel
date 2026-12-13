@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SharePanel 超级管理员控制台</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#0f141a;color:#dde3e8;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 22px;background:#151c24;border-bottom:1px solid #26303b}
+header h1{margin:0;font-size:18px;font-weight:600}
+header .sub{color:#7a8894;font-size:12px;margin-left:10px}
+main{max-width:1180px;margin:0 auto;padding:22px}
+section{background:#161d25;border:1px solid #232c37;border-radius:10px;padding:20px;margin-bottom:22px}
+section h2{margin:0 0 16px;font-size:16px}
+.toolbar{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:16px}
+.field{display:flex;flex-direction:column;gap:5px;min-width:130px}
+.field label{color:#9fb0bd;font-size:12px}
+input,select{padding:8px 10px;border:1px solid #2b3948;border-radius:6px;background:#0f151c;color:#dde3e8;outline:none;font-size:14px}
+input:focus,select:focus{border-color:#3b82f6}
+button{padding:8px 14px;border:0;border-radius:6px;background:#3b82f6;color:#fff;font-weight:600;cursor:pointer}
+button:hover{filter:brightness(1.1)}
+button.ghost{background:#26303b;color:#c7d3dd}
+button.danger{background:#b93838;padding:5px 10px;font-size:12px}
+table{width:100%;border-collapse:collapse;background:#121920;border-radius:8px;overflow:hidden}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #232c37;font-size:13px}
+th{color:#9fb0bd;font-weight:600;background:#18212b}
+tr:last-child td{border-bottom:0}
+#toast{position:fixed;top:66px;right:20px;z-index:10;display:flex;flex-direction:column;gap:8px}
+.toast{padding:10px 14px;border-radius:6px;background:#1d4ed8;color:#fff;box-shadow:0 8px 24px #0008;max-width:360px}
+.toast.error{background:#b93838}
+.muted{color:#7a8894}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>超级管理员控制台</h1><span class="sub">SharePanel Admin</span></div>
+  <button id="logout" class="ghost" type="button">退出登录</button>
+</header>
+<div id="toast"></div>
+<main>
+  <section>
+    <h2>分组管理</h2>
+    <form id="groupForm" class="toolbar">
+      <div class="field"><label for="groupAccount">分组账号</label><input id="groupAccount" required autocomplete="off"></div>
+      <div class="field"><label for="groupPassword">密码</label><input id="groupPassword" type="password" required autocomplete="new-password"></div>
+      <div class="field"><label for="groupDisplay">显示名</label><input id="groupDisplay" autocomplete="off"></div>
+      <div class="field"><label for="groupIdInput">分组ID（留空自动分配）</label><input id="groupIdInput" inputmode="numeric" placeholder="自动"></div>
+      <button type="submit">新建分组</button>
+    </form>
+    <table id="groupsTable">
+      <thead><tr><th>分组ID</th><th>账号</th><th>显示名</th><th>操作</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>客户端账号管理</h2>
+    <div class="toolbar">
+      <div class="field"><label for="filterGroup">所属分组</label><select id="filterGroup"></select></div>
+      <span class="muted">切换分组以查看该分组下的客户端账号</span>
+    </div>
+    <form id="clientForm" class="toolbar">
+      <div class="field"><label for="clientAccount">账号</label><input id="clientAccount" required autocomplete="off"></div>
+      <div class="field"><label for="clientGuid">guid</label><input id="clientGuid" required autocomplete="off"></div>
+      <div class="field"><label for="clientDisplay">名称</label><input id="clientDisplay" autocomplete="off"></div>
+      <div class="field"><label for="clientGroup">所属分组</label><select id="clientGroup"></select></div>
+      <div class="field"><label for="clientPassword">密码</label><input id="clientPassword" type="password" required autocomplete="new-password"></div>
+      <button type="submit">新建账号</button>
+    </form>
+    <table id="clientsTable">
+      <thead><tr><th>账号</th><th>guid</th><th>名称</th><th>所属分组</th><th>启用</th><th>操作</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+</main>
+<script>
+(function(){
+  'use strict';
+  var state = { groups: [], accounts: [] };
+
+  function toast(message, isError){
+    var box = document.getElementById('toast');
+    var node = document.createElement('div');
+    node.className = 'toast' + (isError ? ' error' : '');
+    node.textContent = message;
+    box.appendChild(node);
+    setTimeout(function(){ if(node.parentNode){ node.parentNode.removeChild(node); } }, 4000);
+  }
+
+  function handleError(error){
+    toast(error && error.message ? error.message : String(error), true);
+  }
+
+  async function api(url, options){
+    options = options || {};
+    var headers = Object.assign({'Accept':'application/json'}, options.headers || {});
+    var body = options.body;
+    if(body !== undefined && body !== null && typeof body !== 'string'){
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(body);
+    }
+    var response = await fetch(url, {method:options.method || 'GET', headers:headers, body:body});
+    if(response.status === 401){
+      location.replace('/login');
+      throw new Error('登录已失效，请重新登录');
+    }
+    var json;
+    try{ json = await response.json(); }
+    catch(e){ throw new Error('服务器返回格式错误（HTTP ' + response.status + '）'); }
+    if(!response.ok || !json.ok){ throw new Error(json.error || ('请求失败：HTTP ' + response.status)); }
+    return json;
+  }
+
+  function cell(row, value){
+    var td = document.createElement('td');
+    td.textContent = value === undefined || value === null ? '' : String(value);
+    row.appendChild(td);
+    return td;
+  }
+
+  function groupLabel(group){
+    return '#' + group.groupId + ' ' + (group.displayName || group.account);
+  }
+
+  function renderGroups(){
+    var body = document.querySelector('#groupsTable tbody');
+    body.textContent = '';
+    state.groups.forEach(function(group){
+      var row = document.createElement('tr');
+      cell(row, group.groupId);
+      cell(row, group.account);
+      cell(row, group.displayName);
+      var action = document.createElement('td');
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'danger';
+      remove.textContent = '删除';
+      remove.onclick = function(){
+        if(!window.confirm('确定删除分组 ' + group.account + '（ID ' + group.groupId + '）？')){ return; }
+        api('/api/groups?groupId=' + encodeURIComponent(group.groupId) + '&account=' + encodeURIComponent(group.account), {method:'DELETE'})
+          .then(function(){ toast('已删除分组 ' + group.account); return refreshGroups(); })
+          .catch(handleError);
+      };
+      action.appendChild(remove);
+      row.appendChild(action);
+      body.appendChild(row);
+    });
+  }
+
+  function fillGroupSelect(select, withPlaceholder){
+    select.textContent = '';
+    if(withPlaceholder){
+      var placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = '-- 选择分组 --';
+      select.appendChild(placeholder);
+    }
+    state.groups.forEach(function(group){
+      var option = document.createElement('option');
+      option.value = String(group.groupId);
+      option.textContent = groupLabel(group);
+      select.appendChild(option);
+    });
+  }
+
+  async function loadAccounts(){
+    var groupId = document.getElementById('filterGroup').value;
+    var body = document.querySelector('#clientsTable tbody');
+    body.textContent = '';
+    if(!groupId){ return; }
+    try{
+      var json = await api('/api/client-accounts?groupId=' + encodeURIComponent(groupId));
+      state.accounts = json.accounts || [];
+      state.accounts.forEach(function(account){
+        var row = document.createElement('tr');
+        cell(row, account.account);
+        cell(row, account.guid);
+        cell(row, account.displayName);
+        cell(row, account.groupId);
+        cell(row, account.enabled ? '是' : '否');
+        var action = document.createElement('td');
+        var remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'danger';
+        remove.textContent = '删除';
+        remove.onclick = function(){
+          if(!window.confirm('确定删除客户端账号 ' + account.account + '？')){ return; }
+          api('/api/client-accounts?groupId=' + encodeURIComponent(account.groupId) + '&account=' + encodeURIComponent(account.account), {method:'DELETE'})
+            .then(function(){ toast('已删除账号 ' + account.account); return loadAccounts(); })
+            .catch(handleError);
+        };
+        action.appendChild(remove);
+        row.appendChild(action);
+        body.appendChild(row);
+      });
+    }catch(error){ handleError(error); }
+  }
+
+  async function refreshGroups(){
+    var previousFilter = document.getElementById('filterGroup').value;
+    var previousForm = document.getElementById('clientGroup').value;
+    try{
+      var json = await api('/api/groups');
+      state.groups = json.groups || [];
+      renderGroups();
+      fillGroupSelect(document.getElementById('filterGroup'), true);
+      fillGroupSelect(document.getElementById('clientGroup'), false);
+      if(previousFilter && document.getElementById('filterGroup').querySelector('option[value="' + CSS.escape(previousFilter) + '"]')){
+        document.getElementById('filterGroup').value = previousFilter;
+      }
+      if(previousForm && document.getElementById('clientGroup').querySelector('option[value="' + CSS.escape(previousForm) + '"]')){
+        document.getElementById('clientGroup').value = previousForm;
+      }
+      if(!document.getElementById('filterGroup').value && state.groups.length){
+        document.getElementById('filterGroup').value = String(state.groups[0].groupId);
+      }
+      if(!document.getElementById('clientGroup').value && state.groups.length){
+        document.getElementById('clientGroup').value = String(state.groups[0].groupId);
+      }
+      return loadAccounts();
+    }catch(error){ handleError(error); }
+  }
+
+  document.getElementById('groupForm').addEventListener('submit', function(event){
+    event.preventDefault();
+    var account = document.getElementById('groupAccount').value.trim();
+    var password = document.getElementById('groupPassword').value;
+    var displayName = document.getElementById('groupDisplay').value;
+    var groupId = parseInt(document.getElementById('groupIdInput').value, 10);
+    api('/api/groups', {method:'POST', body:{
+      account:account, password:password, displayName:displayName,
+      groupId:isNaN(groupId) ? 0 : groupId
+    }}).then(function(){
+      toast('已新建分组 ' + account);
+      document.getElementById('groupForm').reset();
+      return refreshGroups();
+    }).catch(handleError);
+  });
+
+  document.getElementById('clientForm').addEventListener('submit', function(event){
+    event.preventDefault();
+    var groupId = parseInt(document.getElementById('clientGroup').value, 10);
+    if(!groupId){ toast('请先选择所属分组', true); return; }
+    var account = document.getElementById('clientAccount').value.trim();
+    api('/api/client-accounts', {method:'POST', body:{
+      account:account,
+      guid:document.getElementById('clientGuid').value.trim(),
+      displayName:document.getElementById('clientDisplay').value,
+      groupId:groupId,
+      password:document.getElementById('clientPassword').value
+    }}).then(function(){
+      toast('已新建客户端账号 ' + account);
+      document.getElementById('clientAccount').value = '';
+      document.getElementById('clientGuid').value = '';
+      document.getElementById('clientDisplay').value = '';
+      document.getElementById('clientPassword').value = '';
+      return loadAccounts();
+    }).catch(handleError);
+  });
+
+  document.getElementById('filterGroup').addEventListener('change', loadAccounts);
+  document.getElementById('logout').addEventListener('click', function(){
+    api('/api/logout', {method:'POST'})
+      .then(function(){ location.replace('/login'); })
+      .catch(function(){ location.replace('/login'); });
+  });
+
+  api('/api/session').then(function(session){
+    if(!session.authenticated){ location.replace('/login'); return; }
+    return refreshGroups();
+  }).catch(handleError);
+})();
+</script>
+</body>
+</html>

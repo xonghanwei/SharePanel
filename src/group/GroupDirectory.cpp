@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <set>
 
 #include <QByteArray>
 #include <QCryptographicHash>
@@ -10,6 +11,7 @@
 #include <QFileInfo>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QString>
 #include <QVariant>
 #include <QUuid>
 
@@ -93,6 +95,24 @@ Bytes fixedDummySalt() {
     return Bytes(16, 0x5Au);
 }
 
+bool containsChineseCharacter(const std::string& text) {
+    const QString value = QString::fromStdString(text);
+    for (const QChar& character : value) {
+        const ushort code = character.unicode();
+        if ((code >= 0x3400 && code <= 0x9FFF) ||
+            (code >= 0xF900 && code <= 0xFAFF)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isUniqueConstraintError(const QSqlError& sqlError) {
+    const QString text = sqlError.text() + sqlError.databaseText();
+    return text.contains(QLatin1String("UNIQUE constraint failed"),
+                         Qt::CaseInsensitive);
+}
+
 bool ensureBootstrapSuperAdmin(QSqlDatabase* db, std::string* error) {
     if (!db) {
         setError(error, "database is not available");
@@ -167,6 +187,10 @@ bool groupPeerFromQuery(const QSqlQuery& query, GroupPeerInfo* out) {
     GroupPeerInfo peer;
     peer.guid = query.value("guid").toString().toStdString();
     peer.name = query.value("name").toString().toStdString();
+    peer.alias = query.value("alias").toString().toStdString();
+    if (peer.alias.empty()) {
+        peer.alias = peer.name;
+    }
     peer.groupId = query.value("group_id").toUInt();
     const auto transport = query.value("transport").toString();
     if (transport == QLatin1String("udp")) {
@@ -186,6 +210,54 @@ bool groupPeerFromQuery(const QSqlQuery& query, GroupPeerInfo* out) {
     peer.lastSeenUs = static_cast<std::uint64_t>(query.value("last_seen_us").toULongLong());
     *out = peer;
     return true;
+}
+
+// Resolve a group-unique display name for a client. Re-authentication with the
+// same guid keeps its previous alias because the client's own row is excluded
+// from the conflict set. Both "name" and "alias" of every other peer in the
+// group are reserved so that a requested name never collides with an assigned
+// alias (and vice versa).
+std::string allocatePeerAlias(QSqlQuery* query,
+                              std::uint32_t groupId,
+                              const std::string& guid,
+                              const std::string& name,
+                              std::string* error) {
+    if (!query) {
+        setError(error, "internal alias allocation error");
+        return name;
+    }
+
+    std::set<std::string> taken;
+    query->prepare("SELECT guid, name, alias FROM peers WHERE group_id = ?");
+    query->addBindValue(groupId);
+    if (!query->exec()) {
+        setSqlError(error, query->lastError());
+        return name;
+    }
+    while (query->next()) {
+        if (query->value("guid").toString().toStdString() == guid) {
+            continue;
+        }
+        const auto otherName = query->value("name").toString().toStdString();
+        const auto otherAlias = query->value("alias").toString().toStdString();
+        if (!otherName.empty()) {
+            taken.insert(otherName);
+        }
+        if (!otherAlias.empty()) {
+            taken.insert(otherAlias);
+        }
+    }
+
+    if (taken.find(name) == taken.end()) {
+        return name;
+    }
+    for (std::size_t suffix = 2;; ++suffix) {
+        const std::string candidate =
+            name + " (" + std::to_string(suffix) + ")";
+        if (taken.find(candidate) == taken.end()) {
+            return candidate;
+        }
+    }
 }
 
 } // namespace
@@ -253,6 +325,7 @@ std::shared_ptr<GroupDirectory> GroupDirectory::open(const std::string& path,
         "CREATE TABLE IF NOT EXISTS peers ("
         "guid TEXT PRIMARY KEY,"
         "name TEXT NOT NULL,"
+        "alias TEXT NOT NULL DEFAULT '',"
         "group_id INTEGER NOT NULL,"
         "transport TEXT NOT NULL,"
         "transport_address TEXT NOT NULL,"
@@ -261,7 +334,21 @@ std::shared_ptr<GroupDirectory> GroupDirectory::open(const std::string& path,
         "online INTEGER NOT NULL DEFAULT 1,"
         "last_seen_us INTEGER NOT NULL,"
         "FOREIGN KEY(group_id) REFERENCES groups(group_id) ON DELETE CASCADE)",
+        "CREATE TABLE IF NOT EXISTS client_accounts ("
+        "account TEXT NOT NULL,"
+        "guid TEXT NOT NULL,"
+        "group_id INTEGER NOT NULL,"
+        "display_name TEXT NOT NULL DEFAULT '',"
+        "password_salt BLOB NOT NULL,"
+        "password_hash BLOB NOT NULL,"
+        "iterations INTEGER NOT NULL,"
+        "enabled INTEGER NOT NULL DEFAULT 1,"
+        "created_us INTEGER NOT NULL,"
+        "PRIMARY KEY (group_id, account),"
+        "UNIQUE (guid),"
+        "FOREIGN KEY(group_id) REFERENCES groups(group_id) ON DELETE CASCADE)",
         "CREATE INDEX IF NOT EXISTS idx_peers_group ON peers(group_id, online)",
+        "CREATE INDEX IF NOT EXISTS idx_client_accounts_group ON client_accounts(group_id)",
         "CREATE INDEX IF NOT EXISTS idx_groups_id ON groups(group_id)"
     };
 
@@ -276,7 +363,9 @@ std::shared_ptr<GroupDirectory> GroupDirectory::open(const std::string& path,
 
     const char* kMigrations[] = {
         "ALTER TABLE peers ADD COLUMN udp_client_id INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE peers ADD COLUMN tcp_connection_id INTEGER NOT NULL DEFAULT 0"
+        "ALTER TABLE peers ADD COLUMN tcp_connection_id INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE peers ADD COLUMN alias TEXT NOT NULL DEFAULT ''",
+        "UPDATE peers SET alias = name WHERE alias = ''"
     };
     for (const char* statement : kMigrations) {
         query.exec(statement);
@@ -630,6 +719,182 @@ bool GroupDirectory::listAdministrators(const std::string& superAdminAccount,
     return true;
 }
 
+bool GroupDirectory::createClientAccount(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    const std::string& account,
+    const std::string& guid,
+    std::uint32_t groupId,
+    const std::string& password,
+    const std::string& displayName,
+    ClientAccountInfo* out,
+    std::string* error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!verifySuperAdminLocked(superAdminAccount, superAdminPassword, error)) {
+        return false;
+    }
+    if (account.empty()) {
+        setError(error, "client account must not be empty");
+        return false;
+    }
+    if (containsChineseCharacter(account)) {
+        setError(error, "client account must not contain Chinese characters");
+        return false;
+    }
+    if (guid.empty()) {
+        setError(error, "client guid must not be empty");
+        return false;
+    }
+    if (password.empty()) {
+        setError(error, "client password must not be empty");
+        return false;
+    }
+
+    QSqlQuery query(db_);
+    query.prepare("SELECT 1 FROM groups WHERE group_id = ?");
+    query.addBindValue(groupId);
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (!query.next()) {
+        setError(error, "group not found");
+        return false;
+    }
+
+    query.prepare(
+        "SELECT 1 FROM client_accounts WHERE group_id = ? AND account = ?");
+    query.addBindValue(groupId);
+    query.addBindValue(QString::fromStdString(account));
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (query.next()) {
+        setError(error, "client account already exists in group");
+        return false;
+    }
+
+    query.prepare("SELECT 1 FROM client_accounts WHERE guid = ?");
+    query.addBindValue(QString::fromStdString(guid));
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (query.next()) {
+        setError(error, "client guid already exists");
+        return false;
+    }
+
+    const std::string name = displayName.empty() ? account : displayName;
+    const Bytes salt = randomSalt();
+    const Bytes hash = derivePassword(password, salt, kDefaultPasswordIterations);
+
+    query.prepare(
+        "INSERT INTO client_accounts(account, guid, group_id, display_name, "
+        "password_salt, password_hash, iterations, enabled, created_us) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?)");
+    query.addBindValue(QString::fromStdString(account));
+    query.addBindValue(QString::fromStdString(guid));
+    query.addBindValue(groupId);
+    query.addBindValue(QString::fromStdString(name));
+    query.addBindValue(toQByteArray(salt));
+    query.addBindValue(toQByteArray(hash));
+    query.addBindValue(kDefaultPasswordIterations);
+    query.addBindValue(static_cast<qulonglong>(nowUs()));
+    if (!query.exec()) {
+        const QSqlError sqlError = query.lastError();
+        if (isUniqueConstraintError(sqlError)) {
+            QSqlQuery conflictQuery(db_);
+            conflictQuery.prepare("SELECT 1 FROM client_accounts WHERE guid = ?");
+            conflictQuery.addBindValue(QString::fromStdString(guid));
+            if (conflictQuery.exec() && conflictQuery.next()) {
+                setError(error, "client guid already exists");
+                return false;
+            }
+            setError(error, "client account already exists in group");
+            return false;
+        }
+        setSqlError(error, sqlError);
+        return false;
+    }
+
+    if (out) {
+        out->account = account;
+        out->guid = guid;
+        out->groupId = groupId;
+        out->displayName = name;
+        out->enabled = true;
+    }
+    return true;
+}
+
+bool GroupDirectory::listClientAccounts(const std::string& superAdminAccount,
+                                        const std::string& superAdminPassword,
+                                        std::uint32_t groupId,
+                                        std::vector<ClientAccountInfo>* out,
+                                        std::string* error) const {
+    if (!out) {
+        setError(error, "out must not be null");
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!verifySuperAdminLocked(superAdminAccount, superAdminPassword, error)) {
+        return false;
+    }
+    out->clear();
+    QSqlQuery query(db_);
+    query.prepare(
+        "SELECT account, guid, group_id, display_name, enabled "
+        "FROM client_accounts WHERE group_id = ? ORDER BY account");
+    query.addBindValue(groupId);
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    while (query.next()) {
+        ClientAccountInfo info;
+        info.account = query.value("account").toString().toStdString();
+        info.guid = query.value("guid").toString().toStdString();
+        info.groupId = query.value("group_id").toUInt();
+        info.displayName = query.value("display_name").toString().toStdString();
+        info.enabled = query.value("enabled").toInt() != 0;
+        out->push_back(std::move(info));
+    }
+    return true;
+}
+
+bool GroupDirectory::deleteClientAccount(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    std::uint32_t groupId,
+    const std::string& account,
+    std::string* error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!verifySuperAdminLocked(superAdminAccount, superAdminPassword, error)) {
+        return false;
+    }
+    if (account.empty()) {
+        setError(error, "client account must not be empty");
+        return false;
+    }
+
+    QSqlQuery query(db_);
+    query.prepare(
+        "DELETE FROM client_accounts WHERE group_id = ? AND account = ?");
+    query.addBindValue(groupId);
+    query.addBindValue(QString::fromStdString(account));
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (query.numRowsAffected() == 0) {
+        setError(error, "client account not found");
+        return false;
+    }
+    return true;
+}
+
 bool GroupDirectory::changeSuperAdminPassword(const std::string& account,
                                               const std::string& currentPassword,
                                               const std::string& newPassword,
@@ -667,36 +932,68 @@ bool GroupDirectory::authenticate(const std::string& account,
                                   const GroupRoute& route,
                                   GroupPeerInfo* out,
                                   std::string* error) {
-    if (account.empty() || password.empty() || guid.empty() || name.empty()) {
+    if (account.empty() || password.empty() || guid.empty()) {
         authFailures_.fetch_add(1);
-        setError(error, "account, password, guid and name are required");
+        setError(error, "account, password and guid are required");
         return false;
     }
+    // The peer's display name comes from its client account record. The
+    // request-supplied name is kept for API compatibility only.
+    (void)name;
 
     std::lock_guard<std::mutex> lock(mutex_);
     QSqlQuery query(db_);
+
+    // A guid is globally unique and identifies both the client account and
+    // the group it belongs to. Group account login is no longer supported.
     query.prepare(
-        "SELECT group_id, password_salt, password_hash, iterations "
-        "FROM groups WHERE group_account = ? AND enabled = 1");
-    query.addBindValue(QString::fromStdString(account));
+        "SELECT group_id, account, password_salt, password_hash, iterations, "
+        "display_name, enabled FROM client_accounts WHERE guid = ?");
+    query.addBindValue(QString::fromStdString(guid));
     if (!query.exec()) {
+        authFailures_.fetch_add(1);
         setSqlError(error, query.lastError());
         return false;
     }
-    if (!query.next()) {
+    if (!query.next() || query.value("enabled").toInt() == 0) {
         authFailures_.fetch_add(1);
-        setError(error, "group account not found or disabled");
+        setError(error, "client account not found or disabled");
         return false;
     }
 
-    const auto groupId = query.value("group_id").toUInt();
-    const Bytes salt = fromQByteArray(query.value("password_salt").toByteArray());
-    const Bytes expected = fromQByteArray(query.value("password_hash").toByteArray());
+    const std::string storedAccount =
+        query.value("account").toString().toStdString();
+    if (storedAccount != account) {
+        authFailures_.fetch_add(1);
+        setError(error, "client account does not match guid");
+        return false;
+    }
+
+    const Bytes salt =
+        fromQByteArray(query.value("password_salt").toByteArray());
+    const Bytes expected =
+        fromQByteArray(query.value("password_hash").toByteArray());
     const int iterations = query.value("iterations").toInt();
     const Bytes actual = derivePassword(password, salt, iterations);
     if (!constantTimeEquals(expected, actual)) {
         authFailures_.fetch_add(1);
-        setError(error, "invalid group password");
+        setError(error, "invalid client account password");
+        return false;
+    }
+
+    const std::uint32_t resolvedGroupId = query.value("group_id").toUInt();
+    std::string peerName =
+        query.value("display_name").toString().toStdString();
+    if (peerName.empty()) {
+        peerName = account;
+    }
+
+    std::string aliasError;
+    const std::string alias =
+        allocatePeerAlias(&query, resolvedGroupId, guid, peerName, &aliasError);
+    if (!aliasError.empty()) {
+        authFailures_.fetch_add(1);
+        setError(error, aliasError);
         return false;
     }
 
@@ -713,26 +1010,29 @@ bool GroupDirectory::authenticate(const std::string& account,
                               : QStringLiteral("unknown");
 
     query.prepare(
-        "INSERT INTO peers(guid, name, group_id, transport, "
+        "INSERT INTO peers(guid, name, alias, group_id, transport, "
         "transport_address, udp_client_id, tcp_connection_id, "
         "online, last_seen_us) "
-        "VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, ?) "
         "ON CONFLICT(guid) DO UPDATE SET "
-        "name=excluded.name, group_id=excluded.group_id, "
+        "name=excluded.name, alias=excluded.alias, "
+        "group_id=excluded.group_id, "
         "transport=excluded.transport, "
         "transport_address=excluded.transport_address, "
         "udp_client_id=excluded.udp_client_id, "
         "tcp_connection_id=excluded.tcp_connection_id, "
         "online=1, last_seen_us=excluded.last_seen_us");
     query.addBindValue(QString::fromStdString(guid));
-    query.addBindValue(QString::fromStdString(name));
-    query.addBindValue(groupId);
+    query.addBindValue(QString::fromStdString(peerName));
+    query.addBindValue(QString::fromStdString(alias));
+    query.addBindValue(resolvedGroupId);
     query.addBindValue(transport);
     query.addBindValue(QString::fromStdString(transportAddress(route)));
     query.addBindValue(route.udpClientId);
     query.addBindValue(static_cast<qulonglong>(route.tcpConnectionId));
     query.addBindValue(now);
     if (!query.exec()) {
+        authFailures_.fetch_add(1);
         setSqlError(error, query.lastError());
         return false;
     }
@@ -740,8 +1040,9 @@ bool GroupDirectory::authenticate(const std::string& account,
     authSuccesses_.fetch_add(1);
     if (out) {
         out->guid = guid;
-        out->name = name;
-        out->groupId = groupId;
+        out->name = peerName;
+        out->alias = alias;
+        out->groupId = resolvedGroupId;
         out->transport = route.transport;
         out->transportAddress = transportAddress(route);
         out->udpClientId = route.udpClientId;

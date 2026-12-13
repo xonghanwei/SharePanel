@@ -1,8 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(SharePanel VERSION 1.3.0 LANGUAGES CXX)
+project(SharePanel VERSION 1.3.0 LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -30,6 +31,7 @@ else()
 endif()
 
 option(SHAREPANEL_BUILD_STANDALONE "Build the sharepanel-node standalone process" ON)
+option(SHAREPANEL_BUILD_ADMIN_WEB "Build super admin web console" ON)
 option(SHAREPANEL_BUILD_TESTS "Build SharePanel unit tests" ${SHAREPANEL_DEFAULT_TESTS})
 option(SHAREPANEL_BUILD_EXAMPLES "Build SDK examples" ${SHAREPANEL_DEFAULT_EXAMPLES})
 option(SHAREPANEL_BUILD_TOOLS "Build load probe tools" ${SHAREPANEL_DEFAULT_TOOLS})
@@ -48,6 +50,44 @@ include(CMakePackageConfigHelpers)
 
 set(SHAREPANEL_PUBLIC_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+set(SHAREPANEL_COMPRESSION_SOURCES
+    third_party/lz4/lz4.c
+    third_party/zstd/lib/common/debug.c
+    third_party/zstd/lib/common/entropy_common.c
+    third_party/zstd/lib/common/error_private.c
+    third_party/zstd/lib/common/fse_decompress.c
+    third_party/zstd/lib/common/pool.c
+    third_party/zstd/lib/common/threading.c
+    third_party/zstd/lib/common/xxhash.c
+    third_party/zstd/lib/common/zstd_common.c
+    third_party/zstd/lib/compress/fse_compress.c
+    third_party/zstd/lib/compress/hist.c
+    third_party/zstd/lib/compress/huf_compress.c
+    third_party/zstd/lib/compress/zstd_compress.c
+    third_party/zstd/lib/compress/zstd_compress_literals.c
+    third_party/zstd/lib/compress/zstd_compress_sequences.c
+    third_party/zstd/lib/compress/zstd_compress_superblock.c
+    third_party/zstd/lib/compress/zstd_double_fast.c
+    third_party/zstd/lib/compress/zstd_fast.c
+    third_party/zstd/lib/compress/zstd_lazy.c
+    third_party/zstd/lib/compress/zstd_ldm.c
+    third_party/zstd/lib/compress/zstd_opt.c
+    third_party/zstd/lib/compress/zstd_preSplit.c
+    third_party/zstd/lib/decompress/huf_decompress.c
+    third_party/zstd/lib/decompress/zstd_ddict.c
+    third_party/zstd/lib/decompress/zstd_decompress.c
+    third_party/zstd/lib/decompress/zstd_decompress_block.c
+)
+if(MSVC)
+    set(SHAREPANEL_COMPRESSION_WARNING_OPTION /W0)
+else()
+    set(SHAREPANEL_COMPRESSION_WARNING_OPTION -w)
+endif()
+set_source_files_properties(${SHAREPANEL_COMPRESSION_SOURCES}
+    PROPERTIES
+        COMPILE_OPTIONS "${SHAREPANEL_COMPRESSION_WARNING_OPTION}"
+        COMPILE_DEFINITIONS "ZSTD_DISABLE_ASM=1")
+
 add_library(SharePanelCore STATIC
     src/core/Crc32C.cpp
     src/core/ProtocolCodec.cpp
@@ -61,6 +101,7 @@ add_library(SharePanelCore STATIC
     src/core/MetricsCollector.cpp
     src/core/FlowController.cpp
     src/load/LoadCodec.cpp
+    src/load/LoadCodecRegistry.cpp
     src/load/LoadSchemaRegistry.cpp
     src/flow/IntervalScheduler.cpp
     src/flow/PriorityProtocol.cpp
@@ -77,6 +118,7 @@ add_library(SharePanelCore STATIC
     src/identity/Sha256.cpp
     src/identity/ClientId.cpp
     src/identity/WindowsHardwareInfoCollector.cpp
+    ${SHAREPANEL_COMPRESSION_SOURCES}
 )
 
 target_include_directories(SharePanelCore
@@ -85,6 +127,14 @@ target_include_directories(SharePanelCore
         $<INSTALL_INTERFACE:include>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/core
+)
+
+target_include_directories(SharePanelCore SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/lz4
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zstd/lib
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zstd/lib/common
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zstd/lib/compress
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zstd/lib/decompress
 )
 
 target_link_libraries(SharePanelCore
@@ -152,6 +202,7 @@ if(SHAREPANEL_BUILD_UI)
 
     target_link_libraries(SharePanelTestUI
         PRIVATE
+            SharePanelSdk
             SharePanelNet
             Qt6::Widgets
     )
@@ -159,6 +210,10 @@ endif()
 
 if(SHAREPANEL_BUILD_STANDALONE)
     add_subdirectory(apps/sharepanel-node)
+endif()
+
+if(SHAREPANEL_BUILD_ADMIN_WEB)
+    add_subdirectory(apps/sharepanel-admin-web)
 endif()
 
 if(SHAREPANEL_BUILD_TESTS)

@@ -52,6 +52,14 @@ struct Session {
     SessionState state = SessionState::WaitingReady;
 };
 
+struct PendingList {
+    DirectoryListHandler handler;
+};
+
+struct PendingFs {
+    FileSystemAckHandler handler;
+};
+
 bool isUnicastPeer(const std::string& guid) {
     if (guid.empty()) {
         return false;
@@ -142,6 +150,17 @@ bool readFileDigest(const std::filesystem::path& path,
     return true;
 }
 
+void removeExecutablePermissions(const std::filesystem::path& path) {
+    std::error_code ec;
+    std::filesystem::permissions(
+        path,
+        std::filesystem::perms::owner_exec |
+            std::filesystem::perms::group_exec |
+            std::filesystem::perms::others_exec,
+        std::filesystem::perm_options::remove,
+        ec);
+}
+
 bool writeChunk(const std::filesystem::path& path,
                 std::uint64_t offset,
                 const Bytes& data,
@@ -167,6 +186,7 @@ bool writeChunk(const std::filesystem::path& path,
         }
         return false;
     }
+    removeExecutablePermissions(path);
     file.seekp(static_cast<std::streamoff>(offset), std::ios::beg);
     if (!data.empty()) {
         file.write(reinterpret_cast<const char*>(data.data()),
@@ -206,6 +226,7 @@ bool commitPart(const std::filesystem::path& part,
         }
         return false;
     }
+    removeExecutablePermissions(final);
     return true;
 }
 
@@ -382,15 +403,34 @@ public:
 
         GroupDataRouting routing;
         Bytes body;
-        if (!decodeGroupDataMessage(frame, &routing, &body) ||
-            !isUnicastPeer(senderGuid) || routing.guid != senderGuid ||
+        const bool decodedRouting =
+            decodeGroupDataMessage(frame, &routing, &body);
+        const bool directRequest =
+            decodedRouting && !routing.guid.empty() &&
+            routing.guid == senderGuid;
+        const bool serverDelivered =
+            decodedRouting && routing.guid.empty() &&
+            routing.kind == kGroupDataDeliver &&
+            routing.senderGuid == senderGuid;
+        if (!directRequest && !serverDelivered) {
+            if (error) {
+                *error = "file frame is not addressed to a single unicast peer"
+                         "(sender=" + senderGuid +
+                         ",routingGuid=" + routing.guid +
+                         ",routingSender=" + routing.senderGuid +
+                         ",routingKind=" + routing.kind +
+                         ",routingTarget=" + routing.targetGuid +
+                         ",self=" + options_.selfGuid + ")";
+            }
+            return true;
+        }
+        if (!isUnicastPeer(senderGuid) ||
             !isUnicastPeer(routing.targetGuid) ||
             (!options_.selfGuid.empty() &&
              routing.targetGuid != options_.selfGuid)) {
             if (error) {
                 *error = "file frame is not addressed to a single unicast peer"
                          "(sender=" + senderGuid +
-                         ",routingGuid=" + routing.guid +
                          ",routingTarget=" + routing.targetGuid +
                          ",self=" + options_.selfGuid + ")";
             }
@@ -405,6 +445,20 @@ public:
         switch (message.type) {
         case MessageType::Req:
             handleRequest(senderGuid, message);
+            break;
+        case MessageType::ListReq:
+            handleListRequest(senderGuid, message);
+            break;
+        case MessageType::ListEnd:
+            handleListResponse(message, false);
+            break;
+        case MessageType::Mkdir:
+        case MessageType::Delete:
+        case MessageType::Rmdir:
+            handleFsCommand(senderGuid, message);
+            break;
+        case MessageType::SyncReq:
+            handleSyncRequest(senderGuid, message);
             break;
         case MessageType::Ready:
             handleReady(message);
@@ -491,6 +545,451 @@ private:
     sdk::Result sendToPeer(const std::shared_ptr<Session>& session,
                            const FileTransferMessage& message) {
         return sendRaw(session->peerGuid, message);
+    }
+
+    void handleListRequest(const std::string& senderGuid,
+                           const FileTransferMessage& request) {
+        const std::string relative = request.path.empty()
+                                         ? std::string()
+                                         : normalizeLogicalPath(request.path);
+        if (!request.path.empty() && relative.empty()) {
+            sendError(senderGuid, request.transferId, ErrorCode::PathRejected,
+                      "invalid directory path");
+            return;
+        }
+        std::error_code ec;
+        const bool incomingRoot = (request.flags & TransferFlagPull) != 0;
+        const bool withHash = (request.flags & TransferFlagWithHash) != 0;
+        const std::filesystem::path target = resolveUnder(
+            effectiveRoot(incomingRoot),
+            relative);
+
+        if (std::filesystem::is_regular_file(target, ec)) {
+            FileListEntry entry;
+            entry.path = target.filename().string();
+            entry.size = static_cast<std::uint64_t>(std::filesystem::file_size(target, ec));
+            ec.clear();
+            if (!ec) {
+                const auto mtime = std::filesystem::last_write_time(target, ec);
+                if (!ec) {
+                    entry.mtimeMs = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            mtime.time_since_epoch())
+                            .count());
+                }
+            }
+            ec.clear();
+            if (withHash) {
+                FileTransferDigest digest{};
+                std::string error;
+                if (!readFileDigest(target, &digest, &error)) {
+                    sendError(senderGuid, request.transferId, ErrorCode::IoError,
+                              error);
+                    return;
+                }
+                entry.sha256 = digest;
+                entry.hasSha256 = true;
+            }
+
+            FileTransferMessage response;
+            response.type = MessageType::ListEnd;
+            response.operation = FileOperation::List;
+            response.transferId = request.transferId;
+            response.count = 1;
+            response.entries.push_back(std::move(entry));
+            sendRaw(senderGuid, response);
+            return;
+        }
+        ec.clear();
+        if (!std::filesystem::is_directory(target, ec)) {
+            sendError(senderGuid, request.transferId, ErrorCode::FileNotFound,
+                      "directory not found");
+            return;
+        }
+
+        FileTransferMessage response;
+        response.type = MessageType::ListEnd;
+        response.operation = FileOperation::List;
+        response.transferId = request.transferId;
+        for (std::filesystem::directory_iterator it(target, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            FileListEntry entry;
+            entry.path = it->path().filename().string();
+            entry.directory = it->is_directory(ec);
+            if (!ec && !entry.directory) {
+                entry.size = it->file_size(ec);
+                if (withHash && !ec) {
+                    FileTransferDigest digest{};
+                    std::string error;
+                    if (!readFileDigest(it->path(), &digest, &error)) {
+                        sendError(senderGuid, request.transferId,
+                                  ErrorCode::IoError, error);
+                        return;
+                    }
+                    entry.sha256 = digest;
+                    entry.hasSha256 = true;
+                }
+            }
+            if (!ec) {
+                const auto mtime = it->last_write_time(ec);
+                if (!ec) {
+                    entry.mtimeMs = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            mtime.time_since_epoch())
+                            .count());
+                }
+            }
+            ec.clear();
+            response.entries.push_back(std::move(entry));
+        }
+        response.count = static_cast<std::uint32_t>(response.entries.size());
+        sendRaw(senderGuid, response);
+    }
+
+    void handleListResponse(const FileTransferMessage& message, bool failed) {
+        const std::string id =
+            FileTransferCodec::transferIdToString(message.transferId);
+        std::shared_ptr<PendingList> pending;
+        {
+            std::lock_guard<std::mutex> lock(listMutex_);
+            const auto it = pendingLists_.find(id);
+            if (it == pendingLists_.end()) {
+                return;
+            }
+            pending = it->second;
+            pendingLists_.erase(it);
+        }
+        if (!pending || !pending->handler) {
+            return;
+        }
+        if (failed) {
+            const std::string detail = message.error.empty()
+                                           ? std::string("peer list failed")
+                                           : message.error;
+            pending->handler({sdk::Status::InternalError, detail}, {}, id);
+        } else {
+            pending->handler({}, message.entries, id);
+        }
+    }
+
+    void handleFsCommand(const std::string& senderGuid,
+                         const FileTransferMessage& message) {
+        const std::string logical = normalizeLogicalPath(message.path);
+        if (logical.empty()) {
+            sendError(senderGuid, message.transferId, ErrorCode::PathRejected,
+                      "invalid file system path");
+            return;
+        }
+        const bool incomingRoot = (message.flags & TransferFlagPull) != 0;
+        const std::filesystem::path target =
+            resolveUnder(effectiveRoot(incomingRoot), logical);
+        std::error_code ec;
+        if (message.type == MessageType::Mkdir) {
+            std::filesystem::create_directories(target, ec);
+        } else if (message.type == MessageType::Delete) {
+            if (!std::filesystem::is_regular_file(target, ec)) {
+                sendError(senderGuid, message.transferId, ErrorCode::FileNotFound,
+                          "file not found");
+                return;
+            }
+            std::filesystem::remove(target, ec);
+        } else if (message.type == MessageType::Rmdir) {
+            if (!std::filesystem::is_directory(target, ec)) {
+                sendError(senderGuid, message.transferId, ErrorCode::FileNotFound,
+                          "directory not found");
+                return;
+            }
+            std::filesystem::remove_all(target, ec);
+        }
+        if (ec) {
+            sendError(senderGuid, message.transferId, ErrorCode::IoError,
+                      ec.message());
+            return;
+        }
+        FileTransferMessage ack;
+        ack.type = MessageType::Ok;
+        ack.operation = message.operation;
+        ack.transferId = message.transferId;
+        sendRaw(senderGuid, ack);
+    }
+
+    void handleSyncRequest(const std::string& senderGuid,
+                           const FileTransferMessage& message) {
+        std::error_code ec;
+        for (const FileSyncItem& item : message.syncItems) {
+            if (item.action == SyncAction::Skip) {
+                continue;
+            }
+            if (item.action == SyncAction::Copy) {
+                const std::string sourceLogical = normalizeLogicalPath(item.sourcePath);
+                const std::string targetLogical = normalizeLogicalPath(item.targetPath);
+                if (sourceLogical.empty() || targetLogical.empty()) {
+                    sendError(senderGuid, message.transferId, ErrorCode::PathRejected,
+                              "invalid sync path");
+                    return;
+                }
+                const std::filesystem::path source =
+                    resolveUnder(effectiveRoot(false), sourceLogical);
+                const std::filesystem::path target =
+                    resolveUnder(effectiveRoot(true), targetLogical);
+                if (!std::filesystem::is_regular_file(source, ec)) {
+                    sendError(senderGuid, message.transferId, ErrorCode::FileNotFound,
+                              "sync source not found: " + sourceLogical);
+                    return;
+                }
+                std::string parentError;
+                if (!ensureParentDirectory(target, &parentError)) {
+                    sendError(senderGuid, message.transferId, ErrorCode::IoError,
+                              parentError);
+                    return;
+                }
+                std::filesystem::copy_file(
+                    source, target, std::filesystem::copy_options::overwrite_existing, ec);
+            } else {
+                const std::string logical = normalizeLogicalPath(item.targetPath);
+                if (logical.empty()) {
+                    sendError(senderGuid, message.transferId, ErrorCode::PathRejected,
+                              "invalid sync path");
+                    return;
+                }
+                const std::filesystem::path target =
+                    resolveUnder(effectiveRoot(true), logical);
+                if (item.action == SyncAction::Delete) {
+                    if (std::filesystem::exists(target, ec)) {
+                        std::filesystem::remove(target, ec);
+                    }
+                } else if (item.action == SyncAction::Rmdir) {
+                    if (std::filesystem::is_directory(target, ec)) {
+                        std::filesystem::remove_all(target, ec);
+                    }
+                }
+            }
+            if (ec) {
+                sendError(senderGuid, message.transferId, ErrorCode::IoError,
+                          ec.message());
+                return;
+            }
+            ec.clear();
+        }
+        FileTransferMessage ack;
+        ack.type = MessageType::Ok;
+        ack.operation = FileOperation::Sync;
+        ack.transferId = message.transferId;
+        sendRaw(senderGuid, ack);
+    }
+
+    void handleFsAck(const FileTransferMessage& message, bool failed) {
+        const std::string id =
+            FileTransferCodec::transferIdToString(message.transferId);
+        std::shared_ptr<PendingFs> pending;
+        {
+            std::lock_guard<std::mutex> lock(fsMutex_);
+            const auto it = pendingFs_.find(id);
+            if (it == pendingFs_.end()) {
+                return;
+            }
+            pending = it->second;
+            pendingFs_.erase(it);
+        }
+        if (!pending || !pending->handler) {
+            return;
+        }
+        if (failed) {
+            const std::string detail = message.error.empty()
+                                           ? std::string("file system command failed")
+                                           : message.error;
+            pending->handler({sdk::Status::InternalError, detail}, id);
+        } else {
+            pending->handler({}, id);
+        }
+    }
+
+public:
+    sdk::Result listDirectory(const std::string& targetGuid,
+                              const std::string& relativePath,
+                              bool incomingRoot,
+                              DirectoryListHandler handler,
+                              std::string* requestId,
+                              bool withHash) {
+        if (!isUnicastPeer(targetGuid) || !send_) {
+            return {sdk::Status::InvalidArgument,
+                    "a single concrete target guid is required"};
+        }
+        if (!handler) {
+            return {sdk::Status::InvalidArgument, "directory list handler is required"};
+        }
+        const std::string relative = relativePath.empty()
+                                         ? std::string()
+                                         : normalizeLogicalPath(relativePath);
+        if (!relativePath.empty() && relative.empty()) {
+            return {sdk::Status::InvalidArgument, "invalid directory path"};
+        }
+
+        const FileTransferId id = makeTransferId();
+        const std::string idText = FileTransferCodec::transferIdToString(id);
+        auto pending = std::make_shared<PendingList>();
+        pending->handler = std::move(handler);
+        {
+            std::lock_guard<std::mutex> lock(listMutex_);
+            pendingLists_[idText] = pending;
+        }
+        if (requestId) {
+            *requestId = idText;
+        }
+
+        FileTransferMessage request;
+        request.type = MessageType::ListReq;
+        request.operation = FileOperation::List;
+        request.flags = static_cast<std::uint8_t>(
+            TransferFlagWithMtime | (incomingRoot ? TransferFlagPull : 0) |
+            (withHash ? TransferFlagWithHash : 0));
+        request.transferId = id;
+        request.path = relative;
+        const auto sent = sendRaw(targetGuid, request);
+        if (!sent.ok()) {
+            std::lock_guard<std::mutex> lock(listMutex_);
+            pendingLists_.erase(idText);
+            return sent;
+        }
+        return {};
+    }
+
+    sdk::Result requestChecksum(const std::string& targetGuid,
+                                const std::string& remotePath,
+                                bool incomingRoot,
+                                ChecksumHandler handler,
+                                std::string* requestId) {
+        if (!handler) {
+            return {sdk::Status::InvalidArgument,
+                    "checksum handler is required"};
+        }
+        return listDirectory(
+            targetGuid, remotePath, incomingRoot,
+            [handler](const sdk::Result& result,
+                      const std::vector<FileListEntry>& entries,
+                      const std::string& id) {
+                if (!handler) {
+                    return;
+                }
+                if (!result.ok()) {
+                    handler(result, {}, false, id);
+                    return;
+                }
+                for (const FileListEntry& entry : entries) {
+                    if (!entry.directory && entry.hasSha256) {
+                        handler({}, entry.sha256, true, id);
+                        return;
+                    }
+                }
+                handler({sdk::Status::InternalError,
+                         "peer did not return a file checksum"},
+                        {}, false, id);
+            },
+            requestId, true);
+    }
+
+    sdk::Result requestFileSystemAction(
+        const std::string& targetGuid,
+        const std::string& relativePath,
+        bool incomingRoot,
+        FileSystemAction action,
+        FileSystemAckHandler handler,
+        std::string* requestId) {
+        if (!isUnicastPeer(targetGuid) || !send_) {
+            return {sdk::Status::InvalidArgument,
+                    "a single concrete target guid is required"};
+        }
+        if (!handler) {
+            return {sdk::Status::InvalidArgument, "file system ack handler is required"};
+        }
+        const std::string logical = normalizeLogicalPath(relativePath);
+        if (logical.empty()) {
+            return {sdk::Status::InvalidArgument, "invalid file system path"};
+        }
+
+        const FileTransferId id = makeTransferId();
+        const std::string idText = FileTransferCodec::transferIdToString(id);
+        auto pending = std::make_shared<PendingFs>();
+        pending->handler = std::move(handler);
+        {
+            std::lock_guard<std::mutex> lock(fsMutex_);
+            pendingFs_[idText] = pending;
+        }
+        if (requestId) {
+            *requestId = idText;
+        }
+
+        FileTransferMessage request;
+        switch (action) {
+        case FileSystemAction::Mkdir:
+            request.type = MessageType::Mkdir;
+            request.operation = FileOperation::Mkdir;
+            break;
+        case FileSystemAction::Delete:
+            request.type = MessageType::Delete;
+            request.operation = FileOperation::Delete;
+            break;
+        case FileSystemAction::Rmdir:
+            request.type = MessageType::Rmdir;
+            request.operation = FileOperation::Rmdir;
+            break;
+        }
+        request.flags = incomingRoot ? TransferFlagPull : 0;
+        request.transferId = id;
+        request.path = logical;
+        const auto sent = sendRaw(targetGuid, request);
+        if (!sent.ok()) {
+            std::lock_guard<std::mutex> lock(fsMutex_);
+            pendingFs_.erase(idText);
+            return sent;
+        }
+        return {};
+    }
+
+    sdk::Result syncFiles(const std::string& targetGuid,
+                          const std::vector<FileSyncItem>& items,
+                          FileSystemAckHandler handler,
+                          std::string* requestId) {
+        if (!isUnicastPeer(targetGuid) || !send_) {
+            return {sdk::Status::InvalidArgument,
+                    "a single concrete target guid is required"};
+        }
+        if (!handler) {
+            return {sdk::Status::InvalidArgument, "sync ack handler is required"};
+        }
+        const FileTransferId id = makeTransferId();
+        const std::string idText = FileTransferCodec::transferIdToString(id);
+        auto pending = std::make_shared<PendingFs>();
+        pending->handler = std::move(handler);
+        {
+            std::lock_guard<std::mutex> lock(fsMutex_);
+            pendingFs_[idText] = pending;
+        }
+        if (requestId) {
+            *requestId = idText;
+        }
+
+        FileTransferMessage request;
+        request.type = MessageType::SyncReq;
+        request.operation = FileOperation::Sync;
+        request.flags = TransferFlagRecursive;
+        request.transferId = id;
+        request.syncItems = items;
+        const auto sent = sendRaw(targetGuid, request);
+        if (!sent.ok()) {
+            std::lock_guard<std::mutex> lock(fsMutex_);
+            pendingFs_.erase(idText);
+            return sent;
+        }
+        return {};
+    }
+
+private:
+    const std::filesystem::path& effectiveRoot(bool incomingRoot) const {
+        return options_.localRoot.empty()
+                   ? (incomingRoot ? options_.incomingDirectory
+                                   : options_.outgoingRoot)
+                   : options_.localRoot;
     }
 
     void sendError(const std::string& peerGuid,
@@ -627,7 +1126,7 @@ private:
         session->state = pull ? SessionState::Sending : SessionState::Receiving;
 
         if (pull) {
-            session->sourcePath = resolveUnder(options_.outgoingRoot, logical);
+            session->sourcePath = resolveUnder(effectiveRoot(false), logical);
             std::error_code ec;
             if (!std::filesystem::is_regular_file(session->sourcePath, ec)) {
                 sendError(senderGuid, id, ErrorCode::FileNotFound,
@@ -646,7 +1145,7 @@ private:
             session->expectedSequence =
                 static_cast<std::uint32_t>(session->offset / session->chunkSize);
         } else {
-            session->finalPath = resolveUnder(options_.incomingDirectory, logical);
+            session->finalPath = resolveUnder(effectiveRoot(true), logical);
             session->partPath = session->finalPath;
             session->partPath += ".part";
             session->totalSize = message.totalSize;
@@ -890,6 +1389,7 @@ private:
     }
 
     void handleOk(const FileTransferMessage& message) {
+        handleFsAck(message, false);
         auto session = findSession(FileTransferCodec::transferIdToString(
             message.transferId));
         if (!session || !session->sender) {
@@ -904,6 +1404,10 @@ private:
     }
 
     void handlePeerFailure(const FileTransferMessage& message) {
+        if (message.type == MessageType::Error) {
+            handleListResponse(message, true);
+            handleFsAck(message, true);
+        }
         auto session = findSession(FileTransferCodec::transferIdToString(
             message.transferId));
         if (!session) {
@@ -928,6 +1432,10 @@ private:
     FileTransferEventHandler handler_;
     mutable std::mutex mutex_;
     std::unordered_map<std::string, std::shared_ptr<Session>> sessions_;
+    std::mutex listMutex_;
+    std::unordered_map<std::string, std::shared_ptr<PendingList>> pendingLists_;
+    std::mutex fsMutex_;
+    std::unordered_map<std::string, std::shared_ptr<PendingFs>> pendingFs_;
     FileTransferStats stats_;
 };
 
@@ -950,6 +1458,46 @@ sdk::Result FileTransferService::pullFile(
     const std::filesystem::path& destinationPath,
     std::string* transferId) {
     return impl_->pullFile(ownerGuid, remotePath, destinationPath, transferId);
+}
+
+sdk::Result FileTransferService::listDirectory(
+    const std::string& targetGuid,
+    const std::string& relativePath,
+    bool incomingRoot,
+    DirectoryListHandler handler,
+    std::string* requestId,
+    bool withHash) {
+    return impl_->listDirectory(targetGuid, relativePath, incomingRoot,
+                                std::move(handler), requestId, withHash);
+}
+
+sdk::Result FileTransferService::requestChecksum(
+    const std::string& targetGuid,
+    const std::string& remotePath,
+    bool incomingRoot,
+    ChecksumHandler handler,
+    std::string* requestId) {
+    return impl_->requestChecksum(targetGuid, remotePath, incomingRoot,
+                                  std::move(handler), requestId);
+}
+
+sdk::Result FileTransferService::requestFileSystemAction(
+    const std::string& targetGuid,
+    const std::string& relativePath,
+    bool incomingRoot,
+    FileSystemAction action,
+    FileSystemAckHandler handler,
+    std::string* requestId) {
+    return impl_->requestFileSystemAction(targetGuid, relativePath, incomingRoot,
+                                          action, std::move(handler), requestId);
+}
+
+sdk::Result FileTransferService::syncFiles(
+    const std::string& targetGuid,
+    const std::vector<FileSyncItem>& items,
+    FileSystemAckHandler handler,
+    std::string* requestId) {
+    return impl_->syncFiles(targetGuid, items, std::move(handler), requestId);
 }
 
 sdk::Result FileTransferService::cancel(const std::string& transferId,

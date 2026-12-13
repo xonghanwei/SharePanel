@@ -18,6 +18,7 @@ std::string textOf(const sc::Bytes& bytes) {
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    using namespace sc;
     using namespace sc::sdk;
 
     const std::string databasePath = "sharepanel_group_example.sqlite3";
@@ -61,10 +62,31 @@ int main(int argc, char** argv) {
     const std::string aliceGuid = "guid-alice";
     const std::string bobGuid = "guid-bob";
 
+    // Provision one client account per guid before the clients log in; the
+    // server resolves the group from the guid and checks account/password/guid.
+    adminResult = admin.createClientAccount(kSuperAdminAccount,
+                                            kSuperAdminInitialPassword,
+                                            "alice", aliceGuid, group.groupId,
+                                            "alice-pass", "Alice", nullptr);
+    if (!adminResult.ok()) {
+        std::cerr << "create alice client account failed: "
+                  << adminResult.message << std::endl;
+        return 5;
+    }
+    adminResult = admin.createClientAccount(kSuperAdminAccount,
+                                            kSuperAdminInitialPassword,
+                                            "bob", bobGuid, group.groupId,
+                                            "bob-pass", "Bob", nullptr);
+    if (!adminResult.ok()) {
+        std::cerr << "create bob client account failed: "
+                  << adminResult.message << std::endl;
+        return 6;
+    }
+
     TcpClientOptions aliceOptions;
     aliceOptions.port = serverOptions.port;
-    aliceOptions.groupClient.account = "admin1";
-    aliceOptions.groupClient.password = "secret";
+    aliceOptions.groupClient.account = "alice";
+    aliceOptions.groupClient.password = "alice-pass";
     aliceOptions.groupClient.guid = aliceGuid;
     aliceOptions.groupClient.name = "Alice";
     aliceOptions.groupClient.authHandler =
@@ -83,6 +105,8 @@ int main(int argc, char** argv) {
         };
 
     TcpClientOptions bobOptions = aliceOptions;
+    bobOptions.groupClient.account = "bob";
+    bobOptions.groupClient.password = "bob-pass";
     bobOptions.groupClient.guid = bobGuid;
     bobOptions.groupClient.name = "Bob";
     bobOptions.groupClient.authHandler =

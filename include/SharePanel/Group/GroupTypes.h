@@ -36,9 +36,20 @@ struct AdministratorInfo {
     std::uint32_t groupId = 0;
 };
 
+struct ClientAccountInfo {
+    std::string account;
+    std::string guid;
+    std::uint32_t groupId = 0;
+    std::string displayName;
+    bool enabled = true;
+};
+
 struct GroupPeerInfo {
     std::string guid;
     std::string name;
+    // Server-assigned, group-unique display name. Falls back to name when
+    // there is no conflict inside the group.
+    std::string alias;
     std::uint32_t groupId = 0;
     GroupTransport transport = GroupTransport::Unknown;
     std::string transportAddress;
@@ -88,6 +99,8 @@ struct GroupClientState {
     std::uint32_t groupId = 0;
     std::string guid;
     std::string name;
+    // Alias assigned by the server for this group; equals name when unique.
+    std::string alias;
     std::string account;
 };
 

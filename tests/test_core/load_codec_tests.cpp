@@ -7,7 +7,9 @@
 #include <string>
 
 #include "SharePanel/Load/LoadCodec.h"
+#include "SharePanel/Load/LoadCodecRegistry.h"
 #include "SharePanel/Load/LoadSchemaRegistry.h"
+#include "SharePanel/SDK/SharePanelSdk.h"
 
 using namespace sc::load;
 
@@ -282,6 +284,58 @@ void testSchemaRegistry() {
     assert(failed.status == CodecStatus::SchemaMismatch);
 }
 
+void testCodecRegistry() {
+    LoadCodecRegistry reg;
+    auto codec = std::make_shared<LoadDataCodec>();
+
+    assert(reg.registerCodec(1, "native", codec) == CodecStatus::Ok);
+    assert(reg.registerCodec(1, "duplicate", codec) == CodecStatus::InvalidArgument);
+    assert(reg.registerCodec(2, "", codec) == CodecStatus::InvalidArgument);
+    assert(reg.registerCodec(3, "null-codec", nullptr) == CodecStatus::InvalidArgument);
+
+    assert(reg.findCodec(1) == codec);
+    assert(reg.findCodec("native") == codec);
+    assert(reg.hasCodec(1));
+    assert(reg.findCodec(999) == nullptr);
+    assert(reg.findCodec("nope") == nullptr);
+    assert(!reg.hasCodec(999));
+
+    assert(reg.registerCodec(7, "seven", codec) == CodecStatus::Ok);
+    const auto list = reg.listCodecs();
+    assert(list.size() == 2);
+    assert(list[0].protocolId == 1);
+    assert(list[0].name == "native");
+    assert(list[1].protocolId == 7);
+    assert(list[1].name == "seven");
+
+    // Codec obtained from the registry must be usable for a real roundtrip.
+    auto selected = reg.findCodec(1);
+    assert(selected != nullptr);
+    LoadBlock block = basicBlock(LoadProfile::K1_16);
+    LoadField field;
+    field.id = 0x1000;
+    field.type = LoadFieldType::U32;
+    field.value = leBytes(0xDEADBEEFull, 4);
+    block.fields.push_back(field);
+
+    auto encoded = selected->encode({block, true, false});
+    assert(encoded.ok());
+    auto decoded = selected->decode({encoded.value.encoded, true, false});
+    assert(decoded.ok());
+    assert(decoded.value.block.fields.size() == 1);
+    assert(decoded.value.block.fields[0].value == field.value);
+
+    // SDK factories.
+    auto sdkCodec = sc::sdk::SharePanelSdk::makeDefaultLoadCodec();
+    assert(sdkCodec != nullptr);
+    auto sdkAliasCodec = sc::sdk::SharePanelSdk::makeDefaultLoadDataCodec();
+    assert(sdkAliasCodec != nullptr);
+    auto sdkRegistry = sc::sdk::SharePanelSdk::makeDefaultLoadCodecRegistry();
+    assert(sdkRegistry != nullptr);
+    assert(sdkRegistry->findCodec(1) != nullptr);
+    assert(sdkRegistry->findCodec("load-native-k1") != nullptr);
+}
+
 } // namespace
 
 void runLoadCodecTests() {
@@ -291,6 +345,7 @@ void runLoadCodecTests() {
     testDuplicatesAndLimits();
     testCorruptionDetection();
     testSchemaRegistry();
+    testCodecRegistry();
 
     std::cout << "LoadCodec tests passed" << std::endl;
 }

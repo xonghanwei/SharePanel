@@ -164,6 +164,17 @@ bool readFileDigest(const std::filesystem::path& path,
     return true;
 }
 
+void removeExecutablePermissions(const std::filesystem::path& path) {
+    std::error_code ec;
+    std::filesystem::permissions(
+        path,
+        std::filesystem::perms::owner_exec |
+            std::filesystem::perms::group_exec |
+            std::filesystem::perms::others_exec,
+        std::filesystem::perm_options::remove,
+        ec);
+}
+
 bool writeChunk(const std::filesystem::path& path,
                 std::uint64_t offset,
                 const Bytes& data,
@@ -189,6 +200,7 @@ bool writeChunk(const std::filesystem::path& path,
         }
         return false;
     }
+    removeExecutablePermissions(path);
     file.seekp(static_cast<std::streamoff>(offset), std::ios::beg);
     if (!data.empty()) {
         file.write(reinterpret_cast<const char*>(data.data()),
@@ -234,6 +246,7 @@ bool commitPart(const std::filesystem::path& part,
         }
         return false;
     }
+    removeExecutablePermissions(final);
     return true;
 }
 

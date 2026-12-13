@@ -1,10 +1,112 @@
 #include "SharePanel/Core/BusinessPayloadCodec.h"
 
+#include <utility>
+
+#include "lz4.h"
+#include "zstd.h"
+
 #include "Crc32C.h"
 #include "LittleEndian.h"
 
 namespace sc {
 namespace {
+
+constexpr std::uint32_t kMaxLogicalPayloadBytes = 64u * 1024u * 1024u;
+constexpr int kZstdCompressionLevel = 3;
+
+bool isSupportedCompression(std::uint8_t compression) {
+    switch (static_cast<PayloadCompression>(compression)) {
+    case PayloadCompression::None:
+    case PayloadCompression::Lz4:
+    case PayloadCompression::Zstd:
+        return true;
+    default:
+        return false;
+    }
+}
+
+Result<Bytes> compressSections(const Bytes& input, PayloadCompression compression) {
+    switch (compression) {
+    case PayloadCompression::None:
+        return {ErrorCode::Ok, input};
+    case PayloadCompression::Lz4: {
+        if (input.size() > static_cast<std::size_t>(0x7FFFFFFF)) {
+            return {ErrorCode::InvalidPayload, {}};
+        }
+        const int bound = LZ4_compressBound(static_cast<int>(input.size()));
+        if (bound <= 0) {
+            return {ErrorCode::InvalidPayload, {}};
+        }
+        Bytes out(static_cast<std::size_t>(bound));
+        const int written = LZ4_compress_default(
+            reinterpret_cast<const char*>(input.data()),
+            reinterpret_cast<char*>(out.data()),
+            static_cast<int>(input.size()), bound);
+        if (written <= 0) {
+            return {ErrorCode::InternalError, {}};
+        }
+        out.resize(static_cast<std::size_t>(written));
+        return {ErrorCode::Ok, std::move(out)};
+    }
+    case PayloadCompression::Zstd: {
+        const std::size_t bound = ZSTD_compressBound(input.size());
+        if (ZSTD_isError(bound)) {
+            return {ErrorCode::InternalError, {}};
+        }
+        Bytes out(bound);
+        const std::size_t written = ZSTD_compress(
+            out.data(), out.size(), input.data(), input.size(),
+            kZstdCompressionLevel);
+        if (ZSTD_isError(written)) {
+            return {ErrorCode::InternalError, {}};
+        }
+        out.resize(written);
+        return {ErrorCode::Ok, std::move(out)};
+    }
+    }
+    return {ErrorCode::Unsupported, {}};
+}
+
+Result<Bytes> decompressSections(const Bytes& input,
+                                 PayloadCompression compression,
+                                 std::uint32_t logicalLength) {
+    if (logicalLength == 0 || logicalLength > kMaxLogicalPayloadBytes) {
+        return {ErrorCode::InvalidPayload, {}};
+    }
+
+    switch (compression) {
+    case PayloadCompression::None:
+        if (input.size() != logicalLength) {
+            return {ErrorCode::InvalidPayload, {}};
+        }
+        return {ErrorCode::Ok, input};
+    case PayloadCompression::Lz4: {
+        if (input.size() > static_cast<std::size_t>(0x7FFFFFFF)) {
+            return {ErrorCode::InvalidPayload, {}};
+        }
+        Bytes out(logicalLength);
+        const int written = LZ4_decompress_safe(
+            reinterpret_cast<const char*>(input.data()),
+            reinterpret_cast<char*>(out.data()),
+            static_cast<int>(input.size()),
+            static_cast<int>(logicalLength));
+        if (written < 0 || static_cast<std::uint32_t>(written) != logicalLength) {
+            return {ErrorCode::InvalidPayload, {}};
+        }
+        return {ErrorCode::Ok, std::move(out)};
+    }
+    case PayloadCompression::Zstd: {
+        Bytes out(logicalLength);
+        const std::size_t written = ZSTD_decompress(
+            out.data(), out.size(), input.data(), input.size());
+        if (ZSTD_isError(written) || written != logicalLength) {
+            return {ErrorCode::InvalidPayload, {}};
+        }
+        return {ErrorCode::Ok, std::move(out)};
+    }
+    }
+    return {ErrorCode::Unsupported, {}};
+}
 
 Bytes encodeHeaderBytes(const PayloadHeader& header) {
     Bytes out(sizeof(PayloadHeader), 0);
@@ -126,21 +228,38 @@ Result<BusinessPayload> BusinessPayloadCodec::decodeSections(const Bytes& sectio
 }
 
 Result<Bytes> BusinessPayloadCodec::encode(const BusinessPayload& payload) const {
-    auto sectionsResult = encodeSections(payload);
-    if (!sectionsResult.ok()) {
-        return {sectionsResult.error, {}};
+    if (payload.header.encryption != static_cast<std::uint8_t>(PayloadEncryption::None) ||
+        (payload.header.flags & PayloadEncrypted) != 0) {
+        return {ErrorCode::Unsupported, {}};
+    }
+    if (!isSupportedCompression(payload.header.compression)) {
+        return {ErrorCode::Unsupported, {}};
     }
 
-    const Bytes& sectionsWire = sectionsResult.value;
+    auto logicalResult = encodeSections(payload);
+    if (!logicalResult.ok()) {
+        return {logicalResult.error, {}};
+    }
+
+    const auto compression = static_cast<PayloadCompression>(payload.header.compression);
+    auto compressedResult = compressSections(logicalResult.value, compression);
+    if (!compressedResult.ok()) {
+        return {compressedResult.error, {}};
+    }
+
     PayloadHeader header = payload.header;
     header.magic = kPayloadMagic;
     header.version = kPayloadVersion;
+    header.flags &= static_cast<std::uint16_t>(~PayloadCompressed);
+    if (compression != PayloadCompression::None) {
+        header.flags |= PayloadCompressed;
+    }
     header.flags |= PayloadContentCrcValid;
     header.sectionCount = static_cast<std::uint16_t>(payload.sections.size());
     header.reserved = 0;
-    header.logicalLength = static_cast<std::uint32_t>(sectionsWire.size());
-    header.wireLength = static_cast<std::uint32_t>(sectionsWire.size());
-    header.contentCrc = detail::crc32c(sectionsWire);
+    header.logicalLength = static_cast<std::uint32_t>(logicalResult.value.size());
+    header.wireLength = static_cast<std::uint32_t>(compressedResult.value.size());
+    header.contentCrc = detail::crc32c(logicalResult.value);
     header.headerCrc = 0;
 
     Bytes headerBytes = encodeHeaderBytes(header);
@@ -149,7 +268,7 @@ Result<Bytes> BusinessPayloadCodec::encode(const BusinessPayload& payload) const
     headerBytes = encodeHeaderBytes(header);
 
     Bytes out = headerBytes;
-    out.insert(out.end(), sectionsWire.begin(), sectionsWire.end());
+    out.insert(out.end(), compressedResult.value.begin(), compressedResult.value.end());
     return {ErrorCode::Ok, out};
 }
 
@@ -162,22 +281,43 @@ Result<BusinessPayload> BusinessPayloadCodec::decode(const Bytes& wirePayload) c
     if (header.magic != kPayloadMagic || header.version != kPayloadVersion) {
         return {ErrorCode::InvalidPayload, {}};
     }
+    if (!isSupportedCompression(header.compression)) {
+        return {ErrorCode::Unsupported, {}};
+    }
+    if (header.encryption != static_cast<std::uint8_t>(PayloadEncryption::None) ||
+        (header.flags & PayloadEncrypted) != 0) {
+        return {ErrorCode::Unsupported, {}};
+    }
+
+    const auto compression = static_cast<PayloadCompression>(header.compression);
+    const bool compressedFlag = (header.flags & PayloadCompressed) != 0;
+    if (compressedFlag != (compression != PayloadCompression::None)) {
+        return {ErrorCode::InvalidPayload, {}};
+    }
+    if (header.logicalLength == 0 || header.logicalLength > kMaxLogicalPayloadBytes) {
+        return {ErrorCode::InvalidPayload, {}};
+    }
 
     Bytes crcInput(wirePayload.begin(), wirePayload.begin() + 24);
     if (detail::crc32c(crcInput) != header.headerCrc) {
         return {ErrorCode::CrcFailed, {}};
     }
 
-    Bytes sectionsWire(wirePayload.begin() + sizeof(PayloadHeader), wirePayload.end());
-    if (sectionsWire.size() != header.wireLength) {
+    Bytes wireSections(wirePayload.begin() + sizeof(PayloadHeader), wirePayload.end());
+    if (wireSections.size() != header.wireLength) {
         return {ErrorCode::InvalidPayload, {}};
     }
+
+    auto logicalResult = decompressSections(wireSections, compression, header.logicalLength);
+    if (!logicalResult.ok()) {
+        return {logicalResult.error, {}};
+    }
     if ((header.flags & PayloadContentCrcValid) &&
-        detail::crc32c(sectionsWire) != header.contentCrc) {
+        detail::crc32c(logicalResult.value) != header.contentCrc) {
         return {ErrorCode::CrcFailed, {}};
     }
 
-    auto sectionsResult = decodeSections(sectionsWire);
+    auto sectionsResult = decodeSections(logicalResult.value);
     if (!sectionsResult.ok()) {
         return {sectionsResult.error, {}};
     }

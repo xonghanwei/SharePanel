@@ -36,7 +36,8 @@ enum class FileOperation : std::uint8_t {
     Rmdir = 5,
     SyncPush = 6,
     SyncPull = 7,
-    Sync = 8
+    Sync = 8,
+    Mkdir = 9
 };
 
 enum class SyncAction : std::uint8_t {

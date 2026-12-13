@@ -926,6 +926,7 @@ SDK 命名空间提供以下别名，避免使用者直接依赖底层命名空�
 | `PayloadDatasetHeader` | `sc::PayloadHeader` | 数据集头部 |
 | `PayloadDatasetCodec` | `sc::IBusinessPayloadCodec` | 使用者实现的编解码接口 |
 | `DefaultPayloadDatasetCodec` | `sc::BusinessPayloadCodec` | SDK 默认实现 |
+| `PayloadCompression` | `sc::PayloadCompression` | 载荷压缩算法：`None` / `Lz4` / `Zstd` |
 
 接口包含四个方法：
 
@@ -948,12 +949,12 @@ class PrefixPayloadCodec final : public sc::sdk::PayloadDatasetCodec {
 public:
     sc::Result<sc::Bytes> encode(
         const sc::sdk::PayloadDataset& payload) const override {
-        auto sections = delegate_.encodeSections(payload);
-        if (!sections.ok()) {
-            return {sections.error, {}};
+        auto encoded = delegate_.encode(payload);
+        if (!encoded.ok()) {
+            return {encoded.error, {}};
         }
         sc::Bytes out{'S', 'P', 'C', '1'};
-        out.insert(out.end(), sections.value.begin(), sections.value.end());
+        out.insert(out.end(), encoded.value.begin(), encoded.value.end());
         return {sc::ErrorCode::Ok, std::move(out)};
     }
 
@@ -964,15 +965,9 @@ public:
             !std::equal(magic.begin(), magic.end(), wirePayload.begin())) {
             return {sc::ErrorCode::InvalidPayload, {}};
         }
-        const sc::Bytes sections(wirePayload.begin() + magic.size(),
-                                 wirePayload.end());
-        auto decoded = delegate_.decodeSections(sections);
-        if (!decoded.ok()) {
-            return {decoded.error, {}};
-        }
-        decoded.value.header.magic = sc::kPayloadMagic;
-        decoded.value.header.version = sc::kPayloadVersion;
-        return decoded;
+        const sc::Bytes inner(wirePayload.begin() + magic.size(),
+                              wirePayload.end());
+        return delegate_.decode(inner);
     }
 
     sc::Result<sc::Bytes> encodeSections(
@@ -1028,12 +1023,15 @@ auto clientResult = sc::sdk::SharePanelSdk::connectUdpClient(clientOptions,
 
 auto dataset = sc::sdk::SharePanelSdk::makePayloadDataset(
     std::string("custom wire format"), sc::PayloadEncoding::Raw);
+dataset.header.compression =
+    static_cast<std::uint8_t>(sc::sdk::PayloadCompression::Zstd);
 client.publish(dataset);
 ```
 
 要点：
 
 - 未注入 `payloadCodec` 时，SDK 自动使用 `DefaultPayloadDatasetCodec`，行为与之前一致。
+- 默认编解码器按 `dataset.header.compression` 支持 `None` / `Lz4` / `Zstd`；自定义编解码器若要复用压缩与 CRC 语义，应调用 `delegate_.encode()` / `delegate_.decode()`，而不是只处理 `encodeSections()` / `decodeSections()`。
 - `publish(const Bytes&)` 仍可用，SDK 会把字节包装成 `Body` 段；需要自定义多个段时使用 `publish(const PayloadDataset&)`。
 - 使用者实现的 `encode()` / `decode()` 必须互逆，并且能处理 SDK 控制消息产生的 `Body`、`Meta` 段。
 - 完整可运行示例见 `examples/sdk/sdk_payload_codec.cpp`。
@@ -1674,7 +1672,7 @@ $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;" + $env:PAT
 .\build-mingw\examples\sdk\sdk_file_transfer_web.exe
 ```
 
-浏览器打开 `http://127.0.0.1:19080/`。示例进程同时启动：
+默认监听 `0.0.0.0:19080`：本机可打开 `http://127.0.0.1:19080/`，局域网设备使用 `http://<网关局域网IP>:19080/`。启动日志会列出本机和已检测到的局域网访问地址。示例进程同时启动：
 
 - 分组数据库：`sharepanel_web_groups.sqlite3`
 - TCP 分组端口：`19030`
@@ -1686,28 +1684,36 @@ $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;" + $env:PAT
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
+| `SHAREPANEL_WEB_CONFIG` | `<当前目录>/sharepanel_web_config.json` | Web 设置面板持久化的配置文件；文件存在时其值优先于环境变量 |
+| `SHAREPANEL_WEB_HOST` | `0.0.0.0` | HTTP 监听地址；设为 `127.0.0.1` 时仅允许本机访问 |
 | `SHAREPANEL_WEB_HTTP_PORT` | `19080` | 浏览器访问端口 |
 | `SHAREPANEL_WEB_TCP_PORT` | `19030` | 分组 TCP 端口 |
 | `SHAREPANEL_WEB_GROUP` | `admin1` | 普通管理员/分组账号 |
 | `SHAREPANEL_WEB_GROUP_PASSWORD` | `secret` | 分组密码 |
-| `SHAREPANEL_WEB_PEER_OUTGOING` | `web-peer-outgoing` | 演示对端 pull 根目录 |
+| `SHAREPANEL_WEB_PEER_ROOT` | `web-peer-root` | 客户端统一本地文件根目录；设置后覆盖演示对端 incoming/outgoing，推送写入与拉取读取都基于该目录 |
 | `SHAREPANEL_WEB_INCOMING` | `web-incoming` | 网关接收与下载根目录 |
+
+页面右上角“设置”面板可查看并修改所有启动/服务端配置项，包括监听地址、端口、GUID、分组、目录、心跳、帧上限与分片大小。保存后写入 `SHAREPANEL_WEB_CONFIG` 指向的 JSON 文件；密码只写不回显，启动期参数需重启进程后生效。
+
+> 分组数据面仍以账号密码鉴权为前提，但浏览器到网关的 HTTP 目前没有独立登录页和 TLS。默认监听全网卡是为了局域网访问；公网场景请放在 HTTPS + 认证反向代理、VPN 或安全隧道之后，不要直接把 `19080` 端口映射到公网。
 
 ### 6.15.2 页面操作
 
-1. 页面加载后首先显示当前分组所有在线客户端；网关自身显示但不可选。
-2. 在“推送本地文件到客户端”中选择浏览器文件，并填写客户端保存路径，点击“上传并推送”。
-3. 在“从客户端拉取文件”中填写目标客户端源路径和网关保存路径，点击“拉取文件”。
-4. 任务表实时显示字节数、百分比、速率、耗时、状态与错误文本。
-5. 拉取完成后，在“网关已接收文件”列表点击“下载”，下载进度由浏览器实时显示。
-6. 进行中的任务可点击“取消”。
+1. 顶部只显示当前分组客户端数量和在线数量，不展示网关 GUID、账号或目录。
+2. 左侧“分组客户端”按在线客户端列出；每个客户端使用统一的本地文件根目录，点击节点即可逐级展开文件树。
+3. 在节点树中可新建目录、删除文件或目录，并把浏览器本地文件上传到当前客户端目录。
+4. 在客户端目录中选择文件，点击“下载/拉取”把文件取回并在“已接收文件”中下载；点击“推送”可经网关中转推送到“目标客户端”。
+5. 对目录可执行“拉取文件夹”或“同步文件夹”，递归复制该目录下所有文件到本地；推送单文件使用文件行的“推送”按钮。
+6. “已接收文件”列表提供下载和继续推送；任务抽屉实时显示字节数、百分比、速率、耗时、状态与错误文本。
+7. 右上角“设置”打开配置面板，保存后需重启进程；公网部署必须叠加 HTTPS/认证反向代理或 VPN。
 
 ### 6.15.3 路径语义
 
 | 字段 | 解析基准 |
 |---|---|
-| 推送保存路径 | 目标客户端 `incomingDirectory` |
-| 拉取源路径 | 目标客户端 `outgoingRoot` |
+| 客户端文件根目录 | `SHAREPANEL_WEB_PEER_ROOT` 指向的统一目录；未配置时仍按 `incomingDirectory`/`outgoingRoot` 分离语义 |
+| 推送保存路径 | 目标客户端统一根目录内的相对路径 |
+| 拉取源路径 | 目标客户端统一根目录内的相对路径 |
 | 网关保存路径 | Web 网关 `incomingDirectory` |
 
 所有路径必须是相对路径，禁止绝对路径、盘符与 `..` 穿越。错误目标或离线目标返回 `PermissionDenied`/HTTP 403；非法路径返回 HTTP 400。
@@ -1716,24 +1722,34 @@ $env:PATH = "C:\Qt\6.12.0\mingw_64\bin;C:\Qt\Tools\mingw1310_64\bin;" + $env:PAT
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/config` | 获取分组与目录提示 |
+| GET | `/api/config` | 获取当前配置、字段 schema 与敏感字段状态 |
+| POST | `/api/config` | 按白名单保存配置到 JSON 文件，密码留空表示不修改 |
 | GET | `/api/clients` | 获取分组客户端列表 |
-| POST | `/api/push?targetGuid=&remotePath=` | 请求体为原始文件字节，启动推送 |
+| GET | `/api/peer/tree?guid=&path=&root=` | 异步读取在线客户端 `outgoing`/`incoming` 目录树，返回 `entries[{name,dir,size,mtime}]` |
+| POST | `/api/peer/fs/mkdir` | JSON：`guid`、`root`、`path`，在客户端根目录新建目录 |
+| POST | `/api/peer/fs/delete` | JSON：`guid`、`root`、`path`，删除客户端文件 |
+| POST | `/api/peer/fs/rmdir` | JSON：`guid`、`root`、`path`，递归删除客户端目录 |
+| POST | `/api/peer/fs/sync` | JSON：`guid`、`items[{sourcePath,targetPath,action}]`，在客户端根目录执行同步计划（copy/delete/rmdir/skip） |
+| POST | `/api/push-local` | JSON：`targetGuid`、`root`、`path`、`remotePath`，从网关目录推送 |
 | POST | `/api/pull` | JSON：`targetGuid`、`sourcePath`、`localName` |
 | GET | `/api/tasks` | 任务列表与实时进度 |
 | GET | `/api/files` | 网关已接收文件列表 |
+| GET | `/api/tree?root=&path=` | 网关本地 `incoming`/`outgoing` 目录树 |
+| GET | `/api/preview` / `/raw` | 预览或内联读取网关文件 |
 | GET | `/api/download?id=` | 按任务下载 |
 | GET | `/api/file?name=` | 按网关相对路径下载 |
 | POST | `/api/cancel?id=` | 取消任务 |
+| GET | `/api/logs` | 增量运行日志 |
 
 ### 6.15.5 实测输出
 
 ```text
 open http://127.0.0.1:19080/
-clients=2: guid-web-peer,guid-web-console
-push=completed 18/18
-pull=completed 88/88
-files=1: web-test/pulled.txt
+clients=2 online=1: guid-web-peer
+peer/tree guid-web-peer root=outgoing entries=1: sample.txt
+push=completed 44/44 -> guid-web-peer/received/from-web.bin
+pull=completed 44/44 -> downloads/sample.txt
+files=1: downloads/sample.txt
 ```
 
 ## 6.16 单播文件传输与 MQTT 分组广播分发
@@ -1933,6 +1949,86 @@ cmake --build build-android-arm64 -j
 4. Android 不承诺任意 native 子进程永久存活：前台服务必须持续显示通知，目标进程以应用内服务/组件为主；跨进程拉起需遵守后台启动限制。
 5. 四平台的配置文件格式、CLI 命令和状态 JSON 保持一致，部署脚本只切换自启安装方式和可执行文件路径。
 6. 各平台均需验证：开机自启、三个目标异常退出后的退避重启、正常退出不重启、`start/stop/restart/status`、日志轮转与空闲资源占用。
+
+---
+
+## 6.19 Native UI 与无界面进程复用文件能力
+
+Qt Native UI（`SharePanelTestUI`）、`sharepanel-node --mode client` 和 Web 控制台共用同一个 `sc::filetransfer::FileTransferService` 与 SDK 分组数据面；文件协议、状态机、校验和本地文件读写只在 SDK 中实现一次。Web 网关通过同一服务把浏览器请求映射到 SDK API，Native UI 与无界面进程不再各自实现文件传输逻辑。
+
+### 6.19.1 sharepanel-node 文件操作 CLI
+
+`--mode client` 下传入 `--file-op` 即进入一次性文件操作模式：等待分组鉴权成功后通过 `GroupClientProfile.dataMessageHandler` 把文件帧交给 `FileTransferService::handleFrame()`，发送端绑定 `TcpClientHandle::send()`；操作完成或失败后打印结果并退出。超时为 30 秒。
+
+| 参数 | 说明 |
+|---|---|
+| `--file-op` | `push`、`pull`、`list`、`mkdir`、`delete`、`rmdir`、`checksum`、`sync` |
+| `--target-guid` | 必填，单个具体对端 GUID，不接受通配符或伪目标 |
+| `--file` | push 的本地源文件；pull 的本地目标路径；sync 的源相对路径 |
+| `--remote-path` | push 保存路径、pull/list/fs/checksum/sync 的对端相对路径 |
+| `--local-name` | pull 时 `--incoming-dir` 下的目标文件名；未指定时取 `remotePath` 文件名 |
+| `--root` | list/fs/checksum 的根目录：`outgoing`（默认）或 `incoming` |
+| `--sync-action` | `copy`（默认）、`delete`、`rmdir`、`skip` |
+| `--incoming-dir` / `--outgoing-dir` | 本地接收/拉取源目录，未指定时使用应用数据目录下 `incoming`/`outgoing` |
+| `--chunk-size` | 文件分块大小，默认 64KiB |
+
+命令示例：
+
+```bash
+# 推送本地文件到目标 incoming 根目录下的 received/report.bin
+sharepanel-node --mode client --tcp-port 19020 \
+  --group-account admin1 --group-password secret \
+  --guid guid-cli --name "File CLI" \
+  --file-op push --target-guid guid-peer \
+  --file ./report.bin --remote-path received/report.bin
+
+# 从目标 outgoing 根目录拉取 shared/data.csv，保存到本地 incoming/data.csv
+sharepanel-node --mode client --tcp-port 19020 \
+  --group-account admin1 --group-password secret \
+  --guid guid-cli --file-op pull --target-guid guid-peer \
+  --remote-path shared/data.csv --local-name data.csv \
+  --incoming-dir ./incoming --outgoing-dir ./outgoing
+
+# 目录浏览、校验与文件系统操作
+sharepanel-node --mode client --file-op list --target-guid guid-peer --remote-path shared --root outgoing
+sharepanel-node --mode client --file-op checksum --target-guid guid-peer --remote-path shared/data.csv
+sharepanel-node --mode client --file-op mkdir --target-guid guid-peer --remote-path created --root incoming
+sharepanel-node --mode client --file-op delete --target-guid guid-peer --remote-path created/old.txt
+sharepanel-node --mode client --file-op rmdir --target-guid guid-peer --remote-path created/obsolete
+
+# 同步：把目标 outgoing 根目录下的 sync-source.txt 复制到其 incoming 根目录下 synced/target.txt
+sharepanel-node --mode client --file-op sync --target-guid guid-peer \
+  --file sync-source.txt --remote-path synced/target.txt --sync-action copy
+```
+
+`push` 使用目标的 `incomingDirectory` 作为保存根；`pull`、`list`、`checksum` 和 `sync` 使用目标的 `outgoingRoot` 作为源根（显式指定 `--root incoming` 时切换到 `incomingDirectory`）。所有对端路径都必须是安全相对路径。操作成功返回进程退出码 `0`，参数错误、启动失败、传输失败或超时返回非 `0`。
+
+不带 `--file-op` 的 `--mode client` 常驻进程同样把 `dataMessageHandler` 绑定到 `FileTransferService::handleFrame()`，因此可直接作为上述 CLI 的对端接收 push、响应 pull/list/fs/checksum/sync；收到的文件写入其 `--incoming-dir`，拉取和同步源来自其 `--outgoing-dir`。
+
+### 6.19.2 Qt Native UI 文件能力面板
+
+`SharePanelTestUI` 的 “File Capability (Native SDK)” 面板提供 “Init Local/Peer File Services” 和 “Run File Operation” 两个按钮：
+
+1. 初始化按钮在当前进程内创建一对本地 `FileTransferService`，分别代表本机与对端，使用真实 SDK 文件 API；帧经队列转发给对端 `handleFrame()`，事件和转发日志写入右侧日志区。初始化时会为两个根目录各写一个小示例文件，便于直接体验。
+2. 操作下拉框覆盖 `push`、`pull`、`list`、`mkdir`、`delete`、`rmdir`、`checksum`、`sync`；`Root` 选择 `outgoing`/`incoming`，`Sync action` 选择 copy/delete/rmdir/skip。
+3. `Source`、`Remote path`、`Destination` 分别对应本地源文件、对端相对路径和本地拉取目标；下拉框与执行结果、列目录条目、SHA-256 摘要均输出到同一个日志控件。
+
+该面板不启动 Web 网关，也不需要 HTTP 服务；它直接验证 Native UI 与 SDK 文件能力的复用路径。
+
+### 6.19.3 SDK 示例覆盖
+
+`examples/sdk/sdk_file_transfer.cpp`（目标名 `sdk_file_transfer`）在原有 push/pull 基础上扩展了 `listDirectory(withHash=true)`、`requestChecksum()`、`requestFileSystemAction(Mkdir/Delete/Rmdir)` 和 `syncFiles()`，并在结束时打印请求计数和落盘校验结果：
+
+```text
+push started=Ok id=...
+pull started=Ok id=...
+list result=Ok entries=...
+checksum result=Ok sha256=...
+fs ack result=Ok message=
+sync ack result=Ok message=
+file transfer example push=ok pull=ok sync=ok mkdir=ok delete=ok rmdir=ok requests=6/6 all-ok
+server stored files=0
+```
 
 ---
 

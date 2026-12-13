@@ -43,6 +43,21 @@ bool sameBytes(const std::filesystem::path& path, const Bytes& expected) {
                  std::istreambuf_iterator<char>()) == expected;
 }
 
+void writeTextFile(const std::filesystem::path& path, const std::string& text) {
+    writeFile(path, Bytes(text.begin(), text.end()));
+}
+
+std::string digestHex(const FileTransferDigest& digest) {
+    static const char digits[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(digest.size() * 2);
+    for (const auto byte : digest) {
+        result.push_back(digits[(byte >> 4) & 0x0F]);
+        result.push_back(digits[byte & 0x0F]);
+    }
+    return result;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -87,6 +102,27 @@ int main(int argc, char** argv) {
     const std::string aliceGuid = "guid-file-alice";
     const std::string bobGuid = "guid-file-bob";
 
+    // Group authentication now resolves the group by client guid and validates
+    // account+password+guid, so every client needs its own provisioned account.
+    result = admin.createClientAccount(kSuperAdminAccount,
+                                       kSuperAdminInitialPassword,
+                                       "alice", aliceGuid, group.groupId,
+                                       "alice-pass", "Alice", nullptr);
+    if (!result.ok()) {
+        std::cerr << "create alice client account failed: " << result.message
+                  << std::endl;
+        return 6;
+    }
+    result = admin.createClientAccount(kSuperAdminAccount,
+                                       kSuperAdminInitialPassword,
+                                       "bob", bobGuid, group.groupId,
+                                       "bob-pass", "Bob", nullptr);
+    if (!result.ok()) {
+        std::cerr << "create bob client account failed: " << result.message
+                  << std::endl;
+        return 7;
+    }
+
     std::function<sdk::Result(const std::string&, const Bytes&)> aliceSend;
     std::function<sdk::Result(const std::string&, const Bytes&)> bobSend;
 
@@ -125,8 +161,8 @@ int main(int argc, char** argv) {
 
     TcpClientOptions aliceOptions;
     aliceOptions.port = serverOptions.port;
-    aliceOptions.groupClient.account = "admin1";
-    aliceOptions.groupClient.password = "secret";
+    aliceOptions.groupClient.account = "alice";
+    aliceOptions.groupClient.password = "alice-pass";
     aliceOptions.groupClient.guid = aliceGuid;
     aliceOptions.groupClient.name = "Alice";
     aliceOptions.groupClient.sendResultHandler =
@@ -145,6 +181,8 @@ int main(int argc, char** argv) {
         };
 
     TcpClientOptions bobOptions = aliceOptions;
+    bobOptions.groupClient.account = "bob";
+    bobOptions.groupClient.password = "bob-pass";
     bobOptions.groupClient.guid = bobGuid;
     bobOptions.groupClient.name = "Bob";
     bobOptions.groupClient.sendResultHandler =
@@ -184,14 +222,32 @@ int main(int argc, char** argv) {
 
     const Bytes pushed = makePayload(70 * 1024);
     const Bytes pulled = makePayload(53 * 1024);
+    const std::string syncedText = "filetransfer sync example\n";
     const auto pushSource = root / "alice-outgoing" / "push-source.bin";
     const auto pullSource = root / "alice-outgoing" / "shared" / "pull-source.bin";
+    // syncFiles() is executed on the target: its outgoing root is the source.
+    const auto syncSource = root / "bob-outgoing" / "sync-source.txt";
     writeFile(pushSource, pushed);
     writeFile(pullSource, pulled);
+    writeTextFile(syncSource, syncedText);
     const auto pushDestination =
         root / "bob-incoming" / "received" / "pushed.bin";
     const auto pullDestination = root / "bob-download" / "pulled.bin";
+    const auto syncDestination =
+        root / "bob-incoming" / "synced" / "sync-target.txt";
+    const auto mkdirTarget = root / "bob-incoming" / "fs-created";
+    const auto deleteTarget = root / "bob-incoming" / "fs-delete-target.txt";
+    const auto rmdirTarget = root / "bob-incoming" / "fs-rmdir-target";
+    writeTextFile(deleteTarget, "delete me\n");
+    writeTextFile(rmdirTarget / "nested.txt", "remove me\n");
 
+    std::size_t requestsCompleted = 0;
+    bool requestsOk = true;
+    const auto noteRequest = [&](bool ok, const std::string& description) {
+        ++requestsCompleted;
+        requestsOk = requestsOk && ok;
+        std::cout << description << " ok=" << (ok ? "true" : "false") << std::endl;
+    };
     bool started = false;
     auto starter = new QTimer(&app);
     QObject::connect(starter, &QTimer::timeout, [&]() {
@@ -213,14 +269,121 @@ int main(int argc, char** argv) {
                                             pullDestination, &pullId);
         std::cout << "pull started=" << statusName(pullResult.status)
                   << " id=" << pullId << std::endl;
+
+        auto listResult = bobFile->listDirectory(
+            aliceGuid, "shared", false,
+            [&](const sdk::Result& result,
+                const std::vector<FileListEntry>& entries,
+                const std::string&) {
+                bool ok = result.ok();
+                std::cout << "list result=" << statusName(result.status)
+                          << " entries=" << entries.size() << std::endl;
+                for (const auto& entry : entries) {
+                    std::cout << "list entry=" << entry.path
+                              << " size=" << entry.size
+                              << " sha256=" << (entry.hasSha256
+                                                    ? digestHex(entry.sha256)
+                                                    : std::string("-"))
+                              << std::endl;
+                }
+                noteRequest(ok, "list");
+            },
+            nullptr, true);
+        std::cout << "list started=" << statusName(listResult.status) << std::endl;
+        if (!listResult.ok()) {
+            noteRequest(false, "list");
+        }
+
+        auto checksumResult = bobFile->requestChecksum(
+            aliceGuid, "shared/pull-source.bin", false,
+            [&](const sdk::Result& result, const FileTransferDigest& digest,
+                bool hasSha256, const std::string&) {
+                const bool ok = result.ok() && hasSha256;
+                std::cout << "checksum result=" << statusName(result.status)
+                          << " sha256=" << (hasSha256 ? digestHex(digest)
+                                                      : std::string("-"))
+                          << std::endl;
+                noteRequest(ok, "checksum");
+            });
+        std::cout << "checksum started=" << statusName(checksumResult.status)
+                  << std::endl;
+        if (!checksumResult.ok()) {
+            noteRequest(false, "checksum");
+        }
+
+        const auto fsHandler = [&](const sdk::Result& result, const std::string&) {
+            std::cout << "fs ack result=" << statusName(result.status)
+                      << " message=" << result.message << std::endl;
+        };
+        auto mkdirResult = aliceFile->requestFileSystemAction(
+            bobGuid, "fs-created", true, FileSystemAction::Mkdir,
+            [&](const sdk::Result& result, const std::string& id) {
+                fsHandler(result, id);
+                noteRequest(result.ok(), "mkdir");
+            });
+        std::cout << "mkdir started=" << statusName(mkdirResult.status) << std::endl;
+        if (!mkdirResult.ok()) {
+            noteRequest(false, "mkdir");
+        }
+
+        auto deleteResult = aliceFile->requestFileSystemAction(
+            bobGuid, "fs-delete-target.txt", true, FileSystemAction::Delete,
+            [&](const sdk::Result& result, const std::string& id) {
+                fsHandler(result, id);
+                noteRequest(result.ok(), "delete");
+            });
+        std::cout << "delete started=" << statusName(deleteResult.status) << std::endl;
+        if (!deleteResult.ok()) {
+            noteRequest(false, "delete");
+        }
+
+        auto rmdirResult = aliceFile->requestFileSystemAction(
+            bobGuid, "fs-rmdir-target", true, FileSystemAction::Rmdir,
+            [&](const sdk::Result& result, const std::string& id) {
+                fsHandler(result, id);
+                noteRequest(result.ok(), "rmdir");
+            });
+        std::cout << "rmdir started=" << statusName(rmdirResult.status) << std::endl;
+        if (!rmdirResult.ok()) {
+            noteRequest(false, "rmdir");
+        }
+
+        std::vector<FileSyncItem> syncItems;
+        FileSyncItem copyItem;
+        copyItem.sourcePath = "sync-source.txt";
+        copyItem.targetPath = "synced/sync-target.txt";
+        copyItem.action = SyncAction::Copy;
+        syncItems.push_back(copyItem);
+        auto syncResult = aliceFile->syncFiles(
+            bobGuid, syncItems,
+            [&](const sdk::Result& result, const std::string&) {
+                std::cout << "sync ack result=" << statusName(result.status)
+                          << " message=" << result.message << std::endl;
+                noteRequest(result.ok(), "sync");
+            });
+        std::cout << "sync started=" << statusName(syncResult.status) << std::endl;
+        if (!syncResult.ok()) {
+            noteRequest(false, "sync");
+        }
     });
     starter->start(20);
 
     QTimer::singleShot(6000, [&]() {
         const bool pushOk = sameBytes(pushDestination, pushed);
         const bool pullOk = sameBytes(pullDestination, pulled);
+        const Bytes synced(syncedText.begin(), syncedText.end());
+        const bool syncOk = sameBytes(syncDestination, synced);
+        const bool mkdirOk = std::filesystem::is_directory(mkdirTarget);
+        const bool deleteOk = !std::filesystem::exists(deleteTarget);
+        const bool rmdirOk = !std::filesystem::exists(rmdirTarget);
         std::cout << "file transfer example push=" << (pushOk ? "ok" : "failed")
-                  << " pull=" << (pullOk ? "ok" : "failed") << std::endl;
+                  << " pull=" << (pullOk ? "ok" : "failed")
+                  << " sync=" << (syncOk ? "ok" : "failed")
+                  << " mkdir=" << (mkdirOk ? "ok" : "failed")
+                  << " delete=" << (deleteOk ? "ok" : "failed")
+                  << " rmdir=" << (rmdirOk ? "ok" : "failed")
+                  << " requests=" << requestsCompleted << "/6"
+                  << (requestsOk ? " all-ok" : " with-errors") << std::endl;
 
         std::size_t relayFiles = 0;
         for (const auto& entry : std::filesystem::directory_iterator(serverDirectory)) {

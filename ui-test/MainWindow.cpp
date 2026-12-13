@@ -1,6 +1,9 @@
 #include "MainWindow.h"
 
 #include <QComboBox>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -10,10 +13,12 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStringList>
 #include <QTimer>
 #include <QVBoxLayout>
 
 #include "SharePanel/Core/BusinessPayloadCodec.h"
+#include "SharePanel/SDK/SharePanelSdk.h"
 
 using namespace sc;
 
@@ -147,6 +152,59 @@ void MainWindow::buildUi() {
     priorityLayout->addWidget(ui.sendGrantedA, 1, 2);
     priorityLayout->addWidget(ui.sendGrantedB, 1, 3);
 
+    auto* fileBox = new QGroupBox("File Capability (Native SDK)");
+    auto* fileLayout = new QGridLayout(fileBox);
+    ui.initFileServicesButton = new QPushButton("Init Local/Peer File Services");
+    ui.fileLocalRoot = new QLineEdit(QDir::currentPath() + QStringLiteral("/file-ui-local"));
+    ui.filePeerRoot = new QLineEdit(QDir::currentPath() + QStringLiteral("/file-ui-peer"));
+    ui.fileOperation = new QComboBox();
+    const QStringList fileOperations{QStringLiteral("push"),
+                                     QStringLiteral("pull"),
+                                     QStringLiteral("list"),
+                                     QStringLiteral("mkdir"),
+                                     QStringLiteral("delete"),
+                                     QStringLiteral("rmdir"),
+                                     QStringLiteral("checksum"),
+                                     QStringLiteral("sync")};
+    for (const QString& operation : fileOperations) {
+        ui.fileOperation->addItem(operation, operation);
+    }
+    ui.fileSource = new QLineEdit(QStringLiteral("demo/local-sample.txt"));
+    ui.fileRemotePath = new QLineEdit(QStringLiteral("received/from-ui.txt"));
+    ui.fileDestination = new QLineEdit(QStringLiteral("downloads/from-peer.txt"));
+    ui.fileRoot = new QComboBox();
+    ui.fileRoot->addItem(QStringLiteral("outgoing"), false);
+    ui.fileRoot->addItem(QStringLiteral("incoming"), true);
+    ui.fileSyncAction = new QComboBox();
+    ui.fileSyncAction->addItem(QStringLiteral("copy"),
+                               static_cast<int>(filetransfer::SyncAction::Copy));
+    ui.fileSyncAction->addItem(QStringLiteral("delete"),
+                               static_cast<int>(filetransfer::SyncAction::Delete));
+    ui.fileSyncAction->addItem(QStringLiteral("rmdir"),
+                               static_cast<int>(filetransfer::SyncAction::Rmdir));
+    ui.fileSyncAction->addItem(QStringLiteral("skip"),
+                               static_cast<int>(filetransfer::SyncAction::Skip));
+    ui.runFileOperationButton = new QPushButton("Run File Operation");
+
+    fileLayout->addWidget(ui.initFileServicesButton, 0, 0);
+    fileLayout->addWidget(new QLabel("Local root"), 0, 1);
+    fileLayout->addWidget(ui.fileLocalRoot, 0, 2);
+    fileLayout->addWidget(new QLabel("Peer root"), 0, 3);
+    fileLayout->addWidget(ui.filePeerRoot, 0, 4);
+    fileLayout->addWidget(new QLabel("Operation"), 1, 0);
+    fileLayout->addWidget(ui.fileOperation, 1, 1);
+    fileLayout->addWidget(new QLabel("Root"), 1, 2);
+    fileLayout->addWidget(ui.fileRoot, 1, 3);
+    fileLayout->addWidget(new QLabel("Sync action"), 1, 4);
+    fileLayout->addWidget(ui.fileSyncAction, 1, 5);
+    fileLayout->addWidget(new QLabel("Source"), 2, 0);
+    fileLayout->addWidget(ui.fileSource, 2, 1, 1, 2);
+    fileLayout->addWidget(new QLabel("Remote path"), 2, 3);
+    fileLayout->addWidget(ui.fileRemotePath, 2, 4, 1, 2);
+    fileLayout->addWidget(new QLabel("Destination"), 3, 0);
+    fileLayout->addWidget(ui.fileDestination, 3, 1, 1, 2);
+    fileLayout->addWidget(ui.runFileOperationButton, 3, 4, 1, 2);
+
     ui.stats = new QLabel();
     ui.log = new QPlainTextEdit();
     ui.log->setReadOnly(true);
@@ -155,6 +213,7 @@ void MainWindow::buildUi() {
     rootLayout->addWidget(clientBox);
     rootLayout->addWidget(sendBox);
     rootLayout->addWidget(priorityBox);
+    rootLayout->addWidget(fileBox);
     rootLayout->addWidget(ui.stats);
     rootLayout->addWidget(ui.log, 1);
     setCentralWidget(root);
@@ -169,6 +228,10 @@ void MainWindow::buildUi() {
     connect(ui.bidB, &QPushButton::clicked, this, &MainWindow::requestPriorityB);
     connect(ui.sendGrantedA, &QPushButton::clicked, this, &MainWindow::sendGrantedA);
     connect(ui.sendGrantedB, &QPushButton::clicked, this, &MainWindow::sendGrantedB);
+    connect(ui.initFileServicesButton, &QPushButton::clicked, this,
+            &MainWindow::initFileServices);
+    connect(ui.runFileOperationButton, &QPushButton::clicked, this,
+            &MainWindow::runFileOperation);
 
     statsTimer_ = new QTimer(this);
     connect(statsTimer_, &QTimer::timeout, this, &MainWindow::refreshStats);
@@ -419,6 +482,228 @@ void MainWindow::onPriorityResult(std::uint32_t clientId,
                   .arg(result.tokenId)
                   .arg(QString::fromStdString(priority::reasonName(
                       static_cast<priority::ReasonCode>(result.reasonCode)))));
+}
+
+void MainWindow::initFileServices() {
+    const QString localRoot = QDir::cleanPath(ui.fileLocalRoot->text().trimmed().isEmpty()
+                                                  ? QDir::currentPath() + QStringLiteral("/file-ui-local")
+                                                  : ui.fileLocalRoot->text().trimmed());
+    const QString peerRoot = QDir::cleanPath(ui.filePeerRoot->text().trimmed().isEmpty()
+                                                 ? QDir::currentPath() + QStringLiteral("/file-ui-peer")
+                                                 : ui.filePeerRoot->text().trimmed());
+    QDir().mkpath(localRoot);
+    QDir().mkpath(peerRoot);
+
+    const auto writeSample = [](const QString& path, const QByteArray& content) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile file(path);
+        if (!file.exists() && file.open(QIODevice::WriteOnly)) {
+            file.write(content);
+            file.close();
+        }
+    };
+    writeSample(QDir(localRoot).filePath(QStringLiteral("demo/local-sample.txt")),
+                QByteArray("sharepanel ui local sample\n"));
+    writeSample(QDir(peerRoot).filePath(QStringLiteral("demo/peer-sample.txt")),
+                QByteArray("sharepanel ui peer sample\n"));
+
+    const auto makeOptions = [](const QString& root, const std::string& guid) {
+        filetransfer::FileTransferOptions options;
+        options.selfGuid = guid;
+        options.localRoot = root.toStdString();
+        options.incomingDirectory = QDir(root).filePath(QStringLiteral("incoming")).toStdString();
+        options.outgoingRoot = QDir(root).filePath(QStringLiteral("outgoing")).toStdString();
+        options.chunkSize = 16 * 1024;
+        return options;
+    };
+    const auto makeSendHandler = [this](const std::string& senderGuid) {
+        return [this, senderGuid](const std::string& targetGuid,
+                                  const Bytes& frame) -> sdk::Result {
+            fileFrames_.push_back(FileRelayFrame{senderGuid, targetGuid, frame});
+            return {};
+        };
+    };
+
+    localFileService_ = std::make_unique<filetransfer::FileTransferService>(
+        makeOptions(localRoot, fileLocalGuid_), makeSendHandler(fileLocalGuid_));
+    peerFileService_ = std::make_unique<filetransfer::FileTransferService>(
+        makeOptions(peerRoot, filePeerGuid_), makeSendHandler(filePeerGuid_));
+
+    const auto makeEventLogger = [this](const char* scope) {
+        return [this, scope](const filetransfer::FileTransferEvent& event) {
+            appendLog(QString("[file %1] type=%2 id=%3 peer=%4 path=%5 bytes=%6/%7 error=%8 msg=%9")
+                          .arg(QString::fromLatin1(scope))
+                          .arg(static_cast<int>(event.type))
+                          .arg(QString::fromStdString(event.transferId))
+                          .arg(QString::fromStdString(event.peerGuid))
+                          .arg(QString::fromStdString(event.path))
+                          .arg(event.transferredBytes)
+                          .arg(event.totalSize)
+                          .arg(static_cast<int>(event.error))
+                          .arg(QString::fromStdString(event.message)));
+        };
+    };
+    localFileService_->setEventHandler(makeEventLogger("local"));
+    peerFileService_->setEventHandler(makeEventLogger("peer"));
+
+    if (!filePumpTimer_) {
+        filePumpTimer_ = new QTimer(this);
+        connect(filePumpTimer_, &QTimer::timeout, this, &MainWindow::pumpFileFrames);
+    }
+    filePumpTimer_->start(5);
+    appendLog(QString("file services initialized local=%1 guid=%2 peer=%3 guid=%4")
+                  .arg(localRoot,
+                       QString::fromStdString(fileLocalGuid_),
+                       peerRoot,
+                       QString::fromStdString(filePeerGuid_)));
+}
+
+void MainWindow::pumpFileFrames() {
+    if (!localFileService_ || !peerFileService_) {
+        return;
+    }
+    while (!fileFrames_.empty()) {
+        FileRelayFrame frame = std::move(fileFrames_.front());
+        fileFrames_.pop_front();
+        auto* target = frame.targetGuid == fileLocalGuid_ ? localFileService_.get()
+                                                          : peerFileService_.get();
+        std::string error;
+        const bool consumed = target->handleFrame(frame.senderGuid, frame.frame, &error);
+        appendLog(QString("[file relay] %1 -> %2 bytes=%3 consumed=%4 error=%5")
+                      .arg(QString::fromStdString(frame.senderGuid),
+                           QString::fromStdString(frame.targetGuid))
+                      .arg(frame.frame.size())
+                      .arg(consumed ? 1 : 0)
+                      .arg(QString::fromStdString(error)));
+    }
+}
+
+QString MainWindow::digestHex(const filetransfer::FileTransferDigest& digest) {
+    QString text;
+    text.reserve(64);
+    for (const auto byte : digest) {
+        text += QString::number(byte, 16).rightJustified(2, QLatin1Char('0'));
+    }
+    return text;
+}
+
+void MainWindow::logFileList(const sdk::Result& result,
+                             const std::vector<filetransfer::FileListEntry>& entries,
+                             const std::string& requestId) {
+    appendLog(QString("[file list] id=%1 ok=%2 entries=%3 message=%4")
+                  .arg(QString::fromStdString(requestId))
+                  .arg(result.ok() ? 1 : 0)
+                  .arg(entries.size())
+                  .arg(QString::fromStdString(result.message)));
+    for (const auto& entry : entries) {
+        appendLog(QString("[file list entry] %1 dir=%2 size=%3 sha256=%4")
+                      .arg(QString::fromStdString(entry.path))
+                      .arg(entry.directory ? 1 : 0)
+                      .arg(entry.size)
+                      .arg(entry.hasSha256 ? digestHex(entry.sha256)
+                                           : QStringLiteral("-")));
+    }
+}
+
+void MainWindow::runFileOperation() {
+    if (!localFileService_ || !peerFileService_) {
+        appendLog("initialize file services first");
+        return;
+    }
+    const QString operation = ui.fileOperation->currentData().toString();
+    const QString localRoot = QDir::cleanPath(ui.fileLocalRoot->text().trimmed().isEmpty()
+                                                  ? QDir::currentPath() + QStringLiteral("/file-ui-local")
+                                                  : ui.fileLocalRoot->text().trimmed());
+    const std::string target = filePeerGuid_;
+    const std::string remotePath = ui.fileRemotePath->text().trimmed().toStdString();
+    const bool incomingRoot = ui.fileRoot->currentData().toBool();
+
+    sdk::Result started;
+    std::string requestId;
+    if (operation == QStringLiteral("push")) {
+        QString source = ui.fileSource->text().trimmed();
+        if (QFileInfo(source).isRelative()) {
+            source = QDir(localRoot).filePath(source);
+        }
+        const std::string remote = remotePath.empty()
+                                       ? QFileInfo(source).fileName().toStdString()
+                                       : remotePath;
+        started = localFileService_->pushFile(target, source.toStdString(), remote, &requestId);
+    } else if (operation == QStringLiteral("pull")) {
+        QString destination = ui.fileDestination->text().trimmed();
+        if (destination.isEmpty()) {
+            destination = QDir(localRoot).filePath(
+                QStringLiteral("downloads/%1").arg(
+                    QString::fromStdString(remotePath).section(QLatin1Char('/'), -1)));
+        }
+        if (QFileInfo(destination).isRelative()) {
+            destination = QDir(localRoot).filePath(destination);
+        }
+        QDir().mkpath(QFileInfo(destination).absolutePath());
+        started = localFileService_->pullFile(target, remotePath, destination.toStdString(),
+                                               &requestId);
+    } else if (operation == QStringLiteral("list")) {
+        started = localFileService_->listDirectory(
+            target, remotePath, incomingRoot,
+            [this](const sdk::Result& result,
+                   const std::vector<filetransfer::FileListEntry>& entries,
+                   const std::string& id) { logFileList(result, entries, id); },
+            &requestId);
+    } else if (operation == QStringLiteral("checksum")) {
+        started = localFileService_->requestChecksum(
+            target, remotePath, incomingRoot,
+            [this](const sdk::Result& result,
+                   const filetransfer::FileTransferDigest& digest,
+                   bool hasSha256,
+                   const std::string& id) {
+                appendLog(QString("[file checksum] id=%1 ok=%2 sha256=%3 message=%4")
+                              .arg(QString::fromStdString(id))
+                              .arg(result.ok() ? 1 : 0)
+                              .arg(hasSha256 ? digestHex(digest) : QStringLiteral("-"))
+                              .arg(QString::fromStdString(result.message)));
+            },
+            &requestId);
+    } else if (operation == QStringLiteral("mkdir") ||
+               operation == QStringLiteral("delete") ||
+               operation == QStringLiteral("rmdir")) {
+        const auto action = operation == QStringLiteral("mkdir")
+                                ? filetransfer::FileSystemAction::Mkdir
+                                : (operation == QStringLiteral("delete")
+                                       ? filetransfer::FileSystemAction::Delete
+                                       : filetransfer::FileSystemAction::Rmdir);
+        started = localFileService_->requestFileSystemAction(
+            target, remotePath, incomingRoot, action,
+            [this, operation](const sdk::Result& result, const std::string& id) {
+                appendLog(QString("[file %1] id=%2 ok=%3 message=%4")
+                              .arg(operation,
+                                   QString::fromStdString(id),
+                                   result.ok() ? QStringLiteral("1") : QStringLiteral("0"),
+                                   QString::fromStdString(result.message)));
+            },
+            &requestId);
+    } else if (operation == QStringLiteral("sync")) {
+        filetransfer::FileSyncItem item;
+        item.sourcePath = ui.fileSource->text().trimmed().toStdString();
+        item.targetPath = remotePath;
+        item.action = static_cast<filetransfer::SyncAction>(
+            ui.fileSyncAction->currentData().toInt());
+        started = localFileService_->syncFiles(
+            target, {item},
+            [this](const sdk::Result& result, const std::string& id) {
+                appendLog(QString("[file sync] id=%1 ok=%2 message=%3")
+                              .arg(QString::fromStdString(id),
+                                   result.ok() ? QStringLiteral("1") : QStringLiteral("0"),
+                                   QString::fromStdString(result.message)));
+            },
+            &requestId);
+    } else {
+        appendLog("unknown file operation: " + operation);
+        return;
+    }
+    appendLog(QString("file op %1 started=%2 id=%3")
+                  .arg(operation,
+                       QString::fromStdString(sdk::statusName(started.status)),
+                       QString::fromStdString(requestId)));
 }
 
 void MainWindow::refreshStats() {

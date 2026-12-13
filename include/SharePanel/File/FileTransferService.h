@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "SharePanel/File/FileTransferProtocol.h"
 #include "SharePanel/SDK/SharePanelSdk.h"
@@ -46,6 +47,7 @@ struct FileTransferStats {
 
 struct FileTransferOptions {
     std::string selfGuid;
+    std::filesystem::path localRoot;
     std::filesystem::path incomingDirectory = "sharepanel_incoming";
     std::filesystem::path outgoingRoot = ".";
     std::uint32_t chunkSize = static_cast<std::uint32_t>(kDefaultChunkBytes);
@@ -56,6 +58,24 @@ struct FileTransferOptions {
 using FileTransferSendHandler =
     std::function<sdk::Result(const std::string& peerGuid, const Bytes& frame)>;
 using FileTransferEventHandler = std::function<void(const FileTransferEvent& event)>;
+using DirectoryListHandler =
+    std::function<void(const sdk::Result& result,
+                       const std::vector<FileListEntry>& entries,
+                       const std::string& requestId)>;
+using ChecksumHandler =
+    std::function<void(const sdk::Result& result,
+                       const FileTransferDigest& sha256,
+                       bool hasSha256,
+                       const std::string& requestId)>;
+
+enum class FileSystemAction : std::uint8_t {
+    Mkdir = 0,
+    Delete = 1,
+    Rmdir = 2
+};
+
+using FileSystemAckHandler =
+    std::function<void(const sdk::Result& result, const std::string& requestId)>;
 
 class FileTransferService final {
 public:
@@ -74,6 +94,28 @@ public:
                          const std::string& remotePath,
                          const std::filesystem::path& destinationPath,
                          std::string* transferId = nullptr);
+    sdk::Result listDirectory(const std::string& targetGuid,
+                              const std::string& relativePath,
+                              bool incomingRoot,
+                              DirectoryListHandler handler,
+                              std::string* requestId = nullptr,
+                              bool withHash = false);
+    sdk::Result requestChecksum(const std::string& targetGuid,
+                                const std::string& remotePath,
+                                bool incomingRoot,
+                                ChecksumHandler handler,
+                                std::string* requestId = nullptr);
+    sdk::Result requestFileSystemAction(
+        const std::string& targetGuid,
+        const std::string& relativePath,
+        bool incomingRoot,
+        FileSystemAction action,
+        FileSystemAckHandler handler,
+        std::string* requestId = nullptr);
+    sdk::Result syncFiles(const std::string& targetGuid,
+                          const std::vector<FileSyncItem>& items,
+                          FileSystemAckHandler handler,
+                          std::string* requestId = nullptr);
     sdk::Result cancel(const std::string& transferId,
                        const std::string& reason = {});
 

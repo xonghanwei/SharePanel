@@ -13,6 +13,8 @@
 #include "SharePanel/Core/CloudEnvelope.h"
 #include "SharePanel/Core/ProtocolCodec.h"
 #include "SharePanel/Group/GroupDirectory.h"
+#include "SharePanel/Load/LoadCodec.h"
+#include "SharePanel/Load/LoadCodecRegistry.h"
 #include "SharePanel/Group/GroupProtocol.h"
 #include "SharePanel/Net/CloudTransports.h"
 #include "SharePanel/Net/LocalClient.h"
@@ -57,6 +59,17 @@ Status administratorStatus(const std::string& error) {
         return Status::InvalidArgument;
     }
     return Status::DatabaseError;
+}
+
+Status clientAccountStatus(const std::string& error) {
+    if (error.find("group not found") != std::string::npos) {
+        return Status::GroupNotFound;
+    }
+    if (error.find("not found") != std::string::npos ||
+        error.find("must not contain") != std::string::npos) {
+        return Status::InvalidArgument;
+    }
+    return administratorStatus(error);
 }
 
 std::shared_ptr<ProtocolCodec> makeProtocolCodec(
@@ -400,6 +413,66 @@ Result GroupAdminHandle::listAdministrators(
     if (!impl_->directory()->listAdministrators(superAdminAccount,
                                                 superAdminPassword, out, &error)) {
         return failure("GroupAdminHandle", administratorStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::createClientAccount(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    const std::string& account,
+    const std::string& guid,
+    std::uint32_t groupId,
+    const std::string& password,
+    const std::string& displayName,
+    ClientAccountInfo* out) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    std::string error;
+    if (!impl_->directory()->createClientAccount(
+            superAdminAccount, superAdminPassword, account, guid, groupId,
+            password, displayName, out, &error)) {
+        return failure("GroupAdminHandle", clientAccountStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::listClientAccounts(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    std::uint32_t groupId,
+    std::vector<ClientAccountInfo>* out) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    if (!out) {
+        return failure("GroupAdminHandle", Status::InvalidArgument,
+                       "out must not be null");
+    }
+    std::string error;
+    if (!impl_->directory()->listClientAccounts(
+            superAdminAccount, superAdminPassword, groupId, out, &error)) {
+        return failure("GroupAdminHandle", clientAccountStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::deleteClientAccount(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    std::uint32_t groupId,
+    const std::string& account) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    std::string error;
+    if (!impl_->directory()->deleteClientAccount(
+            superAdminAccount, superAdminPassword, groupId, account, &error)) {
+        return failure("GroupAdminHandle", clientAccountStatus(error), error);
     }
     return {};
 }
@@ -2216,6 +2289,20 @@ Result SharePanelSdk::connectTcpClient(const TcpClientOptions& options,
 std::shared_ptr<PayloadDatasetCodec>
 SharePanelSdk::makeDefaultPayloadDatasetCodec() {
     return std::make_shared<DefaultPayloadDatasetCodec>();
+}
+
+std::shared_ptr<LoadCodec> SharePanelSdk::makeDefaultLoadCodec() {
+    return std::make_shared<DefaultLoadCodec>();
+}
+
+std::shared_ptr<LoadCodec> SharePanelSdk::makeDefaultLoadDataCodec() {
+    return makeDefaultLoadCodec();
+}
+
+std::shared_ptr<LoadCodecRegistry> SharePanelSdk::makeDefaultLoadCodecRegistry() {
+    auto registry = std::make_shared<DefaultLoadCodecRegistry>();
+    registry->registerCodec(1, "load-native-k1", makeDefaultLoadCodec());
+    return registry;
 }
 
 PayloadDataset SharePanelSdk::makePayloadDataset(const Bytes& body,

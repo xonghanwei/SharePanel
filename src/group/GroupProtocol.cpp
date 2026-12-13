@@ -29,6 +29,7 @@ QJsonObject peerToJson(const GroupPeerInfo& peer) {
     QJsonObject value;
     value.insert(QStringLiteral("guid"), QString::fromStdString(peer.guid));
     value.insert(QStringLiteral("name"), QString::fromStdString(peer.name));
+    value.insert(QStringLiteral("alias"), QString::fromStdString(peer.alias));
     value.insert(QStringLiteral("groupId"), static_cast<int>(peer.groupId));
     value.insert(QStringLiteral("transport"),
                  QString::fromStdString(groupTransportName(peer.transport)));
@@ -51,6 +52,10 @@ bool jsonToPeer(const QJsonValue& value, GroupPeerInfo* peer) {
     const QJsonObject object = value.toObject();
     peer->guid = object.value(QStringLiteral("guid")).toString().toStdString();
     peer->name = object.value(QStringLiteral("name")).toString().toStdString();
+    peer->alias = object.value(QStringLiteral("alias")).toString().toStdString();
+    if (peer->alias.empty()) {
+        peer->alias = peer->name;
+    }
     peer->groupId =
         static_cast<std::uint32_t>(object.value(QStringLiteral("groupId")).toInt());
     const auto transport = object.value(QStringLiteral("transport")).toString();
@@ -403,9 +408,10 @@ bool GroupServerController::handle(const Bytes& request,
 
         GroupPeerInfo peer;
         std::string error;
-        const bool ok = directory_ &&
-                        directory_->authenticate(account, password, guid, name,
-                                                 route, &peer, &error);
+        const bool ok =
+            directory_ &&
+            directory_->authenticate(account, password, guid, name, route,
+                                     &peer, &error);
         QJsonObject extra;
         if (ok) {
             extra.insert(QStringLiteral("groupId"),
@@ -414,6 +420,8 @@ bool GroupServerController::handle(const Bytes& request,
                          QString::fromStdString(peer.guid));
             extra.insert(QStringLiteral("name"),
                          QString::fromStdString(peer.name));
+            extra.insert(QStringLiteral("alias"),
+                         QString::fromStdString(peer.alias));
         }
         respond(QStringLiteral("group.auth.resp"), ok, error, extra);
         return true;
@@ -499,6 +507,7 @@ GroupClientController::GroupClientController(const GroupClientConfig& config)
     : config_(config) {
     state_.guid = config_.guid;
     state_.name = config_.name;
+    state_.alias = config_.name;
     state_.account = config_.account;
 }
 
@@ -609,11 +618,16 @@ bool GroupClientController::handle(const Bytes& wire) {
                     value.value(QStringLiteral("guid")).toString().toStdString();
                 state_.name =
                     value.value(QStringLiteral("name")).toString().toStdString();
+                state_.alias =
+                    value.value(QStringLiteral("alias")).toString().toStdString();
                 if (state_.guid.empty()) {
                     state_.guid = config_.guid;
                 }
                 if (state_.name.empty()) {
                     state_.name = config_.name;
+                }
+                if (state_.alias.empty()) {
+                    state_.alias = state_.name;
                 }
             }
         }
