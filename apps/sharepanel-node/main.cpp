@@ -3,8 +3,12 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QList>
 #include <QNetworkInterface>
 #include <QStandardPaths>
@@ -16,8 +20,10 @@
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "SharePanel/File/FileTransferService.h"
@@ -50,11 +56,99 @@ void installStopWatcher(QCoreApplication& app) {
     timer->start(250);
 }
 
+QString dataDirectory();
+
+QString clientConfigPath() {
+    return QDir(dataDirectory()).filePath(QStringLiteral("web-client-config.json"));
+}
+
+class ServerConfigController : public QObject {
+public:
+    using ChangedCallback = std::function<void(const QString&, quint16)>;
+
+    explicit ServerConfigController(QString path, QObject* parent)
+        : QObject(parent), path_(std::move(path)) {
+        load();
+    }
+
+    void setChangedCallback(ChangedCallback callback) {
+        callback_ = std::move(callback);
+    }
+
+    bool hasConfig() const { return !host_.isEmpty() && port_ != 0; }
+    QString host() const { return host_; }
+    quint16 port() const { return port_; }
+
+    bool apply(const QString& host, quint16 port) {
+        const QString cleanHost = host.trimmed();
+        if (cleanHost.isEmpty() || cleanHost.contains(QLatin1Char('/')) ||
+            cleanHost.contains(QStringLiteral("://")) || port == 0) {
+            return false;
+        }
+        QJsonObject object;
+        object.insert(QStringLiteral("serverHost"), cleanHost);
+        object.insert(QStringLiteral("serverPort"), static_cast<int>(port));
+        QFile file(path_);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            return false;
+        }
+        const QByteArray json = QJsonDocument(object).toJson(QJsonDocument::Indented);
+        if (file.write(json) != json.size()) {
+            return false;
+        }
+        file.close();
+        host_ = cleanHost;
+        port_ = port;
+        qInfo().noquote() << "server config saved host=" << host_ << "port=" << port_;
+        const QString appliedHost = host_;
+        const quint16 appliedPort = port_;
+        QTimer::singleShot(0, this, [this, appliedHost, appliedPort]() {
+            if (callback_) {
+                callback_(appliedHost, appliedPort);
+            }
+        });
+        return true;
+    }
+
+private:
+    void load() {
+        QFile file(path_);
+        if (!file.open(QIODevice::ReadOnly)) {
+            return;
+        }
+        QJsonParseError error;
+        const auto doc = QJsonDocument::fromJson(file.readAll(), &error);
+        if (error.error != QJsonParseError::NoError || !doc.isObject()) {
+            return;
+        }
+        const auto object = doc.object();
+        const QString host = object.value(QStringLiteral("serverHost")).toString().trimmed();
+        const int port = object.value(QStringLiteral("serverPort")).toInt();
+        if (!host.isEmpty() && port > 0 && port <= 65535) {
+            host_ = host;
+            port_ = static_cast<quint16>(port);
+        }
+    }
+
+    QString path_;
+    QString host_;
+    quint16 port_ = 0;
+    ChangedCallback callback_;
+};
+
 class HttpProxyLink final : public QObject {
 public:
     HttpProxyLink(qintptr descriptor, const QString& host, quint16 port,
-                  QObject* parent)
-        : QObject(parent), upstreamPort_(port) {
+                  ServerConfigController* config, const QString& guid,
+                  quint16 defaultServerPort, QObject* parent)
+        : QObject(parent), config_(config),
+          defaultServerPort_(defaultServerPort), upstreamPort_(port) {
+        QJsonObject guidObject;
+        guidObject.insert(QStringLiteral("guid"), guid);
+        configuredGuidJson_ = QJsonDocument(guidObject).toJson(QJsonDocument::Compact);
+        configuredGuidJson_.replace("<", "\\u003c");
+        configuredGuidJson_.replace(">", "\\u003e");
+        configuredGuidJson_.replace("&", "\\u0026");
         downstream_.setSocketDescriptor(descriptor);
         connect(&downstream_, &QTcpSocket::readyRead, this,
                 &HttpProxyLink::onDownstreamReady);
@@ -75,12 +169,187 @@ public:
 
 private:
     void onDownstreamReady() {
-        const QByteArray data = downstream_.readAll();
+        if (localHandled_) {
+            return;
+        }
+        requestBuffer_ += downstream_.readAll();
+        if (!headersDone_) {
+            const int headerEnd = requestBuffer_.indexOf("\r\n\r\n");
+            if (headerEnd < 0) {
+                if (requestBuffer_.size() > 64 * 1024) {
+                    closeLater();
+                }
+                return;
+            }
+            headersDone_ = true;
+            headerLength_ = headerEnd + 4;
+            const QByteArray header = requestBuffer_.left(headerEnd);
+            const int lineEnd = header.indexOf(QByteArrayLiteral("\r\n"));
+            const QByteArray firstLine = header.left(lineEnd < 0 ? header.size() : lineEnd);
+            const QList<QByteArray> parts = firstLine.split(' ');
+            const QByteArray path = parts.size() > 1 ? parts.at(1) : QByteArray();
+            if (path == "/api/client-server-config") {
+                localConfig_ = true;
+            } else if (path == "/login" || path == "/index.html" ||
+                       (path == "/" &&
+                        upstream_.state() != QAbstractSocket::ConnectedState)) {
+                localLogin_ = true;
+            }
+        }
+        if (localConfig_) {
+            int contentLength = 0;
+            const QByteArray header = requestBuffer_.left(headerLength_ - 4);
+            for (QByteArray line : header.split('\n')) {
+                if (line.endsWith('\r')) {
+                    line.chop(1);
+                }
+                if (line.toLower().startsWith("content-length:")) {
+                    bool ok = false;
+                    contentLength = line.mid(15).trimmed().toInt(&ok);
+                    if (!ok || contentLength < 0) {
+                        contentLength = 0;
+                    }
+                    break;
+                }
+            }
+            if (requestBuffer_.size() < headerLength_ + contentLength) {
+                return;
+            }
+            handleServerConfig(requestBuffer_.mid(headerLength_, contentLength));
+            return;
+        }
+        if (localLogin_) {
+            handleLocalLogin();
+            return;
+        }
+        const QByteArray data = requestBuffer_;
+        requestBuffer_.clear();
         if (upstream_.state() == QAbstractSocket::ConnectedState) {
             upstream_.write(data);
         } else {
             pending_ += data;
         }
+    }
+
+    void handleServerConfig(const QByteArray& body) {
+        QJsonParseError error;
+        const auto doc = QJsonDocument::fromJson(body, &error);
+        if (error.error != QJsonParseError::NoError || !doc.isObject()) {
+            respondLocal(400, QByteArrayLiteral("{\"ok\":false,\"error\":\"invalid json\"}"));
+            return;
+        }
+        const auto object = doc.object();
+        const QString host = object.value(QStringLiteral("host")).toString().trimmed();
+        const int port = object.value(QStringLiteral("port")).toInt();
+        if (host.isEmpty() || port < 1 || port > 65535 || !config_ ||
+            !config_->apply(host, static_cast<quint16>(port))) {
+            respondLocal(400, QByteArrayLiteral("{\"ok\":false,\"error\":\"invalid host or port\"}"));
+            return;
+        }
+        const QByteArray json = QByteArrayLiteral("{\"ok\":true,\"host\":\"") +
+                                host.toUtf8() + QByteArrayLiteral("\",\"port\":") +
+                                QByteArray::number(port) + QByteArrayLiteral("}");
+        respondLocal(200, json);
+    }
+
+    void handleLocalLogin() {
+        const QByteArray html =
+            QString::fromUtf8(R"html(<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SharePanel 登录</title>
+<style>
+:root{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f141a;color:#dde3e8;font:14px/1.5 system-ui,sans-serif}
+.card{width:min(420px,92vw);background:#161d25;border:1px solid #232c37;border-radius:12px;padding:28px;box-shadow:0 16px 48px #0008}
+h1{margin:0 0 6px;font-size:20px}p.meta{margin:0 0 22px;color:#7a8894}p.hint{margin:6px 0 12px;color:#7a8894;font-size:12px}
+label{display:block;margin:0 0 6px;color:#9fb0bd}input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #2b3948;border-radius:6px;background:#0f151c;color:#dde3e8;outline:none}
+.opt-toggle{display:flex;align-items:center;gap:8px;margin:14px 0 8px;font-size:12px;cursor:pointer}
+.opt-toggle input{width:auto;accent-color:#3b82f6}
+.opt-box{border-left:2px solid #2b3948;padding-left:12px;margin-bottom:12px}
+.opt-box[hidden]{display:none}
+input:focus{border-color:#3b82f6}button{margin-top:18px;width:100%;padding:10px;border:0;border-radius:6px;background:#3b82f6;color:#fff;font-weight:600;cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}#error{margin-top:12px;color:#ff8b8b;min-height:20px}
+</style></head><body><div class="card">
+<h1>SharePanel 文件传输控制台</h1><p class="meta">登录前可配置要连接的服务器地址和端口。</p>
+<form id="form">
+<label for="account">账号</label><input id="account" name="account" autocomplete="username" required autofocus>
+<label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+<label class="opt-toggle"><input type="checkbox" id="guidToggle">显示 GUID（可选）</label>
+<div id="guidBox" class="opt-box" hidden>
+<label for="guid">GUID</label><input id="guid" name="guid" autocomplete="off" autocapitalize="off" spellcheck="false">
+<p class="hint">留空则使用安装时配置的 GUID。</p>
+</div>
+<label class="opt-toggle"><input type="checkbox" id="serverToggle" checked>显示服务器地址和端口（可选）</label>
+<div id="serverBox" class="opt-box">
+<label for="serverHost">服务器地址</label><input id="serverHost" name="serverHost" autocomplete="off" autocapitalize="off" spellcheck="false">
+<label for="serverPort">端口</label><input id="serverPort" name="serverPort" type="number" min="1" max="65535">
+<p class="hint">留空则使用当前页面地址和默认端口 %2。</p>
+</div>
+<button id="submit" type="submit">登录</button><div id="error"></div></form></div>
+<script>
+var configuredGuid = %1.guid;
+var defaultPort = '%2';
+var guidToggle = document.getElementById('guidToggle');
+var guidBox = document.getElementById('guidBox');
+var serverToggle = document.getElementById('serverToggle');
+var serverBox = document.getElementById('serverBox');
+function syncGuidBox(){ guidBox.hidden = !guidToggle.checked; }
+function syncServerBox(){ serverBox.hidden = !serverToggle.checked; }
+guidToggle.addEventListener('change', syncGuidBox);
+serverToggle.addEventListener('change', syncServerBox);
+syncGuidBox(); syncServerBox();
+document.getElementById('form').addEventListener('submit',function(ev){
+  ev.preventDefault();
+  var btn=document.getElementById('submit'),err=document.getElementById('error');
+  btn.disabled=true; err.textContent='';
+  var serverHost = serverToggle.checked ? document.getElementById('serverHost').value.trim() : '';
+  var serverPort = serverToggle.checked ? document.getElementById('serverPort').value.trim() : '';
+  if(!serverHost) serverHost = location.hostname || '127.0.0.1';
+  if(!serverPort) serverPort = defaultPort;
+  fetch('/api/client-server-config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host:serverHost,port:Number(serverPort)})})
+    .then(function(r){return r.json().then(function(j){return {status:r.status,body:j};});})
+    .then(function(c){
+      if(c.status!==200||!c.body.ok){throw new Error(c.body.error||('服务器配置失败：HTTP '+c.status));}
+      var customGuid = document.getElementById('guid').value.trim();
+      var guid = guidToggle.checked ? (customGuid || configuredGuid) : configuredGuid;
+      if(!guid){throw new Error('请展开“显示 GUID（可选）”并填写 GUID');}
+      return fetch('/api/client-login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({account:document.getElementById('account').value,password:document.getElementById('password').value,guid:guid})});
+    })
+    .then(function(r){return r.json().then(function(j){return {status:r.status,body:j};});})
+    .then(function(x){if(x.status===200&&x.body.ok){location.replace('/');return;}err.textContent=x.body.error||('登录失败：HTTP '+x.status);btn.disabled=false;})
+    .catch(function(e){err.textContent='错误：'+e.message;btn.disabled=false;});
+});
+</script></body></html>)html")
+                .arg(QString::fromUtf8(configuredGuidJson_),
+                     QString::number(defaultServerPort_))
+                .toUtf8();
+        respondLocalHtml(html);
+    }
+
+    void respondLocalHtml(const QByteArray& html) {
+        localHandled_ = true;
+        const QByteArray response =
+            QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ") +
+            QByteArray::number(html.size()) +
+            QByteArrayLiteral("\r\nConnection: close\r\n\r\n") + html;
+        downstream_.write(response);
+        downstream_.disconnectFromHost();
+        QTimer::singleShot(1000, this, &QObject::deleteLater);
+    }
+
+    void respondLocal(int status, const QByteArray& json) {
+        localHandled_ = true;
+        const QByteArray reason = status == 200
+                                      ? QByteArrayLiteral("OK")
+                                      : QByteArrayLiteral("Bad Request");
+        const QByteArray response =
+            QByteArrayLiteral("HTTP/1.1 ") + QByteArray::number(status) + " " +
+            reason + QByteArrayLiteral("\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ") +
+            QByteArray::number(json.size()) +
+            QByteArrayLiteral("\r\nConnection: close\r\n\r\n") + json;
+        downstream_.write(response);
+        downstream_.disconnectFromHost();
+        QTimer::singleShot(1000, this, &QObject::deleteLater);
     }
 
     void onUpstreamConnected() {
@@ -101,25 +370,47 @@ private:
         QTimer::singleShot(1000, this, &QObject::deleteLater);
     }
 
+    ServerConfigController* config_ = nullptr;
     QTcpSocket downstream_{this};
     QTcpSocket upstream_{this};
     QByteArray pending_;
+    QByteArray requestBuffer_;
+    QByteArray configuredGuidJson_;
+    bool headersDone_ = false;
+    bool localConfig_ = false;
+    bool localLogin_ = false;
+    bool localHandled_ = false;
+    int headerLength_ = 0;
+    quint16 defaultServerPort_ = 19080;
     quint16 upstreamPort_ = 19080;
 };
 
 class HttpReverseProxy final : public QTcpServer {
 public:
-    HttpReverseProxy(const QString& host, quint16 port, QObject* parent)
-        : QTcpServer(parent), upstreamHost_(host), upstreamPort_(port) {}
+    HttpReverseProxy(const QString& host, quint16 port,
+                     ServerConfigController* config, const QString& guid,
+                     quint16 defaultServerPort, QObject* parent)
+        : QTcpServer(parent), config_(config), upstreamHost_(host),
+          upstreamPort_(port), clientGuid_(guid),
+          defaultServerPort_(defaultServerPort) {}
+
+    void setUpstream(const QString& host, quint16 port) {
+        upstreamHost_ = host;
+        upstreamPort_ = port;
+    }
 
 protected:
     void incomingConnection(qintptr descriptor) override {
-        new HttpProxyLink(descriptor, upstreamHost_, upstreamPort_, this);
+        new HttpProxyLink(descriptor, upstreamHost_, upstreamPort_, config_,
+                          clientGuid_, defaultServerPort_, this);
     }
 
 private:
+    ServerConfigController* config_ = nullptr;
     QString upstreamHost_;
     quint16 upstreamPort_;
+    QString clientGuid_;
+    quint16 defaultServerPort_ = 19080;
 };
 
 QString envOr(const char* name, const QString& fallback) {
@@ -1059,8 +1350,8 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
         return runClientFileOp(app, parser);
     }
 
-    const QString host = optionValue(parser, "host", "SHAREPANEL_HOST",
-                                     QStringLiteral("127.0.0.1"));
+    QString host = optionValue(parser, "host", "SHAREPANEL_HOST",
+                                QStringLiteral("127.0.0.1"));
     const quint16 tcpPort = optionPort(parser, "tcp-port",
                                        "SHAREPANEL_TCP_PORT", 19020);
     const QString defaultDir = dataDirectory();
@@ -1074,6 +1365,15 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
                                      QStringLiteral("guid-node-client"));
     const QString name = optionValue(parser, "name", "SHAREPANEL_NAME",
                                      QStringLiteral("SharePanel Node"));
+
+    ServerConfigController configController(clientConfigPath(), &app);
+    quint16 savedServerPort = 0;
+    if (configController.hasConfig()) {
+        host = configController.host();
+        savedServerPort = configController.port();
+        qInfo().noquote() << "server config loaded host=" << host
+                          << "port=" << savedServerPort;
+    }
 
     QString clientAccount;
     QString clientPassword;
@@ -1095,7 +1395,14 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
     QDir().mkpath(incoming);
     QDir().mkpath(outgoing);
 
-    TcpClientHandle client;
+    struct ClientRuntime {
+        TcpClientHandle client;
+        TcpClientOptions options;
+    };
+    auto runtime = std::make_shared<ClientRuntime>();
+    HttpReverseProxy* proxyPtr = nullptr;
+    QTimer* authTimerPtr = nullptr;
+
     filetransfer::FileTransferOptions fileOptions;
     fileOptions.selfGuid = toStd(guid);
     fileOptions.incomingDirectory = toPath(incoming);
@@ -1105,8 +1412,8 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
                                        static_cast<std::uint32_t>(
                                            filetransfer::kDefaultChunkBytes));
     auto fileService = std::make_shared<filetransfer::FileTransferService>(
-        fileOptions, [&client](const std::string&, const Bytes& wire) {
-            return client.send(wire);
+        fileOptions, [runtime](const std::string&, const Bytes& wire) {
+            return runtime->client.send(wire);
         });
     fileService->setEventHandler([](const filetransfer::FileTransferEvent& event) {
         qInfo().noquote() << "file event type=" << static_cast<int>(event.type)
@@ -1118,12 +1425,11 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
                                  filetransfer::errorCodeName(event.error));
     });
 
-    TcpClientOptions options;
-    options.host = toStd(host);
-    options.port = tcpPort;
-    options.groupClient =
+    runtime->options.host = toStd(host);
+    runtime->options.port = tcpPort;
+    runtime->options.groupClient =
         makeGroupClient(clientAccount, clientPassword, guid, name);
-    options.groupClient.dataMessageHandler =
+    runtime->options.groupClient.dataMessageHandler =
         [fileService](const std::string& senderGuid, const Bytes& payload) {
             std::string error;
             if (!fileService->handleFrame(senderGuid, payload, &error) ||
@@ -1135,33 +1441,51 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
             }
         };
 
-    auto result = SharePanelSdk::connectTcpClient(options, &client);
-    if (!result.ok()) {
-        qCritical().noquote() << "connect TCP failed:"
-                              << QString::fromStdString(result.message);
-        return 2;
-    }
-    qInfo().noquote() << "tcp client connected host=" << host
-                      << "port=" << tcpPort;
+    auto reconnectTcp = [&](const QString& newHost, quint16 newPort) {
+        runtime->client.close();
+        runtime->options.host = toStd(newHost);
+        runtime->options.port = newPort;
+        TcpClientHandle next;
+        const auto result = SharePanelSdk::connectTcpClient(runtime->options, &next);
+        if (!result.ok()) {
+            qCritical().noquote() << "reconnect TCP failed:"
+                                  << QString::fromStdString(result.message);
+            return;
+        }
+        runtime->client = std::move(next);
+        qInfo().noquote() << "tcp client reconnected host=" << newHost
+                          << "port=" << newPort;
+        if (authTimerPtr) {
+            authTimerPtr->start(20);
+        }
+    };
 
     const quint16 webProxyPort = optionPortAllowZero(
         parser, "web-proxy-port", "SHAREPANEL_WEB_PROXY_PORT", 19080);
     if (webProxyPort == 0) {
         qInfo().noquote() << "web proxy disabled by configuration";
     } else {
-        const QString upstreamHost = optionValue(
-            parser, "web-upstream-host", "SHAREPANEL_WEB_UPSTREAM_HOST", host);
-        const quint16 upstreamPort = optionPort(
-            parser, "web-upstream-port", "SHAREPANEL_WEB_UPSTREAM_PORT", 19080);
+        const QString upstreamHost =
+            savedServerPort != 0
+                ? host
+                : optionValue(parser, "web-upstream-host",
+                              "SHAREPANEL_WEB_UPSTREAM_HOST", host);
+        const quint16 upstreamPort =
+            savedServerPort != 0
+                ? savedServerPort
+                : optionPort(parser, "web-upstream-port",
+                             "SHAREPANEL_WEB_UPSTREAM_PORT", 19080);
         if (webProxyPort == upstreamPort && isLocalUpstreamHost(upstreamHost)) {
             qInfo().noquote() << "web proxy skipped to avoid local port conflict"
                               << "port=" << webProxyPort
                               << "upstream=" << upstreamHost << ":" << upstreamPort;
         } else {
-            auto* proxy = new HttpReverseProxy(upstreamHost, upstreamPort, &app);
-            if (!proxy->listen(QHostAddress::Any, webProxyPort)) {
+            proxyPtr = new HttpReverseProxy(upstreamHost, upstreamPort,
+                                            &configController, guid,
+                                            upstreamPort, &app);
+            if (!proxyPtr->listen(QHostAddress::Any, webProxyPort)) {
                 qCritical().noquote() << "web proxy listen failed port=" << webProxyPort
-                                      << "error=" << proxy->errorString();
+                                      << "error=" << proxyPtr->errorString();
                 return 3;
             }
             qInfo().noquote() << "web proxy listening port=" << webProxyPort
@@ -1169,16 +1493,35 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
         }
     }
 
+    auto result = SharePanelSdk::connectTcpClient(runtime->options, &runtime->client);
+    if (!result.ok()) {
+        qWarning().noquote()
+            << "connect TCP failed; waiting for web configuration:"
+            << QString::fromStdString(result.message);
+    } else {
+        qInfo().noquote() << "tcp client connected host=" << host
+                          << "port=" << tcpPort;
+    }
+
+    configController.setChangedCallback(
+        [&](const QString& newHost, quint16 /*newPort*/) {
+            if (proxyPtr) {
+                proxyPtr->setUpstream(newHost, configController.port());
+            }
+            reconnectTcp(newHost, tcpPort);
+        });
+
     auto* authTimer = new QTimer(&app);
+    authTimerPtr = authTimer;
     QObject::connect(authTimer, &QTimer::timeout, &app, [&]() {
-        if (!client.groupAuthState().authenticated) {
+        if (!runtime->client.groupAuthState().authenticated) {
             return;
         }
         authTimer->stop();
-        const auto listed = client.requestGroupClients();
+        const auto listed = runtime->client.requestGroupClients();
         qInfo().noquote() << "group client list requested result="
                           << QString::fromStdString(statusName(listed.status))
-                          << "groupId=" << client.groupAuthState().groupId;
+                          << "groupId=" << runtime->client.groupAuthState().groupId;
     });
     authTimer->start(20);
 
