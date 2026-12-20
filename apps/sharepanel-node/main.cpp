@@ -736,6 +736,14 @@ void configureParser(QCommandLineParser* parser) {
         QCommandLineOption(QStringList() << QStringLiteral("chunk-size"),
                            QStringLiteral("Broadcast chunk size in bytes"),
                            QStringLiteral("bytes")),
+        QCommandLineOption(QStringList() << QStringLiteral("heartbeat-interval-ms"),
+                           QStringLiteral("Interval of the heartbeat towards the "
+                                          "group server in milliseconds"),
+                           QStringLiteral("ms"), QStringLiteral("15000")),
+        QCommandLineOption(QStringList() << QStringLiteral("heartbeat-timeout-multiplier"),
+                           QStringLiteral("Number of missed heartbeats after "
+                                          "which the group server counts as lost"),
+                           QStringLiteral("count"), QStringLiteral("3")),
         QCommandLineOption(QStringList() << QStringLiteral("web-proxy-port"),
                            QStringLiteral("HTTP proxy listen port; 0 disables it"),
                            QStringLiteral("port"), QStringLiteral("19080")),
@@ -1222,6 +1230,24 @@ int runClientFileOp(QCoreApplication& app, QCommandLineParser& parser) {
     TcpClientOptions clientOptions;
     clientOptions.host = toStd(host);
     clientOptions.port = tcpPort;
+    // The heartbeat confirms that the group server is still serving. It is
+    // answered inside the event loop of the group server, so a group server
+    // that is stuck stops answering and the client notices it.
+    clientOptions.heartbeat.enabled = true;
+    clientOptions.heartbeat.intervalMs = optionUInt(
+        parser, "heartbeat-interval-ms", "SHAREPANEL_HEARTBEAT_INTERVAL_MS",
+        15000);
+    clientOptions.heartbeat.timeoutMultiplier = optionUInt(
+        parser, "heartbeat-timeout-multiplier",
+        "SHAREPANEL_HEARTBEAT_TIMEOUT_MULTIPLIER", 3);
+    clientOptions.heartbeatHandler =
+        [](sdk::HeartbeatStatus status, const Bytes&, std::uint64_t,
+           std::uint32_t) {
+            if (status == sdk::HeartbeatStatus::Timeout) {
+                qWarning().noquote()
+                    << "group server did not answer the heartbeat";
+            }
+        };
     clientOptions.groupClient =
         makeGroupClient(clientAccount, clientPassword, guid, name);
     clientOptions.groupClient.dataMessageHandler =
