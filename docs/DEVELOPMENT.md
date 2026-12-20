@@ -4400,6 +4400,15 @@ state->removeSessionByConnection(sc::GroupTransport::Tcp, connectionId);
 
 > 教训：任何"只在服务端存在"的能力都必须放在上表的文件里，而不是生成文件里。
 
+### 13.4.3 分组服务器高可用方案的位置
+
+分组服务器（= 中间服务器）的主备切换、浮动地址、租约仲裁与客户端双通道方案，**不在本仓库**：
+
+- 权威设计：`SHarePanelServer/docs/INTERMEDIATE_SERVER_DESIGN.md` 第 11 章；
+- 客户端侧契约：`SHarePanelClient/docs/SDK_USAGE.md` 第 6.20 节。
+
+本仓库是这两个工程的拆分来源，只提供它们共用的底层能力（分组存储、共享状态、鉴权执行器）。
+
 # 14. 变更记录
 
 | 版本 | 日期 | 变更内容 |
@@ -4442,3 +4451,4 @@ state->removeSessionByConnection(sc::GroupTransport::Tcp, connectionId);
 | v1.50 | 2026-12-20 | 升级方案阶段 3（共享状态与核心运行时）第一步：新增 `sc::GroupSharedState` 线程安全在线会话注册表（guid → 会话、groupId → 成员索引、传输连接索引、单 GUID 最新会话胜出、分组权限版本号）；`GroupServerController` 的 `group.list.req`/`group.send.req`/`group.data.req` 改由共享状态解析请求方与目标，数据库 `peers` 表降级为在线投影；鉴权成功即注册会话，旧会话被顶替时向旧连接下发 `group.session.replaced`，客户端收到后置 `authenticated=false` 并回调 `GroupClientConfig::sessionReplacedHandler`；`TcpServerChannel` 新增 `setDisconnectHandler`，客户端断开即释放会话并清理数据库投影；`GroupServerOptions.sharedState` 支持注入隔离的共享状态（TCP/UDP 生效，MQTT/WebSocket 仍用进程级默认）；新增 `tests/test_core/group_shared_state_tests.cpp` 覆盖注册、顶替、断连清理、并发访问、顶替通知与 TCP 端到端会话释放 |
 | v1.51 | 2026-12-20 | 订正本文头部版本与 §13 章节重号（13.3 PostgreSQL / 13.4 共享状态），并标注分级服务器两级架构的权威设计在 `SHarePanelServer/docs/INTERMEDIATE_SERVER_DESIGN.md`（已实施 G0~G3），本仓库为其拆分来源 |
 | v1.52 | 2026-12-20 | 阶段 3 收尾：新增 `sc::GroupAuthExecutor`（有界线程池执行分组凭据校验，密码派生移出网络事件循环）；`GroupServerController` 支持延迟响应回调（`GroupResponseSink`），SDK 的 TCP/UDP 组监听器通过 `GroupServerOptions::authExecutorThreads` 启用并把延迟应答投递回网络线程；`sharepanel-node` 启动参数改为严格解析（显式给出的非法端口/分组号直接报错，不再静默回落默认值）；`tests/test_core/group_auth_executor_tests.cpp` 覆盖执行器成功/失败/队列拒绝/并发与控制器异步、同步两条鉴权路径 |
+| v1.53 | 2026-12-20 | 补 §13.4.3 指引：分组服务器主备高可用与客户端双通道方案记录在 `SHarePanelServer/docs/INTERMEDIATE_SERVER_DESIGN.md` 第 11 章与 `SHarePanelClient/docs/SDK_USAGE.md` 第 6.20 节，本仓库只提供共用的底层能力 |
