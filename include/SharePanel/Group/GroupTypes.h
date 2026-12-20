@@ -26,6 +26,7 @@ struct GroupInfo {
     std::string account;
     std::uint32_t groupId = 0;
     std::string displayName;
+    std::uint32_t programTypeId = 0;
 };
 
 struct AdministratorInfo {
@@ -42,6 +43,17 @@ struct ClientAccountInfo {
     std::uint32_t groupId = 0;
     std::string displayName;
     bool enabled = true;
+    std::uint32_t programTypeId = 0;
+    // true = primary (主), false = secondary (从). A group allows at most one primary.
+    bool primary = false;
+};
+
+struct ProgramTypeInfo {
+    std::uint32_t id = 0;
+    std::string name;
+    // Free-form attributes stored as a JSON object string (key -> value).
+    std::string attributes;
+    std::uint64_t createdUs = 0;
 };
 
 struct GroupPeerInfo {
@@ -80,6 +92,10 @@ using GroupDataMessageHandler =
     std::function<void(const std::string& senderGuid, const Bytes& wire)>;
 using GroupSendResultHandler = std::function<void(bool ok,
                                                   const std::string& error)>;
+// Called when the server replaced the session of this client with a newer
+// one, for example because the same guid re-authenticated on another
+// connection.
+using GroupSessionReplacedHandler = std::function<void(const std::string& guid)>;
 
 struct GroupClientConfig {
     std::string guid;
@@ -92,6 +108,7 @@ struct GroupClientConfig {
     GroupMessageHandler messageHandler;
     GroupDataMessageHandler dataMessageHandler;
     GroupSendResultHandler sendResultHandler;
+    GroupSessionReplacedHandler sessionReplacedHandler;
 };
 
 struct GroupClientState {

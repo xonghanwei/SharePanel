@@ -12,6 +12,7 @@
 #include "SharePanel/Core/BusinessPayloadCodec.h"
 #include "SharePanel/Core/CloudEnvelope.h"
 #include "SharePanel/Core/ProtocolCodec.h"
+#include "SharePanel/Group/GroupAuthExecutor.h"
 #include "SharePanel/Group/GroupDirectory.h"
 #include "SharePanel/Load/LoadCodec.h"
 #include "SharePanel/Load/LoadCodecRegistry.h"
@@ -66,8 +67,24 @@ Status clientAccountStatus(const std::string& error) {
         return Status::GroupNotFound;
     }
     if (error.find("not found") != std::string::npos ||
-        error.find("must not contain") != std::string::npos) {
+        error.find("must not contain") != std::string::npos ||
+        error.find("already has a primary") != std::string::npos ||
+        error.find("does not match") != std::string::npos) {
         return Status::InvalidArgument;
+    }
+    return administratorStatus(error);
+}
+
+Status programTypeStatus(const std::string& error) {
+    if (error.find("program type not found") != std::string::npos ||
+        error.find("in use") != std::string::npos ||
+        error.find("must not be zero") != std::string::npos ||
+        error.find("4-digit") != std::string::npos ||
+        error.find("range exhausted") != std::string::npos) {
+        return Status::InvalidArgument;
+    }
+    if (error.find("program type id already exists") != std::string::npos) {
+        return Status::AlreadyExists;
     }
     return administratorStatus(error);
 }
@@ -223,7 +240,7 @@ std::shared_ptr<GroupDirectory> openGroupDirectory(
     if (!options.enabled) {
         return nullptr;
     }
-    return GroupDirectory::open(options.databasePath, error);
+    return GroupDirectory::open(options.databaseStoreOptions(), error);
 }
 
 std::shared_ptr<GroupClientController> makeGroupClientController(
@@ -374,7 +391,8 @@ Result GroupAdminHandle::createGroup(const std::string& superAdminAccount,
                                      const std::string& password,
                                      const std::string& displayName,
                                      std::uint32_t groupId,
-                                     GroupInfo* out) {
+                                     GroupInfo* out,
+                                     std::uint32_t programTypeId) {
     if (!impl_) {
         return failure("GroupAdminHandle", Status::NotStarted,
                        "group admin handle is empty");
@@ -382,8 +400,30 @@ Result GroupAdminHandle::createGroup(const std::string& superAdminAccount,
     std::string error;
     if (!impl_->directory()->createGroup(superAdminAccount, superAdminPassword,
                                          account, password, displayName,
-                                         groupId, out, &error)) {
+                                         groupId, out, &error, programTypeId)) {
         return failure("GroupAdminHandle", administratorStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::setGroupProgramType(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    std::uint32_t groupId,
+    std::uint32_t programTypeId) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    std::string error;
+    if (!impl_->directory()->setGroupProgramType(
+            superAdminAccount, superAdminPassword, groupId, programTypeId,
+            &error)) {
+        Status status = programTypeStatus(error);
+        if (error.find("group not found") != std::string::npos) {
+            status = Status::GroupNotFound;
+        }
+        return failure("GroupAdminHandle", status, error);
     }
     return {};
 }
@@ -450,7 +490,9 @@ Result GroupAdminHandle::createClientAccount(
     std::uint32_t groupId,
     const std::string& password,
     const std::string& displayName,
-    ClientAccountInfo* out) {
+    ClientAccountInfo* out,
+    std::uint32_t programTypeId,
+    bool primary) {
     if (!impl_) {
         return failure("GroupAdminHandle", Status::NotStarted,
                        "group admin handle is empty");
@@ -458,7 +500,7 @@ Result GroupAdminHandle::createClientAccount(
     std::string error;
     if (!impl_->directory()->createClientAccount(
             superAdminAccount, superAdminPassword, account, guid, groupId,
-            password, displayName, out, &error)) {
+            password, displayName, out, &error, programTypeId, primary)) {
         return failure("GroupAdminHandle", clientAccountStatus(error), error);
     }
     return {};
@@ -498,6 +540,62 @@ Result GroupAdminHandle::deleteClientAccount(
     if (!impl_->directory()->deleteClientAccount(
             superAdminAccount, superAdminPassword, groupId, account, &error)) {
         return failure("GroupAdminHandle", clientAccountStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::createProgramType(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    const std::string& name,
+    const std::string& attributes,
+    std::uint32_t requestedId,
+    ProgramTypeInfo* out) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    std::string error;
+    if (!impl_->directory()->createProgramType(
+            superAdminAccount, superAdminPassword, name, attributes,
+            requestedId, out, &error)) {
+        return failure("GroupAdminHandle", programTypeStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::listProgramTypes(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    std::vector<ProgramTypeInfo>* out) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    if (!out) {
+        return failure("GroupAdminHandle", Status::InvalidArgument,
+                       "out must not be null");
+    }
+    std::string error;
+    if (!impl_->directory()->listProgramTypes(
+            superAdminAccount, superAdminPassword, out, &error)) {
+        return failure("GroupAdminHandle", programTypeStatus(error), error);
+    }
+    return {};
+}
+
+Result GroupAdminHandle::deleteProgramType(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    std::uint32_t id) {
+    if (!impl_) {
+        return failure("GroupAdminHandle", Status::NotStarted,
+                       "group admin handle is empty");
+    }
+    std::string error;
+    if (!impl_->directory()->deleteProgramType(
+            superAdminAccount, superAdminPassword, id, &error)) {
+        return failure("GroupAdminHandle", programTypeStatus(error), error);
     }
     return {};
 }
@@ -2019,7 +2117,8 @@ Result SharePanelSdk::openGroupDatabase(const GroupServerOptions& options,
     *out = GroupAdminHandle{};
 
     std::string error;
-    auto directory = GroupDirectory::open(options.databasePath, &error);
+    auto directory =
+        GroupDirectory::open(options.databaseStoreOptions(), &error);
     if (!directory) {
         return failure("GroupAdmin", Status::DatabaseError, error);
     }
@@ -2063,7 +2162,13 @@ Result SharePanelSdk::startUdpServer(const UdpServerOptions& options,
                 }
                 return serverPtr->sendControlPayload(target.udpClientId,
                                                      payload);
-            });
+            },
+            options.groupServer.sharedState);
+        if (options.groupServer.authExecutorThreads > 0) {
+            groupServer->setAuthExecutor(std::make_shared<GroupAuthExecutor>(
+                directory, options.groupServer.authExecutorThreads,
+                options.groupServer.authExecutorQueue));
+        }
     }
 
     auto userHandler = options.messageHandler;
@@ -2078,7 +2183,13 @@ Result SharePanelSdk::startUdpServer(const UdpServerOptions& options,
                 route.host = host;
                 route.port = port;
                 Bytes response;
-                if (groupServer->handle(message.logicalPayload, route, &response)) {
+                const sc::GroupResponseSink deferred =
+                    [server, clientId = message.header.senderId](
+                        const Bytes& answer) {
+                        server->sendControlPayload(clientId, answer);
+                    };
+                if (groupServer->handle(message.logicalPayload, route, &response,
+                                        deferred)) {
                     if (!response.empty()) {
                         server->sendControlPayload(message.header.senderId,
                                                    response);
@@ -2213,7 +2324,20 @@ Result SharePanelSdk::startTcpServer(const TcpServerOptions& options,
                 }
                 return serverPtr->sendToClient(target.tcpConnectionId,
                                                bytesToQByteArray(payload));
-            });
+            },
+            options.groupServer.sharedState);
+        if (options.groupServer.authExecutorThreads > 0) {
+            // The credential check runs on a worker thread; the answer is
+            // marshalled back to the network thread by sendToClient().
+            groupServer->setAuthExecutor(std::make_shared<GroupAuthExecutor>(
+                directory, options.groupServer.authExecutorThreads,
+                options.groupServer.authExecutorQueue));
+        }
+        // A closed connection releases the group session so the member stops
+        // being listed as online.
+        server->setDisconnectHandler([groupServer](quint64 clientId) {
+            groupServer->handleDisconnect(GroupTransport::Tcp, clientId);
+        });
     }
 
     server->setDataHandler(
@@ -2225,7 +2349,15 @@ Result SharePanelSdk::startTcpServer(const TcpServerOptions& options,
                 route.transport = GroupTransport::Tcp;
                 route.tcpConnectionId = clientId;
                 Bytes response;
-                if (groupServer->handle(bytes, route, &response)) {
+                // The sink carries the answers that are produced after
+                // handle() returned, for example an asynchronous
+                // authentication.
+                const sc::GroupResponseSink deferred =
+                    [server, clientId](const Bytes& answer) {
+                        server->sendToClient(clientId,
+                                             bytesToQByteArray(answer));
+                    };
+                if (groupServer->handle(bytes, route, &response, deferred)) {
                     if (!response.empty()) {
                         server->sendToClient(clientId,
                                              bytesToQByteArray(response));

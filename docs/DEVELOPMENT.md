@@ -3,11 +3,12 @@
 | 项目 | 内容 |
 |---|---|
 | 文档名称 | SHarePanel S/C 通讯框架开发文档 |
-| 版本 | v1.47 |
-| 日期 | 2026-12-13 |
+| 版本 | v1.51 |
+| 日期 | 2026-12-20 |
 | 状态 | 基线稿 |
 | 适用范围 | 局域网 S/C 通讯、云同步、多平台客户端、高密度必达验收 |
 | 技术基线 | Qt6、C++17/20、CMake、TCP、UDP、MQTT、WebSocket、HTTP |
+| 主设计文档 | 分级服务器两级架构的权威设计见 `d:\CodeBudd\SHarePanelServer\docs\INTERMEDIATE_SERVER_DESIGN.md`（已实施）；本文第 13.3/13.4 节为上游仓库已落地的存储后端与共享状态 |
 
 ---
 
@@ -4291,6 +4292,114 @@ Disabled → Stopped → Starting → Running → Stopping → Stopped
 
 ---
 
+## 13.3 PostgreSQL 分组数据库后端与迁移
+
+分组存储通过 `GroupDirectory` 抽象接口与 `GroupDatabaseRegistry` 驱动注册表支持多后端：
+
+- 默认驱动仍为 `sqlite`，旧 `databasePath` 与 `GroupDirectory::open(path)` 保持兼容；
+- 内置 `postgres`（别名 `postgresql`/`pgsql`/`psql`/`qpsql`），由 `PostgresGroupDirectory` 使用 Qt `QPSQL` 实现；
+- 公共逻辑集中在 `QSqlGroupDirectory`，后端通过 `GroupStoreOptions` 选择；
+- PostgreSQL 使用线程感知 RAII 连接池（`poolSize`，默认 8），每个线程持有独立 `QSqlDatabase`；
+- PostgreSQL 建表/升级位于 `src/group/PostgresSchema.cpp`，分组 ID 与程序类型 ID 分配使用事务级 `pg_advisory_xact_lock`；
+- 运行时依赖 Windows 部署包中的 `sqldrivers/qsqlpsql.dll`、`libpq.dll`、`libssl-3-x64.dll`、`libcrypto-3-x64.dll`、`libintl-9.dll`、`libiconv-2.dll`。
+
+本机 PostgreSQL 开发配置见 `config/sharepanel-db.env.example`：主机 `127.0.0.1`、端口 `5432`、数据库 `sharepanel`、用户 `postgres`、SSL 模式 `prefer`、连接池大小 `8`。该文件带口令，不入库；本机使用时复制一份并填入口令（`cp config/sharepanel-db.env.example config/sharepanel-db.env`）。PowerShell 可先加载该文件再启动服务：
+
+```powershell
+Get-Content .\config\sharepanel-db.env | ForEach-Object {
+  if ($_ -match '^\s*([^#][^=]+)=(.*)$') {
+    Set-Item -Path "Env:$($matches[1].Trim())" -Value $matches[2].Trim()
+  }
+}
+```
+
+配置示例：
+
+```bash
+# sharepanel-node
+SHAREPANEL_DB_PASSWORD=123 \
+./sharepanel-node --mode server --db-driver postgres \
+  --pg-host 127.0.0.1 --pg-port 5432 --pg-db sharepanel \
+  --pg-user postgres --pg-sslmode prefer --pg-pool-size 8
+
+# sharepanel-admin-web
+SHAREPANEL_DB_PASSWORD=123 \
+SHAREPANEL_ADMIN_DB_DRIVER=postgres \
+./sharepanel-admin-web --host 127.0.0.1 --port 19090 \
+  --pg-host 127.0.0.1 --pg-port 5432 --pg-db sharepanel \
+  --pg-user postgres --pg-sslmode prefer
+```
+
+数据库密码不通过命令行传入，按 `SHAREPANEL_DB_PASSWORD`、`SHAREPANEL_PG_PASSWORD`、`PGPASSWORD` 顺序读取；桌面管理端 `sharepanel-admin-ui` 连接区可在 SQLite 与 PostgreSQL 之间切换，`QSettings` 仅保存非敏感连接字段。
+
+SQLite 到 PostgreSQL 迁移使用独立工具 `SharePanelMigrateSqliteToPostgres`：
+
+```bash
+# 先试运行（不修改目标）
+SHAREPANEL_DB_PASSWORD=123 \
+./SharePanelMigrateSqliteToPostgres --source ./sharepanel_web_groups.sqlite3 \
+  --pg-host 127.0.0.1 --pg-port 5432 --pg-db sharepanel --pg-user postgres \
+  --dry-run
+
+# 正式迁移：自动生成 SQLite 备份，单事务提交并校验行数与内容摘要
+SHAREPANEL_DB_PASSWORD=123 \
+./SharePanelMigrateSqliteToPostgres --source ./sharepanel_web_groups.sqlite3 \
+  --pg-host 127.0.0.1 --pg-port 5432 --pg-db sharepanel --pg-user postgres \
+  --create-database
+```
+
+迁移顺序为 `program_types` → `groups` → `administrators` → `client_accounts`，原样保留 ID、GUID、密码盐/哈希/迭代次数、属性与创建时间；在线状态 `peers` 不迁移，迁移后全部视为离线。目标已有数据时默认拒绝，需显式 `--overwrite`。可选校验参数 `--verify-super-account/--verify-super-password`（或环境变量 `SHAREPANEL_MIGRATE_VERIFY_SUPER_*`）与 `--verify-client-account/--verify-client-guid/--verify-client-password`。
+
+## 13.4 共享状态与在线会话
+
+在线成员由进程内的 `sc::GroupSharedState` 统一登记，数据库 `peers` 表降级为供管理端查询的在线投影，不再参与消息路由：
+
+- 索引结构：`guid → GroupSessionRecord`、`groupId → 成员集合`、`(transport, connectionId) → guid`，全部访问受互斥锁保护，持锁期间不做 socket 写或数据库访问；
+- 单 GUID 采用“最新会话胜出”：同一 GUID 再次鉴权会替换旧会话并递增 `generation`，旧连接会收到 `group.session.replaced` 控制消息；客户端收到后 `GroupClientState::authenticated` 置为 false，并回调 `GroupClientConfig::sessionReplacedHandler`；
+- `group.list.req`、`group.send.req`、`group.data.req` 由共享状态解析请求方与目标；共享状态没有记录时回落到数据库投影，跨组投递仍然拒绝；
+- TCP 监听新增 `TcpServerChannel::setDisconnectHandler`，客户端断开即释放会话并同步清理数据库投影；
+- `GroupServerOptions.sharedState` 可注入隔离的共享状态（TCP/UDP 生效）；不注入时使用进程级默认注册表，同一进程的多种传输共享同一份会话视图。
+
+```cpp
+#include "SharePanel/Group/GroupSharedState.h"
+
+// 进程级默认注册表
+auto state = sc::groupSharedState();
+
+// 查询在线成员
+const std::vector<sc::GroupPeerInfo> peers =
+    state->listGroupPeers(groupId, /*excludeGuid=*/{});
+
+// 断连清理
+state->removeSessionByConnection(sc::GroupTransport::Tcp, connectionId);
+```
+
+> 尚未实现：`AuthExecutor` 异步鉴权（密码哈希仍在事件循环内同步执行）、在线投影异步写入、权限撤销与重新鉴权联动。
+
+### 13.4.1 向独立工程的传播前置条件
+
+本仓库是 `SHarePanelClient` / `SHarePanelServer` 的拆分来源（`SHarePanelClient/tools/split_sdk_sources.py`）。本节的共享状态改动**目前只存在于本仓库**，传播到独立工程前必须先完成：
+
+1. 扩展 `split_sdk_sources.py`：把 `include/SharePanel/Group/GroupSharedState.h` 与 `src/group/GroupSharedState.cpp` 纳入拷贝/改写范围（当前脚本只处理 `src/sdk/*Sdk.cpp`、`src/net/TcpControlChannel.cpp`、`src/net/CloudTransports.cpp`、`src/group/GroupProtocol.cpp` 及对应公共头）；
+2. `SHarePanelServer/CMakeLists.txt` 增加 `src/group/GroupSharedState.cpp` 编译项，并把 `GroupServerOptions::sharedState` 透传到 `GroupServerController`；
+3. `SHarePanelClient` 侧不需要共享状态，但拆分脚本会把本仓库 `GroupProtocol.h` 的 `#include "SharePanel/Group/GroupSharedState.h"` 写进客户端副本（`split_public_headers()` 只裁掉 `GroupServerController` 类体，不裁 include），必须同步裁剪该 include，否则客户端工程编译失败；
+4. 重跑拆分脚本后分别重建服务端与客户端工程，并跑通两边的 `ctest` 与 PostgreSQL 集成测试。
+
+> 在完成上述 4 步之前，**不要**在本仓库重跑拆分脚本：当前上游的 `GroupProtocol.h` / `SharePanelSdk.cpp` 已引用 `GroupSharedState`，而独立工程内没有该文件，重跑会同时打断 `SHarePanelServer` 与 `SHarePanelClient` 的构建。
+
+### 13.4.2 服务端专属文件（拆分脚本不覆盖）
+
+拆分脚本会重新生成 `SHarePanelServer/src/sdk/SharePanelServerSdk.cpp`，因此**只存在于服务端工程**的代码不能放在该文件里，否则重跑脚本就会被覆盖。约定如下：
+
+| 文件 | 内容 |
+|---|---|
+| `SHarePanelServer/src/sdk/SharePanelServerIntermediate.cpp` | 中间服务器（= 分组服务器）的入口 `startIntermediateServer`、`IntermediateServerHandle`、上下行投递与跨组还原 |
+| `SHarePanelServer/src/sdk/SharePanelServerTcpServer.cpp` | 上层服务器的 TCP 入口 `startTcpServer`：注册分组服务器账号、路由跨组流量、向成员下发分组服务器地址与分发令牌 |
+
+拆分脚本已相应调整：服务端变体不再生成 `startTcpServer`（`srv_tcp_factory` 不再拼进服务端文件），`GroupProtocol.*`、`GroupTypes.h` 与共享状态/鉴权执行器按服务端需要同步。
+
+> 教训：任何"只在服务端存在"的能力都必须放在上表的文件里，而不是生成文件里。
+
 # 14. 变更记录
 
 | 版本 | 日期 | 变更内容 |
@@ -4328,3 +4437,8 @@ Disabled → Stopped → Starting → Running → Stopping → Stopped
 | v1.45 | 2026-12-13 | 新增 FR-073 与 5.12 数据负荷与编解码器章节：定义 `LoadBlock` / `LoadField` / `LoadProfile` / `LoadSchema` 结构与 `ILoadDataCodec` 抽象接口，新增编解码器注册工厂、SDK 别名与默认工厂；同步接口总览、Core 接口声明、测试追踪矩阵，并修正 FR-063 帧头字节数为 128 |
 | v1.46 | 2026-12-13 | 实现 FR-022：业务载荷 sections 支持 LZ4 block 与 Zstd frame 压缩，内置精简第三方源码并关闭 Zstd 汇编路径；补齐 `logicalLength`/`wireLength`/`contentCrc`/`PayloadCompressed` 语义、未知算法与损坏数据拒绝、默认与自定义载荷编解码器往返测试；SDK 暴露 `PayloadCompression` 别名，`sdk_payload_codec` 示例演示 Zstd |
 | v1.47 | 2026-12-13 | 分组管理不再要求账号和密码：`createGroup` 传空时自动生成 `grp-<uuid>` 内部标识与随机密码，Web 管理端只维护显示名和可选分组 ID；补充无凭据创建、客户端账号 authenticate 与 SDK 路径测试 |
+| v1.48 | 2026-12-19 | 新增 PostgreSQL 分组后端与数据库抽象：`GroupStoreOptions`/`GroupDatabaseRegistry`、`QSqlGroupDirectory`、`SqliteGroupDirectory`、`PostgresGroupDirectory`、线程感知连接池与 `PostgresSchema`；节点/管理端 Web/桌面管理端接入 PostgreSQL 配置；新增 SQLite→PostgreSQL 迁移工具（备份、dry-run、单事务、行数与摘要校验、可选鉴权校验）；核心测试与 PostgreSQL 集成测试通过 |
+| v1.49 | 2026-12-20 | 补齐 `verifyClientCredentials` 在 SQLite 与 PostgreSQL 两条路径上的断言覆盖（分组/显示名解析、错误密码与未知 GUID 拒绝），该接口为迁移工具迁移后鉴权校验所依赖；同步 `docs/UPGRADE_PLAN.md` 阶段 0~2 实施状态与验证记录 |
+| v1.50 | 2026-12-20 | 升级方案阶段 3（共享状态与核心运行时）第一步：新增 `sc::GroupSharedState` 线程安全在线会话注册表（guid → 会话、groupId → 成员索引、传输连接索引、单 GUID 最新会话胜出、分组权限版本号）；`GroupServerController` 的 `group.list.req`/`group.send.req`/`group.data.req` 改由共享状态解析请求方与目标，数据库 `peers` 表降级为在线投影；鉴权成功即注册会话，旧会话被顶替时向旧连接下发 `group.session.replaced`，客户端收到后置 `authenticated=false` 并回调 `GroupClientConfig::sessionReplacedHandler`；`TcpServerChannel` 新增 `setDisconnectHandler`，客户端断开即释放会话并清理数据库投影；`GroupServerOptions.sharedState` 支持注入隔离的共享状态（TCP/UDP 生效，MQTT/WebSocket 仍用进程级默认）；新增 `tests/test_core/group_shared_state_tests.cpp` 覆盖注册、顶替、断连清理、并发访问、顶替通知与 TCP 端到端会话释放 |
+| v1.51 | 2026-12-20 | 订正本文头部版本与 §13 章节重号（13.3 PostgreSQL / 13.4 共享状态），并标注分级服务器两级架构的权威设计在 `SHarePanelServer/docs/INTERMEDIATE_SERVER_DESIGN.md`（已实施 G0~G3），本仓库为其拆分来源 |
+| v1.52 | 2026-12-20 | 阶段 3 收尾：新增 `sc::GroupAuthExecutor`（有界线程池执行分组凭据校验，密码派生移出网络事件循环）；`GroupServerController` 支持延迟响应回调（`GroupResponseSink`），SDK 的 TCP/UDP 组监听器通过 `GroupServerOptions::authExecutorThreads` 启用并把延迟应答投递回网络线程；`sharepanel-node` 启动参数改为严格解析（显式给出的非法端口/分组号直接报错，不再静默回落默认值）；`tests/test_core/group_auth_executor_tests.cpp` 覆盖执行器成功/失败/队列拒绝/并发与控制器异步、同步两条鉴权路径 |

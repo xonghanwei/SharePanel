@@ -17,6 +17,8 @@
 #include "client_id_tests.h"
 #include "file_transfer_tests.h"
 #include "group_tests.h"
+#include "group_shared_state_tests.h"
+#include "group_auth_executor_tests.h"
 #include "interval_scheduler_tests.h"
 #include "load_codec_tests.h"
 #include "message_forwarder_tests.h"
@@ -362,6 +364,8 @@ int main(int argc, char** argv) {
     sc::tests::runSendQueueTests();
     sc::tests::runPersistenceTests();
     sc::tests::runGroupTests();
+    sc::tests::runGroupSharedStateTests();
+    sc::tests::runGroupAuthExecutorTests();
     sc::tests::runFileTransferTests();
     sc::tests::runNetworkProtocolTests();
 

@@ -10,6 +10,7 @@
 
 #include "SharePanel/Core/BusinessPayloadCodec.h"
 #include "SharePanel/Core/ProtocolCodec.h"
+#include "SharePanel/Group/GroupAuthExecutor.h"
 
 namespace sc {
 namespace {
@@ -283,11 +284,203 @@ GroupServerController::GroupServerController(
     std::shared_ptr<GroupDirectory> directory,
     GroupSender sender)
     : directory_(std::move(directory)),
-      sender_(std::move(sender)) {}
+      sender_(std::move(sender)),
+      sharedState_(groupSharedState()) {}
+
+GroupServerController::GroupServerController(
+    std::shared_ptr<GroupDirectory> directory,
+    GroupSender sender,
+    std::shared_ptr<GroupSharedState> sharedState)
+    : directory_(std::move(directory)),
+      sender_(std::move(sender)),
+      sharedState_(sharedState ? std::move(sharedState) : groupSharedState()) {}
+
+const std::shared_ptr<GroupSharedState>&
+GroupServerController::sharedState() const {
+    return sharedState_;
+}
+
+void GroupServerController::handleDisconnect(GroupTransport transport,
+                                             std::uint64_t connectionId) {
+    if (!sharedState_) {
+        return;
+    }
+    GroupSessionRecord removed;
+    if (!sharedState_->removeSessionByConnection(transport, connectionId,
+                                                  &removed)) {
+        return;
+    }
+    // The database keeps a projection of the online members for the
+    // administrative views; it has to follow the shared state.
+    if (directory_) {
+        std::string error;
+        directory_->unregister(removed.guid, &error);
+    }
+}
+
+bool GroupServerController::resolveSession(const std::string& guid,
+                                           GroupSessionRecord* session,
+                                           GroupPeerInfo* peer,
+                                           bool* fromSharedState,
+                                           std::string* error) const {
+    if (fromSharedState) {
+        *fromSharedState = false;
+    }
+    if (guid.empty()) {
+        if (error) {
+            *error = "guid must not be empty";
+        }
+        return false;
+    }
+
+    if (sharedState_) {
+        GroupSessionRecord found;
+        if (sharedState_->findByGuid(guid, &found)) {
+            if (fromSharedState) {
+                *fromSharedState = true;
+            }
+            if (session) {
+                *session = found;
+            }
+            if (peer) {
+                *peer = groupPeerFromSession(found);
+            }
+            return true;
+        }
+    }
+
+    // Fall back to the database projection. It covers sessions established
+    // before the shared state was populated, for example by a peer that
+    // authenticated through another listener of the same process.
+    GroupPeerInfo stored;
+    if (!directory_ || !directory_->findPeerByGuid(guid, &stored, error) ||
+        !stored.online) {
+        return false;
+    }
+    if (session) {
+        GroupSessionRecord fallback;
+        fallback.guid = stored.guid;
+        fallback.groupId = stored.groupId;
+        fallback.displayName = stored.name;
+        fallback.alias = stored.alias;
+        fallback.transport = stored.transport;
+        fallback.route.transport = stored.transport;
+        fallback.route.udpClientId = stored.udpClientId;
+        fallback.route.tcpConnectionId = stored.tcpConnectionId;
+        fallback.lastSeenUs = stored.lastSeenUs;
+        *session = fallback;
+    }
+    if (peer) {
+        *peer = stored;
+    }
+    return true;
+}
+
+bool GroupServerController::resolveTargetSession(std::uint32_t requesterGroupId,
+                                                  const std::string& targetGuid,
+                                                  GroupPeerInfo* target,
+                                                  std::string* error) const {
+    if (targetGuid.empty()) {
+        if (error) {
+            *error = "guid must not be empty";
+        }
+        return false;
+    }
+
+    if (sharedState_) {
+        GroupSessionRecord found;
+        if (sharedState_->findByGuid(targetGuid, &found)) {
+            if (found.groupId != requesterGroupId) {
+                if (error) {
+                    *error = "cross-group delivery denied";
+                }
+                return false;
+            }
+            if (target) {
+                *target = groupPeerFromSession(found);
+            }
+            return true;
+        }
+    }
+
+    if (!directory_) {
+        if (error) {
+            *error = "group directory is not available";
+        }
+        return false;
+    }
+    return directory_->resolveTarget(requesterGroupId, targetGuid, target, error);
+}
+
+void GroupServerController::setAuthExecutor(
+    std::shared_ptr<GroupAuthExecutor> executor) {
+    authExecutor_ = std::move(executor);
+}
+
+void GroupServerController::registerSession(const std::string& account,
+                                            const GroupPeerInfo& peer,
+                                            const GroupRoute& route) {
+    if (!sharedState_) {
+        return;
+    }
+    // Register the session in the shared state. The database row written by
+    // authenticate() is the online projection of it.
+    GroupSessionRecord session;
+    session.guid = peer.guid;
+    session.groupId = peer.groupId;
+    session.account = account;
+    session.displayName = peer.name;
+    session.alias = peer.alias;
+    session.transport = route.transport;
+    session.route = route;
+
+    GroupSessionRecord replaced;
+    if (sharedState_->upsertSession(session, &replaced) &&
+        !replaced.guid.empty() && sender_) {
+        // The previous connection of this guid is superseded. Tell it so the
+        // client can stop using the stale session.
+        QJsonObject notice;
+        notice.insert(QStringLiteral("kind"),
+                      QString::fromLatin1(kGroupSessionReplaced));
+        notice.insert(QStringLiteral("guid"),
+                      QString::fromStdString(replaced.guid));
+        notice.insert(QStringLiteral("groupId"),
+                      static_cast<int>(replaced.groupId));
+        Bytes noticeWire;
+        if (encodeGroupControl(notice, &noticeWire)) {
+            sender_(groupPeerFromSession(replaced), noticeWire);
+        }
+    }
+}
+
+bool GroupServerController::buildAuthResponse(bool ok,
+                                              const std::string& error,
+                                              const GroupPeerInfo& peer,
+                                              std::int64_t requestId,
+                                              Bytes* out) {
+    if (!out) {
+        return false;
+    }
+    QJsonObject value;
+    value.insert(QStringLiteral("kind"), QStringLiteral("group.auth.resp"));
+    value.insert(QStringLiteral("requestId"),
+                 static_cast<qint64>(requestId));
+    value.insert(QStringLiteral("ok"), ok);
+    value.insert(QStringLiteral("error"), QString::fromStdString(error));
+    if (ok) {
+        value.insert(QStringLiteral("groupId"), static_cast<int>(peer.groupId));
+        value.insert(QStringLiteral("guid"), QString::fromStdString(peer.guid));
+        value.insert(QStringLiteral("name"), QString::fromStdString(peer.name));
+        value.insert(QStringLiteral("alias"),
+                     QString::fromStdString(peer.alias));
+    }
+    return encodeGroupControl(value, out);
+}
 
 bool GroupServerController::handle(const Bytes& request,
                                    const GroupRoute& route,
-                                   Bytes* response) {
+                                   Bytes* response,
+                                   const GroupResponseSink& deferred) {
     if (response) {
         response->clear();
     }
@@ -301,9 +494,7 @@ bool GroupServerController::handle(const Bytes& request,
 
         GroupPeerInfo requester;
         std::string error;
-        if (!directory_ ||
-            !directory_->findPeerByGuid(dataRequest.guid, &requester, &error) ||
-            !requester.online) {
+        if (!resolveSession(dataRequest.guid, nullptr, &requester, nullptr, &error)) {
             GroupDataRouting failure;
             failure.kind = kGroupDataSendResponse;
             failure.requestId = dataRequest.requestId;
@@ -318,9 +509,8 @@ bool GroupServerController::handle(const Bytes& request,
         }
 
         GroupPeerInfo target;
-        if (!directory_->resolveTarget(requester.groupId,
-                                       dataRequest.targetGuid, &target,
-                                       &error)) {
+        if (!resolveTargetSession(requester.groupId, dataRequest.targetGuid,
+                                   &target, &error)) {
             GroupDataRouting failure;
             failure.kind = kGroupDataSendResponse;
             failure.requestId = dataRequest.requestId;
@@ -406,24 +596,55 @@ bool GroupServerController::handle(const Bytes& request,
         const auto name =
             incoming.value(QStringLiteral("name")).toString().toStdString();
 
+        if (authExecutor_ && deferred) {
+            // The password derivation is by far the most expensive part of
+            // the request, so it runs on a worker thread. The answer travels
+            // back through the deferred sink.
+            GroupAuthRequest authRequest;
+            authRequest.account = account;
+            authRequest.password = password;
+            authRequest.guid = guid;
+            authRequest.name = name;
+            authRequest.route = route;
+
+            const bool queued = authExecutor_->submit(
+                authRequest,
+                [this, requestId, account, route, deferred](
+                    const GroupAuthResult& result) {
+                    if (result.ok) {
+                        registerSession(account, result.peer, route);
+                    }
+                    Bytes answer;
+                    if (buildAuthResponse(result.ok, result.error, result.peer,
+                                          requestId, &answer)) {
+                        deferred(answer);
+                    }
+                });
+            if (!queued) {
+                Bytes answer;
+                if (buildAuthResponse(false,
+                                      "too many pending authentications",
+                                      GroupPeerInfo{}, requestId, &answer) &&
+                    response) {
+                    *response = std::move(answer);
+                }
+            }
+            return true;
+        }
+
         GroupPeerInfo peer;
         std::string error;
         const bool ok =
             directory_ &&
             directory_->authenticate(account, password, guid, name, route,
                                      &peer, &error);
-        QJsonObject extra;
         if (ok) {
-            extra.insert(QStringLiteral("groupId"),
-                         static_cast<int>(peer.groupId));
-            extra.insert(QStringLiteral("guid"),
-                         QString::fromStdString(peer.guid));
-            extra.insert(QStringLiteral("name"),
-                         QString::fromStdString(peer.name));
-            extra.insert(QStringLiteral("alias"),
-                         QString::fromStdString(peer.alias));
+            registerSession(account, peer, route);
         }
-        respond(QStringLiteral("group.auth.resp"), ok, error, extra);
+        Bytes answer;
+        if (buildAuthResponse(ok, error, peer, requestId, &answer) && response) {
+            *response = std::move(answer);
+        }
         return true;
     }
 
@@ -432,16 +653,23 @@ bool GroupServerController::handle(const Bytes& request,
             incoming.value(QStringLiteral("guid")).toString().toStdString();
         GroupPeerInfo requester;
         std::string error;
-        if (!directory_ || !directory_->findPeerByGuid(guid, &requester, &error) ||
-            !requester.online) {
+        bool fromSharedState = false;
+        if (!resolveSession(guid, nullptr, &requester, &fromSharedState, &error)) {
             respond(QStringLiteral("group.list.resp"), false, error, {});
             return true;
         }
 
+        // The member list follows the source of the requester: a session that
+        // lives in the shared state is answered from it, a session that only
+        // exists in the database projection is answered from the database.
         std::vector<GroupPeerInfo> peers;
-        if (!directory_->listPeers(requester.groupId, guid, &peers, &error)) {
-            respond(QStringLiteral("group.list.resp"), false, error, {});
-            return true;
+        if (fromSharedState) {
+            peers = sharedState_->listGroupPeers(requester.groupId, guid);
+        } else if (directory_) {
+            if (!directory_->listPeers(requester.groupId, guid, &peers, &error)) {
+                respond(QStringLiteral("group.list.resp"), false, error, {});
+                return true;
+            }
         }
 
         QJsonArray array;
@@ -465,15 +693,14 @@ bool GroupServerController::handle(const Bytes& request,
 
         GroupPeerInfo requester;
         std::string error;
-        if (!directory_ || !directory_->findPeerByGuid(guid, &requester, &error) ||
-            !requester.online) {
+        if (!resolveSession(guid, nullptr, &requester, nullptr, &error)) {
             respond(QStringLiteral("group.send.resp"), false, error, {});
             return true;
         }
 
         GroupPeerInfo target;
-        if (!directory_->resolveTarget(requester.groupId, targetGuid, &target,
-                                       &error)) {
+        if (!resolveTargetSession(requester.groupId, targetGuid, &target,
+                                   &error)) {
             respond(QStringLiteral("group.send.resp"), false, error, {});
             return true;
         }
@@ -676,6 +903,20 @@ bool GroupClientController::handle(const Bytes& wire) {
         if (config_.sendResultHandler) {
             config_.sendResultHandler(value.value(QStringLiteral("ok")).toBool(),
                                       error);
+        }
+        return true;
+    }
+
+    if (kind == QLatin1String(kGroupSessionReplaced)) {
+        // A newer session of the same guid took over. The connection that
+        // receives this notice is no longer the active one.
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            state_.authenticated = false;
+        }
+        if (config_.sessionReplacedHandler) {
+            config_.sessionReplacedHandler(
+                value.value(QStringLiteral("guid")).toString().toStdString());
         }
         return true;
     }

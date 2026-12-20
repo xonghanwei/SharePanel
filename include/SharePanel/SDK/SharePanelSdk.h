@@ -18,6 +18,8 @@
 #include "SharePanel/Core/Interfaces.h"
 #include "SharePanel/Core/Message.h"
 #include "SharePanel/Core/Types.h"
+#include "SharePanel/Group/GroupSharedState.h"
+#include "SharePanel/Group/GroupStoreOptions.h"
 #include "SharePanel/Group/GroupTypes.h"
 #include "SharePanel/Identity/ClientId.h"
 #include "SharePanel/Load/LoadCodec.h"
@@ -249,6 +251,7 @@ struct TcpServerStats {
 using GroupInfo = sc::GroupInfo;
 using AdministratorInfo = sc::AdministratorInfo;
 using ClientAccountInfo = sc::ClientAccountInfo;
+using ProgramTypeInfo = sc::ProgramTypeInfo;
 using GroupPeerInfo = sc::GroupPeerInfo;
 using GroupClientProfile = sc::GroupClientConfig;
 using GroupAuthHandler = sc::GroupAuthHandler;
@@ -260,7 +263,35 @@ using GroupAuthState = sc::GroupClientState;
 struct GroupServerOptions {
     bool enabled = false;
     std::string databasePath = "sharepanel_groups.sqlite3";
+    // "sqlite" (default), "postgres", or any custom driver registered with
+    // GroupDatabaseRegistry.
+    std::string databaseDriver = "sqlite";
+    PostgresStoreOptions postgres;
+    bool autoMigrate = true;
     bool autoAssignGroupId = true;
+    // Number of worker threads that verify the group credentials outside of
+    // the network event loop. 0 keeps the inline verification, which blocks
+    // the event loop for the duration of the password derivation.
+    // Only the TCP and UDP group listeners support it, because they can
+    // deliver a deferred answer to the connection that asked for it.
+    std::size_t authExecutorThreads = 0;
+    // Number of authentications that may wait in the executor at the same
+    // time. A client that arrives when the queue is full is rejected.
+    std::size_t authExecutorQueue = 256;
+    // Runtime state of the online group members. When it is empty the
+    // process-wide registry is used, so every group listener of the process
+    // observes the same sessions. Tests and embedded deployments can pass an
+    // isolated registry instead.
+    std::shared_ptr<GroupSharedState> sharedState;
+
+    GroupStoreOptions databaseStoreOptions() const {
+        GroupStoreOptions options;
+        options.driver = databaseDriver;
+        options.databasePath = databasePath;
+        options.postgres = postgres;
+        options.autoMigrate = autoMigrate;
+        return options;
+    }
 };
 
 struct GroupAdminStats {
@@ -288,7 +319,8 @@ public:
                        const std::string& password,
                        const std::string& displayName = {},
                        std::uint32_t groupId = 0,
-                       GroupInfo* out = nullptr);
+                       GroupInfo* out = nullptr,
+                       std::uint32_t programTypeId = 0);
     Result createGroup(const std::string& account,
                        const std::string& password,
                        const std::string& displayName = {},
@@ -297,6 +329,10 @@ public:
     Result deleteAdministrator(const std::string& superAdminAccount,
                                const std::string& superAdminPassword,
                                const std::string& account);
+    Result setGroupProgramType(const std::string& superAdminAccount,
+                               const std::string& superAdminPassword,
+                               std::uint32_t groupId,
+                               std::uint32_t programTypeId);
     Result listAdministrators(const std::string& superAdminAccount,
                               const std::string& superAdminPassword,
                               std::vector<AdministratorInfo>* out);
@@ -307,7 +343,9 @@ public:
                                std::uint32_t groupId,
                                const std::string& password,
                                const std::string& displayName = {},
-                               ClientAccountInfo* out = nullptr);
+                               ClientAccountInfo* out = nullptr,
+                               std::uint32_t programTypeId = 0,
+                               bool primary = false);
     Result listClientAccounts(const std::string& superAdminAccount,
                               const std::string& superAdminPassword,
                               std::uint32_t groupId,
@@ -316,6 +354,18 @@ public:
                                const std::string& superAdminPassword,
                                std::uint32_t groupId,
                                const std::string& account);
+    Result createProgramType(const std::string& superAdminAccount,
+                             const std::string& superAdminPassword,
+                             const std::string& name,
+                             const std::string& attributes,
+                             std::uint32_t requestedId = 0,
+                             ProgramTypeInfo* out = nullptr);
+    Result listProgramTypes(const std::string& superAdminAccount,
+                            const std::string& superAdminPassword,
+                            std::vector<ProgramTypeInfo>* out);
+    Result deleteProgramType(const std::string& superAdminAccount,
+                             const std::string& superAdminPassword,
+                             std::uint32_t id);
     Result changeSuperAdminPassword(const std::string& account,
                                     const std::string& currentPassword,
                                     const std::string& newPassword);

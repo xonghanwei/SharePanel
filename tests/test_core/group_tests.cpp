@@ -1,12 +1,20 @@
 #include "group_tests.h"
 
+#include <atomic>
 #include <cassert>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <QJsonObject>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QVariant>
+#include <QString>
 
 #include "SharePanel/Group/GroupDirectory.h"
 #include "SharePanel/Group/GroupProtocol.h"
@@ -397,6 +405,358 @@ void testClientAccounts() {
     assert(sdkAccounts.empty());
 }
 
+void testProgramTypesAndAccountRoles() {
+    TempDirGuard temp("sharepanel_program_type_tests");
+    std::string error;
+    auto directory = GroupDirectory::open(
+        temp.databasePath("groups.sqlite3"), &error);
+    assert(directory);
+
+    // Program types: auto id, explicit id, validation and round-trip.
+    ProgramTypeInfo androidType;
+    assert(directory->createProgramType("admin", "admin", "Android",
+                                        R"({"平台":"Android"})", 0,
+                                        &androidType, &error));
+    assert(androidType.id == 2001);
+    assert(androidType.name == "Android");
+    assert(androidType.attributes == R"({"平台":"Android"})");
+
+    ProgramTypeInfo desktopType;
+    assert(directory->createProgramType("admin", "admin", "Desktop",
+                                        R"({"平台":"Windows"})",
+                                        androidType.id + 10, &desktopType,
+                                        &error));
+    assert(desktopType.id == 2011);
+    assert(!directory->createProgramType("admin", "admin", "BadId", {}, 50,
+                                         nullptr, &error));
+    assert(error.find("4-digit") != std::string::npos);
+    assert(!directory->createProgramType("admin", "admin", "BadId2", {},
+                                         10000, nullptr, &error));
+    assert(error.find("4-digit") != std::string::npos);
+    assert(!directory->createProgramType("admin", "wrong", "Bad", {}, 0,
+                                         nullptr, &error));
+    assert(!directory->createProgramType("admin", "admin", "", {}, 0,
+                                         nullptr, &error));
+    assert(!directory->createProgramType("admin", "admin", "Dup", {},
+                                         androidType.id, nullptr, &error));
+
+    std::vector<ProgramTypeInfo> types;
+    assert(directory->listProgramTypes("admin", "admin", &types, &error));
+    assert(types.size() == 2);
+    assert(types[0].id == androidType.id);
+    assert(types[1].id == desktopType.id);
+
+    GroupInfo group;
+    assert(directory->createGroup("admin", "admin", "role-group", "pw",
+                                  "Role Group", 0, &group, &error,
+                                  androidType.id));
+    assert(group.programTypeId == androidType.id);
+
+    // Client accounts carry program type and primary/secondary role.
+    ClientAccountInfo primary;
+    assert(directory->createClientAccount(
+        "admin", "admin", "primary-1", "guid-primary-1", group.groupId,
+        "secret", "Primary", &primary, &error, androidType.id, true));
+    assert(primary.programTypeId == androidType.id);
+    assert(primary.primary);
+
+    // A group allows only one primary account; secondary accounts are fine.
+    assert(!directory->createClientAccount(
+        "admin", "admin", "primary-2", "guid-primary-2", group.groupId,
+        "secret", "Primary 2", nullptr, &error, androidType.id, true));
+    assert(error.find("already has a primary") != std::string::npos);
+
+    ClientAccountInfo secondary;
+    assert(directory->createClientAccount(
+        "admin", "admin", "secondary-1", "guid-secondary-1", group.groupId,
+        "secret", "Secondary", &secondary, &error, androidType.id, false));
+    assert(secondary.programTypeId == androidType.id);
+    assert(!secondary.primary);
+
+    // Unknown program types are rejected.
+    assert(!directory->createClientAccount(
+        "admin", "admin", "bad-type", "guid-bad-type", group.groupId,
+        "secret", "Bad", nullptr, &error, 424242, false));
+    assert(error.find("does not match group program type") != std::string::npos);
+
+    std::vector<ClientAccountInfo> accounts;
+    assert(directory->listClientAccounts("admin", "admin", group.groupId,
+                                         &accounts, &error));
+    assert(accounts.size() == 2);
+    assert(accounts[0].account == "primary-1" && accounts[0].primary &&
+           accounts[0].programTypeId == androidType.id);
+    assert(accounts[1].account == "secondary-1" && !accounts[1].primary &&
+           accounts[1].programTypeId == androidType.id);
+
+    // Program types in use cannot be deleted.
+    assert(!directory->deleteProgramType("admin", "admin", androidType.id,
+                                         &error));
+    assert(error.find("in use") != std::string::npos);
+
+    // SDK handle path.
+    sdk::GroupServerOptions options;
+    options.enabled = true;
+    options.databasePath = temp.databasePath("sdk_program_types.sqlite3");
+    sdk::GroupAdminHandle handle;
+    auto result = sdk::SharePanelSdk::openGroupDatabase(options, &handle);
+    assert(result.ok());
+    ProgramTypeInfo sdkType;
+    result = handle.createProgramType("admin", "admin", "Node",
+                                      R"({"平台":"Linux"})", 0, &sdkType);
+    assert(result.ok());
+    assert(sdkType.id >= 1);
+    GroupInfo sdkGroup;
+    result = handle.createGroup("admin", "admin", "sdk-role-group", "pw",
+                                "SDK Role Group", 0, &sdkGroup, sdkType.id);
+    assert(result.ok());
+    assert(sdkGroup.programTypeId == sdkType.id);
+    std::vector<ProgramTypeInfo> sdkTypes;
+    result = handle.listProgramTypes("admin", "admin", &sdkTypes);
+    assert(result.ok());
+    assert(sdkTypes.size() == 1);
+    ClientAccountInfo sdkPrimary;
+    result = handle.createClientAccount("admin", "admin", "sdk-primary",
+                                        "guid-sdk-primary", sdkGroup.groupId,
+                                        "secret", "SDK Primary", &sdkPrimary,
+                                        sdkType.id, true);
+    assert(result.ok());
+    assert(sdkPrimary.primary);
+    assert(sdkPrimary.programTypeId == sdkType.id);
+    result = handle.createClientAccount("admin", "admin", "sdk-primary-2",
+                                        "guid-sdk-primary-2", sdkGroup.groupId,
+                                        "secret", "SDK Primary 2", nullptr,
+                                        sdkType.id, true);
+    assert(!result.ok());
+    assert(result.status == sdk::Status::InvalidArgument);
+    result = handle.deleteProgramType("admin", "admin", sdkType.id);
+    assert(!result.ok());
+    result = handle.deleteClientAccount("admin", "admin", sdkGroup.groupId,
+                                        "sdk-primary");
+    assert(result.ok());
+    result = handle.deleteProgramType("admin", "admin", sdkType.id);
+    assert(!result.ok());
+    result = handle.deleteAdministrator("admin", "admin", "sdk-role-group");
+    assert(result.ok());
+    result = handle.deleteProgramType("admin", "admin", sdkType.id);
+    assert(result.ok());
+    sdkTypes.clear();
+    result = handle.listProgramTypes("admin", "admin", &sdkTypes);
+    assert(result.ok());
+    assert(sdkTypes.empty());
+}
+
+void testGroupProgramTypeConsistency() {
+    TempDirGuard temp("sharepanel_group_program_type_tests");
+    std::string error;
+    auto directory = GroupDirectory::open(
+        temp.databasePath("groups.sqlite3"), &error);
+    assert(directory);
+
+    ProgramTypeInfo androidType;
+    assert(directory->createProgramType("admin", "admin", "Android",
+                                        R"({"平台":"Android"})", 0,
+                                        &androidType, &error));
+    assert(androidType.id == 2001);
+    ProgramTypeInfo desktopType;
+    assert(directory->createProgramType("admin", "admin", "Desktop",
+                                        R"({"平台":"Windows"})", 0,
+                                        &desktopType, &error));
+    assert(desktopType.id == 2002);
+
+    // Legacy untyped groups keep untyped accounts and reject typed accounts
+    // until a group program type is assigned.
+    GroupInfo legacyGroup;
+    assert(directory->createGroup("admin", "admin", "legacy-group", "pw-legacy",
+                                  "Legacy Group", 0, &legacyGroup, &error));
+    assert(legacyGroup.programTypeId == 0);
+    ClientAccountInfo legacyAccount;
+    assert(directory->createClientAccount(
+        "admin", "admin", "legacy-a", "guid-legacy-a", legacyGroup.groupId,
+        "secret", "Legacy A", &legacyAccount, &error));
+    assert(legacyAccount.programTypeId == 0);
+    assert(!directory->createClientAccount(
+        "admin", "admin", "legacy-b", "guid-legacy-b", legacyGroup.groupId,
+        "secret", "Legacy B", nullptr, &error, androidType.id, false));
+    assert(error == "client account program type does not match group program type");
+    GroupPeerInfo legacyPeer;
+    assert(directory->authenticate("legacy-a", "secret", "guid-legacy-a",
+                                   "Legacy A", tcpRoute(30), &legacyPeer,
+                                   &error));
+    assert(legacyPeer.groupId == legacyGroup.groupId);
+    assert(directory->setGroupProgramType("admin", "admin", legacyGroup.groupId,
+                                          androidType.id, &error));
+    {
+        std::vector<ClientAccountInfo> legacyAccounts;
+        assert(directory->listClientAccounts("admin", "admin",
+                                             legacyGroup.groupId,
+                                             &legacyAccounts, &error));
+        assert(legacyAccounts.size() == 1);
+        assert(legacyAccounts.front().programTypeId == androidType.id);
+    }
+    assert(directory->authenticate("legacy-a", "secret", "guid-legacy-a",
+                                   "Legacy A", tcpRoute(31), &legacyPeer,
+                                   &error));
+
+    // A group carries its program type; unknown types are rejected.
+    GroupInfo group;
+    assert(directory->createGroup("admin", "admin", "typed-group", "pw",
+                                  "Typed Group", 0, &group, &error,
+                                  androidType.id));
+    assert(group.programTypeId == androidType.id);
+    assert(!directory->createGroup("admin", "admin", "bad-typed-group", "pw",
+                                   "Bad Typed", 0, nullptr, &error, 424242));
+    assert(error.find("program type not found") != std::string::npos);
+
+    bool foundTypedGroup = false;
+    for (const auto& info : directory->groups()) {
+        if (info.groupId == group.groupId) {
+            foundTypedGroup = true;
+            assert(info.programTypeId == androidType.id);
+        }
+    }
+    assert(foundTypedGroup);
+
+    // Unspecified account type inherits the group type.
+    ClientAccountInfo inherited;
+    assert(directory->createClientAccount(
+        "admin", "admin", "typed-a", "guid-typed-a", group.groupId,
+        "secret", "Typed A", &inherited, &error));
+    assert(inherited.programTypeId == androidType.id);
+    assert(!inherited.primary);
+
+    // Explicitly different account type is rejected and not persisted.
+    assert(!directory->createClientAccount(
+        "admin", "admin", "typed-b", "guid-typed-b", group.groupId,
+        "secret", "Typed B", nullptr, &error, desktopType.id, false));
+    assert(error == "client account program type does not match group program type");
+    std::vector<ClientAccountInfo> accounts;
+    assert(directory->listClientAccounts("admin", "admin", group.groupId,
+                                         &accounts, &error));
+    assert(accounts.size() == 1);
+
+    // Explicit matching type is accepted; primary uniqueness still applies.
+    ClientAccountInfo primary;
+    assert(directory->createClientAccount(
+        "admin", "admin", "typed-primary", "guid-typed-primary",
+        group.groupId, "secret", "Typed Primary", &primary, &error,
+        androidType.id, true));
+    assert(primary.primary);
+    assert(primary.programTypeId == androidType.id);
+    assert(!directory->createClientAccount(
+        "admin", "admin", "typed-primary-2", "guid-typed-primary-2",
+        group.groupId, "secret", "Typed Primary 2", nullptr, &error,
+        androidType.id, true));
+    assert(error.find("already has a primary") != std::string::npos);
+
+    // A program type referenced only by a group cannot be deleted.
+    GroupInfo emptyGroup;
+    assert(directory->createGroup("admin", "admin", "empty-typed-group", "pw2",
+                                  "Empty Typed", 0, &emptyGroup, &error,
+                                  desktopType.id));
+    assert(!directory->deleteProgramType("admin", "admin", desktopType.id,
+                                         &error));
+    assert(error == "program type is in use by groups");
+
+    // Reassigning a group's program type propagates to all its accounts.
+    assert(directory->setGroupProgramType("admin", "admin", group.groupId,
+                                          desktopType.id, &error));
+    accounts.clear();
+    assert(directory->listClientAccounts("admin", "admin", group.groupId,
+                                         &accounts, &error));
+    assert(accounts.size() == 2);
+    for (const auto& account : accounts) {
+        assert(account.programTypeId == desktopType.id);
+    }
+    assert(!directory->setGroupProgramType("admin", "admin", group.groupId,
+                                           0, &error));
+    assert(error == "program type must not be zero");
+    assert(!directory->setGroupProgramType("admin", "admin", group.groupId,
+                                           424242, &error));
+    assert(error == "program type not found");
+    assert(!directory->setGroupProgramType("admin", "admin", 999999,
+                                           desktopType.id, &error));
+    assert(error == "group not found");
+    assert(!directory->setGroupProgramType("admin", "wrong", group.groupId,
+                                           androidType.id, &error));
+
+    // Matching accounts authenticate normally.
+    GroupPeerInfo peer;
+    assert(directory->authenticate("typed-primary", "secret",
+                                   "guid-typed-primary", "Typed Primary",
+                                   tcpRoute(32), &peer, &error));
+    assert(peer.groupId == group.groupId);
+
+    // verifyClientCredentials resolves the group and display name of a
+    // matching account without registering a peer session.
+    std::uint32_t verifiedGroupId = 0;
+    std::string verifiedDisplayName;
+    assert(directory->verifyClientCredentials("typed-primary", "secret",
+                                             "guid-typed-primary",
+                                             &verifiedGroupId,
+                                             &verifiedDisplayName, &error));
+    assert(verifiedGroupId == group.groupId);
+    assert(verifiedDisplayName == "Typed Primary");
+    assert(!directory->verifyClientCredentials("typed-primary", "wrong",
+                                               "guid-typed-primary", nullptr,
+                                               nullptr, &error));
+
+    // Simulate a legacy/out-of-band inconsistent row: the group is Desktop
+    // while one account is still Android.
+    {
+        const QString connectionName =
+            QStringLiteral("tamper-group-program-type-connection");
+        {
+            QSqlDatabase db =
+                QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                          connectionName);
+            db.setDatabaseName(
+                QString::fromStdString(temp.databasePath("groups.sqlite3")));
+            assert(db.open());
+            QSqlQuery query(db);
+            query.prepare(
+                "UPDATE client_accounts SET program_type_id = ? WHERE guid = ?");
+            query.addBindValue(static_cast<qint64>(androidType.id));
+            query.addBindValue(QStringLiteral("guid-typed-a"));
+            assert(query.exec());
+            db.close();
+        }
+        QSqlDatabase::removeDatabase(connectionName);
+    }
+
+    // authenticate rejects the mismatch even though the password is correct
+    // and no peer is registered.
+    assert(!directory->authenticate("typed-a", "secret", "guid-typed-a",
+                                    "Typed A", tcpRoute(33), nullptr, &error));
+    assert(error == "client program type does not match group program type");
+    GroupPeerInfo rejectedPeer;
+    assert(!directory->findPeerByGuid("guid-typed-a", &rejectedPeer, &error));
+
+    // verifyClientCredentials and the SDK authenticateClient path reject the
+    // same mismatch, while the matching account still succeeds.
+    assert(!directory->verifyClientCredentials("typed-a", "secret",
+                                               "guid-typed-a", nullptr,
+                                               nullptr, &error));
+    assert(error == "client program type does not match group program type");
+
+    sdk::GroupServerOptions options;
+    options.enabled = true;
+    options.databasePath = temp.databasePath("groups.sqlite3");
+    sdk::GroupAdminHandle handle;
+    auto result = sdk::SharePanelSdk::openGroupDatabase(options, &handle);
+    assert(result.ok());
+    result = handle.authenticateClient("typed-a", "secret", "guid-typed-a");
+    assert(!result.ok());
+    assert(result.status == sdk::Status::PermissionDenied);
+    result = handle.authenticateClient("typed-primary", "secret",
+                                       "guid-typed-primary");
+    assert(result.ok());
+    result = handle.setGroupProgramType("admin", "admin", group.groupId,
+                                        androidType.id);
+    assert(result.ok());
+    result = handle.authenticateClient("typed-a", "secret", "guid-typed-a");
+    assert(result.ok());
+}
+
 void testGroupProtocolRoundTrip() {
     TempDirGuard temp("sharepanel_group_protocol_tests");
     std::string error;
@@ -425,6 +785,8 @@ void testGroupProtocolRoundTrip() {
 
     std::string deliveredTarget;
     Bytes deliveredPayload;
+    // The controller keeps the online members in a shared state. The test uses
+    // an isolated registry so it does not affect other tests.
     GroupServerController server(
         directory,
         [&deliveredTarget, &deliveredPayload](const GroupPeerInfo& target,
@@ -432,7 +794,8 @@ void testGroupProtocolRoundTrip() {
             deliveredTarget = target.guid;
             deliveredPayload = payload;
             return true;
-        });
+        },
+        std::make_shared<GroupSharedState>());
 
     bool aliceAuthed = false;
     bool bobAuthed = false;
@@ -638,14 +1001,225 @@ void testGroupWithoutCredentials() {
     assert(found);
 }
 
+void testPostgresBackend() {
+    const char* hostEnv = std::getenv("SHAREPANEL_TEST_PG_HOST");
+    const char* databaseEnv = std::getenv("SHAREPANEL_TEST_PG_DATABASE");
+    if (!hostEnv || !*hostEnv || !databaseEnv || !*databaseEnv) {
+        // PostgreSQL integration tests are opt-in so the default test run
+        // stays self-contained on SQLite.
+        return;
+    }
+    if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QPSQL"))) {
+        return;
+    }
+
+    GroupStoreOptions options;
+    options.driver = "postgres";
+    options.autoMigrate = true;
+    options.postgres.host = hostEnv;
+    options.postgres.databaseName = databaseEnv;
+    const char* portEnv = std::getenv("SHAREPANEL_TEST_PG_PORT");
+    if (portEnv && *portEnv) {
+        options.postgres.port =
+            static_cast<std::uint16_t>(std::strtoul(portEnv, nullptr, 10));
+    }
+    const char* userEnv = std::getenv("SHAREPANEL_TEST_PG_USER");
+    options.postgres.user = (userEnv && *userEnv) ? userEnv : "postgres";
+    const char* passwordEnv = std::getenv("SHAREPANEL_DB_PASSWORD");
+    if (!passwordEnv) {
+        passwordEnv = std::getenv("SHAREPANEL_PG_PASSWORD");
+    }
+    if (!passwordEnv) {
+        passwordEnv = std::getenv("PGPASSWORD");
+    }
+    options.postgres.password = passwordEnv ? passwordEnv : "";
+    const char* sslEnv = std::getenv("SHAREPANEL_TEST_PG_SSLMODE");
+    if (sslEnv && *sslEnv) {
+        options.postgres.sslMode = sslEnv;
+    }
+
+    // Reset only the SharePanel test database tables. This test is opt-in and
+    // must point at a dedicated PostgreSQL test database.
+    {
+        const QString connectionName = QStringLiteral("sharepanel-pg-test-reset");
+        {
+            QSqlDatabase db =
+                QSqlDatabase::addDatabase(QStringLiteral("QPSQL"), connectionName);
+            db.setHostName(QString::fromStdString(options.postgres.host));
+            db.setPort(options.postgres.port);
+            db.setDatabaseName(QString::fromStdString(options.postgres.databaseName));
+            db.setUserName(QString::fromStdString(options.postgres.user));
+            db.setPassword(QString::fromStdString(options.postgres.password));
+            db.setConnectOptions(QStringLiteral("sslmode=%1")
+                                     .arg(QString::fromStdString(options.postgres.sslMode)));
+            assert(db.open());
+            QSqlQuery query(db);
+            assert(query.exec(QStringLiteral(
+                "DROP TABLE IF EXISTS peers, client_accounts, administrators, "
+                "groups, program_types, schema_migrations CASCADE")));
+        }
+        QSqlDatabase::removeDatabase(connectionName);
+    }
+
+    std::string error;
+    auto directory = GroupDirectory::open(options, &error);
+    assert(directory);
+    assert(directory->groupCount() == 0);
+    assert(directory->verifySuperAdmin("admin", "admin", &error));
+
+    ProgramTypeInfo typeInfo;
+    assert(directory->createProgramType("admin", "admin", "PG 演出服务器",
+                                        "{\"kind\":\"server\"}", 0, &typeInfo,
+                                        &error));
+    assert(typeInfo.id >= 2001 && typeInfo.id <= 9999);
+    assert(typeInfo.name == "PG 演出服务器");
+    assert(typeInfo.attributes == "{\"kind\":\"server\"}");
+
+    GroupInfo group;
+    assert(directory->createGroup("admin", "admin", "pg-admin", "pg-secret",
+                                  "PG 分组", 6100, &group, &error,
+                                  typeInfo.id));
+    assert(group.groupId == 6100);
+    assert(group.programTypeId == typeInfo.id);
+
+    ClientAccountInfo client;
+    assert(directory->createClientAccount("admin", "admin", "pg-client",
+                                          "guid-pg-client", 6100, "pg-client-pw",
+                                          "PG 客户端", &client, &error,
+                                          typeInfo.id, true));
+    assert(client.primary);
+    assert(client.programTypeId == typeInfo.id);
+
+    // A second primary account in the same group is rejected, and a duplicate
+    // GUID in another group is classified as a unique violation.
+    assert(!directory->createClientAccount("admin", "admin", "pg-client-2",
+                                           "guid-pg-client-2", 6100, "pw",
+                                           "PG Client 2", nullptr, &error,
+                                           typeInfo.id, true));
+    GroupInfo otherGroup;
+    assert(directory->createGroup("admin", "admin", "pg-admin-2", "pg-secret-2",
+                                  "PG 分组 2", 6101, &otherGroup, &error,
+                                  typeInfo.id));
+    assert(!directory->createClientAccount("admin", "admin", "pg-client-copy",
+                                           "guid-pg-client", 6101, "pw",
+                                           "PG Client Copy", nullptr, &error,
+                                           typeInfo.id, false));
+    assert(error.find("client guid already exists") != std::string::npos);
+
+    std::vector<ClientAccountInfo> accounts;
+    assert(directory->listClientAccounts("admin", "admin", 6100, &accounts,
+                                         &error));
+    assert(accounts.size() == 1);
+    assert(accounts[0].account == "pg-client");
+    assert(accounts[0].displayName == "PG 客户端");
+    assert(accounts[0].primary);
+
+    GroupPeerInfo peer;
+    assert(directory->authenticate("pg-client", "pg-client-pw", "guid-pg-client",
+                                   "ignored", tcpRoute(101), &peer, &error));
+    assert(peer.guid == "guid-pg-client");
+    assert(peer.groupId == 6100);
+    assert(peer.online);
+    GroupPeerInfo resolved;
+    assert(directory->resolveTarget(6100, "guid-pg-client", &resolved, &error));
+    assert(resolved.groupId == 6100);
+    assert(!directory->resolveTarget(6101, "guid-pg-client", &resolved, &error));
+    assert(!directory->authenticate("pg-client", "wrong", "guid-pg-client",
+                                    "ignored", tcpRoute(102), &peer, &error));
+
+    // verifyClientCredentials is the backend used by the SQLite-to-PostgreSQL
+    // migration tool for its post-migration authentication check.
+    std::uint32_t verifiedGroupId = 0;
+    std::string verifiedDisplayName;
+    assert(directory->verifyClientCredentials("pg-client", "pg-client-pw",
+                                             "guid-pg-client", &verifiedGroupId,
+                                             &verifiedDisplayName, &error));
+    assert(verifiedGroupId == 6100);
+    assert(verifiedDisplayName == "PG 客户端");
+    assert(!directory->verifyClientCredentials("pg-client", "wrong",
+                                               "guid-pg-client", nullptr,
+                                               nullptr, &error));
+    assert(!directory->verifyClientCredentials("pg-client", "pg-client-pw",
+                                               "guid-not-migrated", nullptr,
+                                               nullptr, &error));
+
+    std::vector<GroupPeerInfo> peers;
+    assert(directory->listPeers(6100, "guid-other", &peers, &error));
+    assert(peers.size() == 1);
+    assert(directory->unregister("guid-pg-client", &error));
+    assert(directory->listPeers(6100, "guid-other", &peers, &error));
+    assert(peers.empty());
+
+    assert(directory->changeSuperAdminPassword("admin", "admin", "pg-admin-pw",
+                                                &error));
+    assert(!directory->verifySuperAdmin("admin", "admin", &error));
+    assert(directory->verifySuperAdmin("admin", "pg-admin-pw", &error));
+
+    // Program type in use cannot be deleted.
+    assert(!directory->deleteProgramType("admin", "pg-admin-pw", typeInfo.id,
+                                         &error));
+
+    // Concurrent workers must borrow separate per-thread connections from the
+    // pool without cross-thread QSqlDatabase usage or deadlocks.
+    {
+        GroupStoreOptions threadedOptions = options;
+        threadedOptions.postgres.poolSize = 4;
+        auto threadedDirectory = GroupDirectory::open(threadedOptions, &error);
+        assert(threadedDirectory);
+        std::atomic<int> authFailures{0};
+        std::vector<std::thread> workers;
+        for (int worker = 0; worker < 8; ++worker) {
+            workers.emplace_back([&threadedDirectory, &authFailures]() {
+                for (int iteration = 0; iteration < 1; ++iteration) {
+                    std::string localError;
+                    if (!threadedDirectory->verifySuperAdmin(
+                            "admin", "pg-admin-pw", &localError)) {
+                        authFailures.fetch_add(1);
+                    }
+                    if (!threadedDirectory->verifySuperAdmin(
+                            "admin", "wrong", &localError)) {
+                        // expected failure
+                    }
+                }
+            });
+        }
+        for (auto& worker : workers) {
+            worker.join();
+        }
+        assert(authFailures.load() == 0);
+    }
+
+    // SDK driver selection reaches the same PostgreSQL backend.
+    sdk::GroupServerOptions sdkOptions;
+    sdkOptions.enabled = true;
+    sdkOptions.databaseDriver = "postgres";
+    sdkOptions.postgres = options.postgres;
+    sdk::GroupAdminHandle handle;
+    auto result = sdk::SharePanelSdk::openGroupDatabase(sdkOptions, &handle);
+    assert(result.ok());
+    std::vector<GroupInfo> groups;
+    result = handle.listGroups(&groups);
+    assert(result.ok());
+    assert(groups.size() == 2);
+
+    // Unknown driver is reported instead of silently falling back.
+    GroupStoreOptions unknown;
+    unknown.driver = "not-a-real-driver";
+    assert(!GroupDirectory::open(unknown, &error));
+    assert(error.find("unsupported group database driver") != std::string::npos);
+}
+
 } // namespace
 
 void runGroupTests() {
     testGroupDirectory();
     testSuperAdminManagement();
     testClientAccounts();
+    testProgramTypesAndAccountRoles();
+    testGroupProgramTypeConsistency();
     testGroupWithoutCredentials();
     testGroupProtocolRoundTrip();
+    testPostgresBackend();
 }
 
 } // namespace sc::tests

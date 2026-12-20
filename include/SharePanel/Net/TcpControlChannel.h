@@ -43,6 +43,9 @@ using TcpDataHandler =
     std::function<void(quint64 clientId, const QByteArray& payload)>;
 using TcpErrorHandler = std::function<void(const std::string& message)>;
 using TcpRejectHandler = std::function<void(const std::string& reason)>;
+// Reports a client that left the server so the group runtime can drop the
+// corresponding session.
+using TcpDisconnectHandler = std::function<void(quint64 clientId)>;
 
 inline constexpr const char* kTcpHeartbeatRequestMagic = "SHBQ";
 inline constexpr const char* kTcpHeartbeatReplyMagic = "SHBP";
@@ -118,6 +121,10 @@ public:
 
     void setDataHandler(TcpDataHandler handler) override;
     void setErrorHandler(TcpErrorHandler handler) override;
+
+    // Invoked on the server thread when a client connection is closed. The
+    // handler runs before the socket is released.
+    void setDisconnectHandler(TcpDisconnectHandler handler);
 
     void setHeartbeatReplyEnabled(bool enabled);
     bool heartbeatReplyEnabled() const;

@@ -32,6 +32,7 @@ endif()
 
 option(SHAREPANEL_BUILD_STANDALONE "Build the sharepanel-node standalone process" ON)
 option(SHAREPANEL_BUILD_ADMIN_WEB "Build super admin web console" ON)
+option(SHAREPANEL_BUILD_ADMIN_UI "Build super admin desktop UI" ${SHAREPANEL_DEFAULT_UI})
 option(SHAREPANEL_BUILD_TESTS "Build SharePanel unit tests" ${SHAREPANEL_DEFAULT_TESTS})
 option(SHAREPANEL_BUILD_EXAMPLES "Build SDK examples" ${SHAREPANEL_DEFAULT_EXAMPLES})
 option(SHAREPANEL_BUILD_TOOLS "Build load probe tools" ${SHAREPANEL_DEFAULT_TOOLS})
@@ -44,6 +45,10 @@ endif()
 if(SHAREPANEL_BUILD_UI AND NOT Qt6Widgets_FOUND)
     message(WARNING "Qt6 Widgets component not found; disabling SharePanel test UI")
     set(SHAREPANEL_BUILD_UI OFF)
+endif()
+if(SHAREPANEL_BUILD_ADMIN_UI AND NOT Qt6Widgets_FOUND)
+    message(WARNING "Qt6 Widgets component not found; disabling SharePanel admin UI")
+    set(SHAREPANEL_BUILD_ADMIN_UI OFF)
 endif()
 
 include(CMakePackageConfigHelpers)
@@ -113,6 +118,12 @@ add_library(SharePanelCore STATIC
     src/core/Routing.cpp
     src/core/DataTransform.cpp
     src/group/GroupDirectory.cpp
+    src/group/QSqlGroupDirectory.cpp
+    src/group/SqliteGroupDirectory.cpp
+    src/group/PostgresSchema.cpp
+    src/group/PostgresGroupDirectory.cpp
+    src/group/GroupSharedState.cpp
+    src/group/GroupAuthExecutor.cpp
     src/group/GroupProtocol.cpp
     src/persistence/OutboxInbox.cpp
     src/identity/Sha256.cpp
@@ -216,6 +227,10 @@ if(SHAREPANEL_BUILD_ADMIN_WEB)
     add_subdirectory(apps/sharepanel-admin-web)
 endif()
 
+if(SHAREPANEL_BUILD_ADMIN_UI)
+    add_subdirectory(apps/sharepanel-admin-ui)
+endif()
+
 if(SHAREPANEL_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests/test_core)
@@ -275,6 +290,20 @@ target_link_libraries(SharePanelLoadProbeWebSocket
         Qt6::Core
         Qt6::Network
         Qt6::WebSockets
+)
+
+add_executable(SharePanelMigrateSqliteToPostgres
+    tools/migrate_sqlite_to_postgres/main.cpp
+)
+target_include_directories(SharePanelMigrateSqliteToPostgres
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/group
+)
+target_link_libraries(SharePanelMigrateSqliteToPostgres
+    PRIVATE
+        SharePanelCore
+        Qt6::Core
+        Qt6::Sql
 )
 endif()
 

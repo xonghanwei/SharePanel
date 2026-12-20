@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -67,10 +68,27 @@ quint16 envPort(const char* name, quint16 fallback) {
     return ok && value != 0 ? value : fallback;
 }
 
+QString envFirst(std::initializer_list<const char*> names, const QString& fallback) {
+    for (const char* name : names) {
+        const QByteArray value = qgetenv(name);
+        if (!value.isEmpty()) {
+            return QString::fromUtf8(value);
+        }
+    }
+    return fallback;
+}
+
+std::uint32_t envUInt(const char* name, std::uint32_t fallback) {
+    bool ok = false;
+    const auto value = envString(name, QString()).toULong(&ok);
+    return ok ? static_cast<std::uint32_t>(value) : fallback;
+}
+
 QJsonObject groupJson(const GroupInfo& group) {
     return QJsonObject{{QStringLiteral("groupId"), static_cast<qint64>(group.groupId)},
                        {QStringLiteral("account"), QString::fromStdString(group.account)},
-                       {QStringLiteral("displayName"), QString::fromStdString(group.displayName)}};
+                       {QStringLiteral("displayName"), QString::fromStdString(group.displayName)},
+                       {QStringLiteral("programTypeId"), static_cast<qint64>(group.programTypeId)}};
 }
 
 QJsonObject clientAccountJson(const ClientAccountInfo& account) {
@@ -79,7 +97,17 @@ QJsonObject clientAccountJson(const ClientAccountInfo& account) {
         {QStringLiteral("guid"), QString::fromStdString(account.guid)},
         {QStringLiteral("groupId"), static_cast<qint64>(account.groupId)},
         {QStringLiteral("displayName"), QString::fromStdString(account.displayName)},
-        {QStringLiteral("enabled"), account.enabled}};
+        {QStringLiteral("enabled"), account.enabled},
+        {QStringLiteral("programTypeId"), static_cast<qint64>(account.programTypeId)},
+        {QStringLiteral("primary"), account.primary}};
+}
+
+QJsonObject programTypeJson(const ProgramTypeInfo& info) {
+    return QJsonObject{
+        {QStringLiteral("id"), static_cast<qint64>(info.id)},
+        {QStringLiteral("name"), QString::fromStdString(info.name)},
+        {QStringLiteral("attributes"), QString::fromStdString(info.attributes)},
+        {QStringLiteral("createdUs"), static_cast<qint64>(info.createdUs)}};
 }
 
 class AdminWebServer final : public QTcpServer {
@@ -369,6 +397,16 @@ private:
             const int requestedGroupId = body.value(QStringLiteral("groupId")).toInt();
             const std::uint32_t groupId =
                 requestedGroupId > 0 ? static_cast<std::uint32_t>(requestedGroupId) : 0;
+            const int requestedProgramTypeId =
+                body.value(QStringLiteral("programTypeId")).toInt();
+            const std::uint32_t programTypeId =
+                requestedProgramTypeId > 0
+                    ? static_cast<std::uint32_t>(requestedProgramTypeId)
+                    : 0;
+            if (programTypeId == 0) {
+                sendError(state, 400, QStringLiteral("请选择程序类型"));
+                return;
+            }
             if (account.isEmpty() && displayName.trimmed().isEmpty()) {
                 sendError(state, 400, QStringLiteral("分组显示名不能为空"));
                 return;
@@ -382,13 +420,57 @@ private:
             GroupInfo created;
             const Result result = admin_.createGroup(
                 superAccount, superPassword, account.toStdString(), password.toStdString(),
-                displayName.toStdString(), groupId, &created);
+                displayName.toStdString(), groupId, &created, programTypeId);
             if (!result.ok()) {
                 sendResultError(state, result, 400, {password});
                 return;
             }
             sendJson(state, QJsonObject{{QStringLiteral("ok"), true},
                                         {QStringLiteral("group"), groupJson(created)}});
+            return;
+        }
+        if (method == QLatin1String("PUT") && path == QLatin1String("/api/groups")) {
+            QString error;
+            const QJsonObject body = parseBody(state, &error);
+            if (!error.isEmpty()) {
+                sendError(state, 400, error);
+                return;
+            }
+            const int requestedGroupId = body.value(QStringLiteral("groupId")).toInt();
+            const int requestedProgramTypeId =
+                body.value(QStringLiteral("programTypeId")).toInt();
+            if (requestedGroupId <= 0) {
+                sendError(state, 400, QStringLiteral("缺少 groupId 参数"));
+                return;
+            }
+            const std::uint32_t groupId =
+                static_cast<std::uint32_t>(requestedGroupId);
+            const std::uint32_t programTypeId =
+                requestedProgramTypeId > 0
+                    ? static_cast<std::uint32_t>(requestedProgramTypeId)
+                    : 0;
+            if (programTypeId == 0) {
+                sendError(state, 400, QStringLiteral("请选择程序类型"));
+                return;
+            }
+            std::string superAccount;
+            std::string superPassword;
+            if (!credentialsFor(state, &superAccount, &superPassword)) {
+                sendError(state, 401, QStringLiteral("请先登录"));
+                return;
+            }
+            const Result result = admin_.setGroupProgramType(
+                superAccount, superPassword, groupId, programTypeId);
+            if (!result.ok()) {
+                sendResultError(state, result, 400);
+                return;
+            }
+            sendJson(state, QJsonObject{
+                                {QStringLiteral("ok"), true},
+                                {QStringLiteral("groupId"),
+                                 static_cast<qint64>(groupId)},
+                                {QStringLiteral("programTypeId"),
+                                 static_cast<qint64>(programTypeId)}});
             return;
         }
         if (method == QLatin1String("DELETE") && path == QLatin1String("/api/groups")) {
@@ -408,6 +490,99 @@ private:
             }
             const Result result = admin_.deleteAdministrator(
                 superAccount, superPassword, account.toStdString());
+            if (!result.ok()) {
+                sendResultError(state, result, 400);
+                return;
+            }
+            sendJson(state, QJsonObject{{QStringLiteral("ok"), true}});
+            return;
+        }
+        if (method == QLatin1String("GET") &&
+            path == QLatin1String("/api/program-types")) {
+            std::string superAccount;
+            std::string superPassword;
+            if (!credentialsFor(state, &superAccount, &superPassword)) {
+                sendError(state, 401, QStringLiteral("请先登录"));
+                return;
+            }
+            std::vector<ProgramTypeInfo> programTypes;
+            const Result result = admin_.listProgramTypes(
+                superAccount, superPassword, &programTypes);
+            if (!result.ok()) {
+                sendResultError(state, result, 400);
+                return;
+            }
+            QJsonArray items;
+            for (const auto& programType : programTypes) {
+                items.append(programTypeJson(programType));
+            }
+            sendJson(state, QJsonObject{{QStringLiteral("ok"), true},
+                                        {QStringLiteral("programTypes"), items}});
+            return;
+        }
+        if (method == QLatin1String("POST") &&
+            path == QLatin1String("/api/program-types")) {
+            QString error;
+            const QJsonObject body = parseBody(state, &error);
+            if (!error.isEmpty()) {
+                sendError(state, 400, error);
+                return;
+            }
+            const QString name = body.value(QStringLiteral("name")).toString().trimmed();
+            if (name.isEmpty()) {
+                sendError(state, 400, QStringLiteral("程序类型名称不能为空"));
+                return;
+            }
+            QString attributes;
+            const QJsonValue attributesValue = body.value(QStringLiteral("attributes"));
+            if (attributesValue.isObject()) {
+                attributes = QString::fromUtf8(
+                    QJsonDocument(attributesValue.toObject()).toJson(QJsonDocument::Compact));
+            } else if (attributesValue.isString()) {
+                attributes = attributesValue.toString().trimmed();
+            } else if (!attributesValue.isUndefined() && !attributesValue.isNull()) {
+                sendError(state, 400, QStringLiteral("attributes 必须是字符串或对象"));
+                return;
+            }
+            const int requestedId = body.value(QStringLiteral("id")).toInt();
+            const std::uint32_t requestedProgramTypeId =
+                requestedId > 0 ? static_cast<std::uint32_t>(requestedId) : 0;
+            std::string superAccount;
+            std::string superPassword;
+            if (!credentialsFor(state, &superAccount, &superPassword)) {
+                sendError(state, 401, QStringLiteral("请先登录"));
+                return;
+            }
+            ProgramTypeInfo created;
+            const Result result = admin_.createProgramType(
+                superAccount, superPassword, name.toStdString(),
+                attributes.toStdString(), requestedProgramTypeId, &created);
+            if (!result.ok()) {
+                sendResultError(state, result, 400);
+                return;
+            }
+            sendJson(state, QJsonObject{
+                                {QStringLiteral("ok"), true},
+                                {QStringLiteral("programType"),
+                                 programTypeJson(created)}});
+            return;
+        }
+        if (method == QLatin1String("DELETE") &&
+            path == QLatin1String("/api/program-types")) {
+            const std::uint32_t id = static_cast<std::uint32_t>(
+                query.queryItemValue(QStringLiteral("id"), QUrl::FullyDecoded).toUInt());
+            if (id == 0) {
+                sendError(state, 400, QStringLiteral("缺少 id 参数"));
+                return;
+            }
+            std::string superAccount;
+            std::string superPassword;
+            if (!credentialsFor(state, &superAccount, &superPassword)) {
+                sendError(state, 401, QStringLiteral("请先登录"));
+                return;
+            }
+            const Result result = admin_.deleteProgramType(
+                superAccount, superPassword, id);
             if (!result.ok()) {
                 sendResultError(state, result, 400);
                 return;
@@ -455,6 +630,13 @@ private:
             const int requestedGroupId = body.value(QStringLiteral("groupId")).toInt();
             const std::uint32_t groupId =
                 requestedGroupId > 0 ? static_cast<std::uint32_t>(requestedGroupId) : 0;
+            const int requestedProgramTypeId =
+                body.value(QStringLiteral("programTypeId")).toInt();
+            const std::uint32_t programTypeId =
+                requestedProgramTypeId > 0
+                    ? static_cast<std::uint32_t>(requestedProgramTypeId)
+                    : 0;
+            const bool primary = body.value(QStringLiteral("primary")).toBool(false);
             if (account.isEmpty() || guid.isEmpty() || password.isEmpty() || groupId == 0) {
                 sendError(state, 400, QStringLiteral("账号、guid、密码和所属分组不能为空"));
                 return;
@@ -468,7 +650,8 @@ private:
             ClientAccountInfo created;
             const Result result = admin_.createClientAccount(
                 superAccount, superPassword, account.toStdString(), guid.toStdString(),
-                groupId, password.toStdString(), displayName.toStdString(), &created);
+                groupId, password.toStdString(), displayName.toStdString(), &created,
+                programTypeId, primary);
             if (!result.ok()) {
                 sendResultError(state, result, 400, {password});
                 return;
@@ -614,6 +797,37 @@ int main(int argc, char** argv) {
     const QCommandLineOption dbOption(
         QStringLiteral("db"), QStringLiteral("SQLite database path"), QStringLiteral("path"),
         envString("SHAREPANEL_ADMIN_DB", QStringLiteral("./admin-groups.sqlite3")));
+    const QCommandLineOption dbDriverOption(
+        QStringLiteral("db-driver"),
+        QStringLiteral("Group database driver: sqlite or postgres"),
+        QStringLiteral("driver"),
+        envString("SHAREPANEL_ADMIN_DB_DRIVER",
+                  envString("SHAREPANEL_DB_DRIVER", QStringLiteral("sqlite"))));
+    const QCommandLineOption pgHostOption(
+        QStringLiteral("pg-host"), QStringLiteral("PostgreSQL host"), QStringLiteral("host"),
+        envString("SHAREPANEL_PG_HOST", QStringLiteral("127.0.0.1")));
+    const QCommandLineOption pgPortOption(
+        QStringLiteral("pg-port"), QStringLiteral("PostgreSQL port"), QStringLiteral("port"),
+        QString::number(envPort("SHAREPANEL_PG_PORT", 5432)));
+    const QCommandLineOption pgDbOption(
+        QStringLiteral("pg-db"), QStringLiteral("PostgreSQL database name"), QStringLiteral("name"),
+        envString("SHAREPANEL_PG_DATABASE", QStringLiteral("sharepanel")));
+    const QCommandLineOption pgUserOption(
+        QStringLiteral("pg-user"), QStringLiteral("PostgreSQL user"), QStringLiteral("user"),
+        envString("SHAREPANEL_PG_USER", QStringLiteral("postgres")));
+    const QCommandLineOption pgSslModeOption(
+        QStringLiteral("pg-sslmode"), QStringLiteral("PostgreSQL sslmode"),
+        QStringLiteral("mode"),
+        envString("SHAREPANEL_PG_SSLMODE", QStringLiteral("prefer")));
+    const QCommandLineOption pgPoolSizeOption(
+        QStringLiteral("pg-pool-size"), QStringLiteral("PostgreSQL connection pool size"),
+        QStringLiteral("count"),
+        QString::number(envUInt("SHAREPANEL_PG_POOL_SIZE", 8)));
+    const QCommandLineOption pgConnectTimeoutOption(
+        QStringLiteral("pg-connect-timeout-ms"),
+        QStringLiteral("PostgreSQL connection timeout in milliseconds"),
+        QStringLiteral("ms"),
+        QString::number(envUInt("SHAREPANEL_PG_CONNECT_TIMEOUT_MS", 5000)));
     const QCommandLineOption hostOption(
         QStringLiteral("host"), QStringLiteral("HTTP bind address"), QStringLiteral("host"),
         envString("SHAREPANEL_ADMIN_HOST", QStringLiteral("127.0.0.1")));
@@ -625,6 +839,14 @@ int main(int argc, char** argv) {
         envString("SHAREPANEL_ADMIN_HTML",
                   QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("admin_console.html"))));
     parser.addOption(dbOption);
+    parser.addOption(dbDriverOption);
+    parser.addOption(pgHostOption);
+    parser.addOption(pgPortOption);
+    parser.addOption(pgDbOption);
+    parser.addOption(pgUserOption);
+    parser.addOption(pgSslModeOption);
+    parser.addOption(pgPoolSizeOption);
+    parser.addOption(pgConnectTimeoutOption);
     parser.addOption(hostOption);
     parser.addOption(portOption);
     parser.addOption(htmlOption);
@@ -644,6 +866,33 @@ int main(int argc, char** argv) {
     groupOptions.enabled = true;
     groupOptions.autoAssignGroupId = true;
     groupOptions.databasePath = databasePath.toStdString();
+    groupOptions.databaseDriver =
+        parser.value(dbDriverOption).trimmed().toLower().toStdString();
+    PostgresStoreOptions& pg = groupOptions.postgres;
+    pg.host = parser.value(pgHostOption).toStdString();
+    bool pgPortOk = false;
+    const uint pgPort = parser.value(pgPortOption).toUInt(&pgPortOk);
+    if (pgPortOk && pgPort > 0 && pgPort <= 65535) {
+        pg.port = static_cast<std::uint16_t>(pgPort);
+    }
+    pg.databaseName = parser.value(pgDbOption).toStdString();
+    pg.user = parser.value(pgUserOption).toStdString();
+    pg.password = envFirst({"SHAREPANEL_DB_PASSWORD",
+                            "SHAREPANEL_PG_PASSWORD",
+                            "PGPASSWORD"},
+                           QString::fromStdString(pg.password))
+                      .toStdString();
+    pg.sslMode = parser.value(pgSslModeOption).toStdString();
+    bool poolOk = false;
+    const uint poolSize = parser.value(pgPoolSizeOption).toUInt(&poolOk);
+    if (poolOk && poolSize > 0) {
+        pg.poolSize = poolSize;
+    }
+    bool timeoutOk = false;
+    const uint timeoutMs = parser.value(pgConnectTimeoutOption).toUInt(&timeoutOk);
+    if (timeoutOk && timeoutMs > 0) {
+        pg.connectTimeoutMs = timeoutMs;
+    }
 
     GroupAdminHandle admin;
     sdk::Result result = SharePanelSdk::openGroupDatabase(groupOptions, &admin);
@@ -665,7 +914,17 @@ int main(int argc, char** argv) {
     std::cout << "SharePanel super admin web console" << std::endl;
     std::cout << "listening on " << host.toStdString() << ":" << port << std::endl;
     std::cout << "open http://" << displayHost.toStdString() << ":" << port << "/" << std::endl;
-    std::cout << "database: " << databasePath.toStdString() << std::endl;
+    std::cout << "database: driver=" << groupOptions.databaseDriver << " path="
+              << databasePath.toStdString();
+    if (groupOptions.databaseDriver == "postgres" ||
+        groupOptions.databaseDriver == "postgresql" ||
+        groupOptions.databaseDriver == "pgsql" ||
+        groupOptions.databaseDriver == "psql" ||
+        groupOptions.databaseDriver == "qpsql") {
+        std::cout << " pg=" << pg.host << ":" << pg.port << "/" << pg.databaseName
+                  << " user=" << pg.user;
+    }
+    std::cout << std::endl;
 
     return app.exec();
 }

@@ -10,6 +10,8 @@ add_executable(SharePanelCoreTests
     send_queue_tests.cpp
     persistence_tests.cpp
     group_tests.cpp
+    group_shared_state_tests.cpp
+    group_auth_executor_tests.cpp
     file_transfer_tests.cpp
     network_protocol_tests.cpp
 )
@@ -32,6 +34,7 @@ target_link_libraries(SharePanelCoreTests
         SharePanelSdk
         Qt6::Core
         Qt6::Network
+        Qt6::Sql
 )
 
 add_test(NAME SharePanelCoreTests COMMAND SharePanelCoreTests)

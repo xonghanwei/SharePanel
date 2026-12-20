@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <utility>
@@ -516,6 +517,48 @@ quint16 optionPortAllowZero(QCommandLineParser& parser,
     return ok ? static_cast<quint16>(value) : fallback;
 }
 
+// Parses a value that the operator supplied explicitly.
+//
+// optionPort() replaces an invalid value with the default, which hides typos:
+// an explicit "--tcp-port 0" silently started the node on the default port
+// instead of being reported. Here an explicitly given value has to be valid,
+// otherwise the caller reports it and the process exits.
+bool optionPortStrict(QCommandLineParser& parser,
+                       const char* name,
+                       const char* envName,
+                       quint16 fallback,
+                       bool allowZero,
+                       quint16* out,
+                       QString* error) {
+    QString raw;
+    bool given = false;
+    if (parser.isSet(name)) {
+        raw = parser.value(name);
+        given = true;
+    } else {
+        raw = envOr(envName, {});
+        given = !raw.isEmpty();
+    }
+    if (!given || raw.isEmpty()) {
+        *out = fallback;
+        return true;
+    }
+    bool ok = false;
+    const auto value = raw.toUShort(&ok);
+    if (!ok) {
+        *error = QStringLiteral("--%1 is not a valid port: %2")
+                     .arg(QString::fromLatin1(name), raw);
+        return false;
+    }
+    if (value == 0 && !allowZero) {
+        *error = QStringLiteral("--%1 must not be zero")
+                     .arg(QString::fromLatin1(name));
+        return false;
+    }
+    *out = static_cast<quint16>(value);
+    return true;
+}
+
 std::uint32_t optionUInt(QCommandLineParser& parser,
                          const char* name,
                          const char* envName,
@@ -526,6 +569,58 @@ std::uint32_t optionUInt(QCommandLineParser& parser,
     bool ok = false;
     const auto value = parser.value(name).toULong(&ok);
     return ok ? static_cast<std::uint32_t>(value) : fallback;
+}
+
+QString envFirst(std::initializer_list<const char*> names, const QString& fallback) {
+    for (const char* name : names) {
+        const QByteArray value = qgetenv(name);
+        if (!value.isEmpty()) {
+            return QString::fromUtf8(value);
+        }
+    }
+    return fallback;
+}
+
+bool applyGroupDatabaseOptions(QCommandLineParser& parser,
+                               const QString& dbPath,
+                               GroupServerOptions* options) {
+    if (!options) {
+        return false;
+    }
+    options->enabled = true;
+    options->databasePath = toStd(dbPath);
+    const QString driver = optionValue(parser, "db-driver", "SHAREPANEL_DB_DRIVER",
+                                       QStringLiteral("sqlite"));
+    options->databaseDriver = toStd(driver.trimmed().toLower());
+    PostgresStoreOptions& pg = options->postgres;
+    pg.host = toStd(optionValue(parser, "pg-host", "SHAREPANEL_PG_HOST",
+                                QString::fromStdString(pg.host)));
+    const QString portText = optionValue(parser, "pg-port", "SHAREPANEL_PG_PORT",
+                                         QString::number(pg.port));
+    bool portOk = false;
+    const uint portValue = portText.toUInt(&portOk);
+    if (!portOk || portValue == 0 || portValue > 65535) {
+        qCritical().noquote()
+            << "--pg-port is not a valid port:" << portText;
+        return false;
+    }
+    pg.port = static_cast<std::uint16_t>(portValue);
+    pg.databaseName = toStd(optionValue(parser, "pg-db", "SHAREPANEL_PG_DATABASE",
+                                        QString::fromStdString(pg.databaseName)));
+    pg.user = toStd(optionValue(parser, "pg-user", "SHAREPANEL_PG_USER",
+                                QString::fromStdString(pg.user.empty() ? "postgres" : pg.user)));
+    pg.password = toStd(envFirst({"SHAREPANEL_DB_PASSWORD",
+                                  "SHAREPANEL_PG_PASSWORD",
+                                  "PGPASSWORD"},
+                                 QString::fromStdString(pg.password)));
+    pg.sslMode = toStd(optionValue(parser, "pg-sslmode", "SHAREPANEL_PG_SSLMODE",
+                                   QString::fromStdString(pg.sslMode)));
+    pg.poolSize = optionUInt(parser, "pg-pool-size", "SHAREPANEL_PG_POOL_SIZE",
+                             pg.poolSize);
+    pg.connectTimeoutMs = optionUInt(parser, "pg-connect-timeout-ms",
+                                     "SHAREPANEL_PG_CONNECT_TIMEOUT_MS",
+                                     pg.connectTimeoutMs);
+    return true;
 }
 
 QString dataDirectory() {
@@ -650,6 +745,30 @@ void configureParser(QCommandLineParser* parser) {
         QCommandLineOption(QStringList() << QStringLiteral("web-upstream-port"),
                            QStringLiteral("HTTP proxy upstream Web gateway port"),
                            QStringLiteral("port"), QStringLiteral("19080")),
+        QCommandLineOption(QStringList() << QStringLiteral("db-driver"),
+                           QStringLiteral("Group database driver: sqlite or postgres"),
+                           QStringLiteral("driver"), QStringLiteral("sqlite")),
+        QCommandLineOption(QStringList() << QStringLiteral("pg-host"),
+                           QStringLiteral("PostgreSQL host"),
+                           QStringLiteral("host")),
+        QCommandLineOption(QStringList() << QStringLiteral("pg-port"),
+                           QStringLiteral("PostgreSQL port"),
+                           QStringLiteral("port"), QStringLiteral("5432")),
+        QCommandLineOption(QStringList() << QStringLiteral("pg-db"),
+                           QStringLiteral("PostgreSQL database name"),
+                           QStringLiteral("name")),
+        QCommandLineOption(QStringList() << QStringLiteral("pg-user"),
+                           QStringLiteral("PostgreSQL user"),
+                           QStringLiteral("user")),
+        QCommandLineOption(QStringList() << QStringLiteral("pg-sslmode"),
+                           QStringLiteral("PostgreSQL sslmode (disable, allow, prefer, require, verify-ca, verify-full)"),
+                           QStringLiteral("mode")),
+        QCommandLineOption(QStringList() << QStringLiteral("pg-pool-size"),
+                           QStringLiteral("PostgreSQL connection pool size"),
+                           QStringLiteral("count")),
+        QCommandLineOption(QStringList() << QStringLiteral("pg-connect-timeout-ms"),
+                           QStringLiteral("PostgreSQL connection timeout in milliseconds"),
+                           QStringLiteral("ms")),
     });
 }
 
@@ -850,8 +969,9 @@ bool prepareClientLogin(QCommandLineParser& parser,
         dataDirectory() + QStringLiteral("/sharepanel_groups.sqlite3"));
 
     GroupServerOptions adminOptions;
-    adminOptions.enabled = true;
-    adminOptions.databasePath = toStd(dbPath);
+    if (!applyGroupDatabaseOptions(parser, dbPath, &adminOptions)) {
+        return 2;
+    }
     GroupAdminHandle admin;
     auto result = SharePanelSdk::openGroupDatabase(adminOptions, &admin);
     if (!result.ok()) {
@@ -1011,8 +1131,13 @@ int runClientFileOp(QCoreApplication& app, QCommandLineParser& parser) {
 
     const QString host = optionValue(parser, "host", "SHAREPANEL_HOST",
                                      QStringLiteral("127.0.0.1"));
-    const quint16 tcpPort = optionPort(parser, "tcp-port",
-                                       "SHAREPANEL_TCP_PORT", 19020);
+    quint16 tcpPort = 0;
+    QString tcpPortError;
+    if (!optionPortStrict(parser, "tcp-port", "SHAREPANEL_TCP_PORT", 19020,
+                          /*allowZero=*/false, &tcpPort, &tcpPortError)) {
+        qCritical().noquote() << tcpPortError;
+        return 2;
+    }
     const QString account = optionValue(parser, "group-account",
                                         "SHAREPANEL_GROUP",
                                         QStringLiteral("admin1"));
@@ -1251,12 +1376,23 @@ int runServer(QCoreApplication& app, QCommandLineParser& parser) {
     const QString groupName = optionValue(parser, "group-name",
                                           "SHAREPANEL_GROUP_NAME",
                                           QStringLiteral("SharePanel Bridge"));
-    const quint16 tcpPort = optionPort(parser, "tcp-port",
-                                       "SHAREPANEL_TCP_PORT", 19020);
-    const quint16 udpPort = optionPort(parser, "udp-port",
-                                       "SHAREPANEL_UDP_PORT", 0);
-    const quint16 wsPort = optionPort(parser, "ws-port",
-                                      "SHAREPANEL_WS_PORT", 0);
+    quint16 tcpPort = 0;
+    QString tcpPortError;
+    if (!optionPortStrict(parser, "tcp-port", "SHAREPANEL_TCP_PORT", 19020,
+                          /*allowZero=*/false, &tcpPort, &tcpPortError)) {
+        qCritical().noquote() << tcpPortError;
+        return 2;
+    }
+    quint16 udpPort = 0;
+    quint16 wsPort = 0;
+    QString portError;
+    if (!optionPortStrict(parser, "udp-port", "SHAREPANEL_UDP_PORT", 0,
+                          /*allowZero=*/true, &udpPort, &portError) ||
+        !optionPortStrict(parser, "ws-port", "SHAREPANEL_WS_PORT", 0,
+                          /*allowZero=*/true, &wsPort, &portError)) {
+        qCritical().noquote() << portError;
+        return 2;
+    }
     const QString broker = optionValue(parser, "broker",
                                        "SHAREPANEL_MQTT_BROKER", {});
     const QString mqttTopic = optionValue(parser, "mqtt-topic",
@@ -1267,8 +1403,9 @@ int runServer(QCoreApplication& app, QCommandLineParser& parser) {
                                               mqttTopic);
 
     GroupServerOptions groupOptions;
-    groupOptions.enabled = true;
-    groupOptions.databasePath = toStd(dbPath);
+    if (!applyGroupDatabaseOptions(parser, dbPath, &groupOptions)) {
+        return 2;
+    }
 
     GroupAdminHandle admin;
     auto result = SharePanelSdk::openGroupDatabase(groupOptions, &admin);
@@ -1352,8 +1489,13 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
 
     QString host = optionValue(parser, "host", "SHAREPANEL_HOST",
                                 QStringLiteral("127.0.0.1"));
-    const quint16 tcpPort = optionPort(parser, "tcp-port",
-                                       "SHAREPANEL_TCP_PORT", 19020);
+    quint16 tcpPort = 0;
+    QString tcpPortError;
+    if (!optionPortStrict(parser, "tcp-port", "SHAREPANEL_TCP_PORT", 19020,
+                          /*allowZero=*/false, &tcpPort, &tcpPortError)) {
+        qCritical().noquote() << tcpPortError;
+        return 2;
+    }
     const QString defaultDir = dataDirectory();
     const QString account = optionValue(parser, "group-account",
                                         "SHAREPANEL_GROUP",
@@ -1470,11 +1612,17 @@ int runClient(QCoreApplication& app, QCommandLineParser& parser) {
                 ? host
                 : optionValue(parser, "web-upstream-host",
                               "SHAREPANEL_WEB_UPSTREAM_HOST", host);
-        const quint16 upstreamPort =
-            savedServerPort != 0
-                ? savedServerPort
-                : optionPort(parser, "web-upstream-port",
-                             "SHAREPANEL_WEB_UPSTREAM_PORT", 19080);
+        quint16 upstreamPort = savedServerPort;
+        if (upstreamPort == 0) {
+            QString upstreamError;
+            if (!optionPortStrict(parser, "web-upstream-port",
+                                  "SHAREPANEL_WEB_UPSTREAM_PORT", 19080,
+                                  /*allowZero=*/false, &upstreamPort,
+                                  &upstreamError)) {
+                qCritical().noquote() << upstreamError;
+                return 2;
+            }
+        }
         if (webProxyPort == upstreamPort && isLocalUpstreamHost(upstreamHost)) {
             qInfo().noquote() << "web proxy skipped to avoid local port conflict"
                               << "port=" << webProxyPort

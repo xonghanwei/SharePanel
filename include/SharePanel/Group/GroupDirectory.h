@@ -3,136 +3,149 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
-#include <QSqlDatabase>
-#include <QString>
-
+#include "SharePanel/Group/GroupStoreOptions.h"
 #include "SharePanel/Group/GroupTypes.h"
 
 namespace sc {
 
-class GroupDirectory final {
+// Abstract database interface for group/account persistence. The active
+// backend is selected through GroupStoreOptions and opened through
+// GroupDirectory::open(), which delegates to GroupDatabaseRegistry.
+class GroupDirectory {
 public:
-    static std::shared_ptr<GroupDirectory> open(const std::string& path,
-                                                std::string* error = nullptr);
-    ~GroupDirectory();
+    virtual ~GroupDirectory() = default;
 
     GroupDirectory(const GroupDirectory&) = delete;
     GroupDirectory& operator=(const GroupDirectory&) = delete;
 
-    bool verifySuperAdmin(const std::string& account,
-                          const std::string& password,
-                          std::string* error = nullptr) const;
+    // Backwards compatible SQLite entry point.
+    static std::shared_ptr<GroupDirectory> open(const std::string& path,
+                                                std::string* error = nullptr);
 
-    bool createGroup(const std::string& superAdminAccount,
-                     const std::string& superAdminPassword,
-                     const std::string& account,
-                     const std::string& password,
-                     const std::string& displayName,
-                     std::uint32_t requestedGroupId,
-                     GroupInfo* out,
-                     std::string* error);
-    bool createGroup(const std::string& account,
-                     const std::string& password,
-                     const std::string& displayName,
-                     std::uint32_t requestedGroupId,
-                     GroupInfo* out,
-                     std::string* error);
-    bool deleteAdministrator(const std::string& superAdminAccount,
+    // Driver-based entry point supporting SQLite, PostgreSQL and future
+    // backends registered in GroupDatabaseRegistry.
+    static std::shared_ptr<GroupDirectory> open(const GroupStoreOptions& options,
+                                                std::string* error = nullptr);
+
+    virtual bool verifySuperAdmin(const std::string& account,
+                                  const std::string& password,
+                                  std::string* error = nullptr) const = 0;
+
+    virtual bool createGroup(const std::string& superAdminAccount,
                              const std::string& superAdminPassword,
                              const std::string& account,
-                             std::string* error = nullptr);
-    bool listAdministrators(const std::string& superAdminAccount,
-                            const std::string& superAdminPassword,
-                            std::vector<AdministratorInfo>* out,
-                            std::string* error = nullptr) const;
-    bool createClientAccount(const std::string& superAdminAccount,
-                             const std::string& superAdminPassword,
-                             const std::string& account,
-                             const std::string& guid,
-                             std::uint32_t groupId,
                              const std::string& password,
                              const std::string& displayName,
-                             ClientAccountInfo* out,
-                             std::string* error);
-    bool listClientAccounts(const std::string& superAdminAccount,
-                            const std::string& superAdminPassword,
-                            std::uint32_t groupId,
-                            std::vector<ClientAccountInfo>* out,
-                            std::string* error) const;
-    bool deleteClientAccount(const std::string& superAdminAccount,
-                             const std::string& superAdminPassword,
-                             std::uint32_t groupId,
-                             const std::string& account,
-                             std::string* error);
-    bool changeSuperAdminPassword(const std::string& account,
-                                  const std::string& currentPassword,
-                                  const std::string& newPassword,
-                                  std::string* error = nullptr);
+                             std::uint32_t requestedGroupId,
+                             GroupInfo* out,
+                             std::string* error,
+                             std::uint32_t programTypeId = 0) = 0;
+    virtual bool createGroup(const std::string& account,
+                             const std::string& password,
+                             const std::string& displayName,
+                             std::uint32_t requestedGroupId,
+                             GroupInfo* out,
+                             std::string* error) = 0;
+    virtual bool setGroupProgramType(const std::string& superAdminAccount,
+                                     const std::string& superAdminPassword,
+                                     std::uint32_t groupId,
+                                     std::uint32_t programTypeId,
+                                     std::string* error) = 0;
+    virtual bool deleteAdministrator(const std::string& superAdminAccount,
+                                     const std::string& superAdminPassword,
+                                     const std::string& account,
+                                     std::string* error = nullptr) = 0;
+    virtual bool listAdministrators(const std::string& superAdminAccount,
+                                    const std::string& superAdminPassword,
+                                    std::vector<AdministratorInfo>* out,
+                                    std::string* error = nullptr) const = 0;
+    virtual bool createClientAccount(const std::string& superAdminAccount,
+                                     const std::string& superAdminPassword,
+                                     const std::string& account,
+                                     const std::string& guid,
+                                     std::uint32_t groupId,
+                                     const std::string& password,
+                                     const std::string& displayName,
+                                     ClientAccountInfo* out,
+                                     std::string* error,
+                                     std::uint32_t programTypeId = 0,
+                                     bool primary = false) = 0;
+    virtual bool listClientAccounts(const std::string& superAdminAccount,
+                                    const std::string& superAdminPassword,
+                                    std::uint32_t groupId,
+                                    std::vector<ClientAccountInfo>* out,
+                                    std::string* error) const = 0;
+    virtual bool deleteClientAccount(const std::string& superAdminAccount,
+                                     const std::string& superAdminPassword,
+                                     std::uint32_t groupId,
+                                     const std::string& account,
+                                     std::string* error) = 0;
+    virtual bool createProgramType(const std::string& superAdminAccount,
+                                   const std::string& superAdminPassword,
+                                   const std::string& name,
+                                   const std::string& attributes,
+                                   std::uint32_t requestedId,
+                                   ProgramTypeInfo* out,
+                                   std::string* error) = 0;
+    virtual bool listProgramTypes(const std::string& superAdminAccount,
+                                  const std::string& superAdminPassword,
+                                  std::vector<ProgramTypeInfo>* out,
+                                  std::string* error) const = 0;
+    virtual bool deleteProgramType(const std::string& superAdminAccount,
+                                   const std::string& superAdminPassword,
+                                   std::uint32_t id,
+                                   std::string* error) = 0;
+    virtual bool changeSuperAdminPassword(const std::string& account,
+                                          const std::string& currentPassword,
+                                          const std::string& newPassword,
+                                          std::string* error = nullptr) = 0;
 
-    bool authenticate(const std::string& account,
-                      const std::string& password,
-                      const std::string& guid,
-                      const std::string& name,
-                      const GroupRoute& route,
-                      GroupPeerInfo* out,
-                      std::string* error);
+    virtual bool authenticate(const std::string& account,
+                              const std::string& password,
+                              const std::string& guid,
+                              const std::string& name,
+                              const GroupRoute& route,
+                              GroupPeerInfo* out,
+                              std::string* error) = 0;
 
-    bool verifyClientCredentials(const std::string& account,
-                                 const std::string& password,
-                                 const std::string& guid,
-                                 std::uint32_t* groupId,
-                                 std::string* displayName,
-                                 std::string* error) const;
+    virtual bool verifyClientCredentials(const std::string& account,
+                                         const std::string& password,
+                                         const std::string& guid,
+                                         std::uint32_t* groupId,
+                                         std::string* displayName,
+                                         std::string* error) const = 0;
 
-    bool findPeerByGuid(const std::string& guid,
-                        GroupPeerInfo* out,
-                        std::string* error) const;
+    virtual bool findPeerByGuid(const std::string& guid,
+                                GroupPeerInfo* out,
+                                std::string* error) const = 0;
 
-    bool listPeers(std::uint32_t groupId,
-                   const std::string& excludeGuid,
-                   std::vector<GroupPeerInfo>* out,
-                   std::string* error) const;
+    virtual bool listPeers(std::uint32_t groupId,
+                           const std::string& excludeGuid,
+                           std::vector<GroupPeerInfo>* out,
+                           std::string* error) const = 0;
 
-    bool resolveTarget(std::uint32_t requesterGroupId,
-                       const std::string& targetGuid,
-                       GroupPeerInfo* out,
-                       std::string* error) const;
+    virtual bool resolveTarget(std::uint32_t requesterGroupId,
+                               const std::string& targetGuid,
+                               GroupPeerInfo* out,
+                               std::string* error) const = 0;
 
-    bool unregister(const std::string& guid, std::string* error = nullptr);
+    virtual bool unregister(const std::string& guid,
+                            std::string* error = nullptr) = 0;
 
-    std::vector<GroupInfo> groups() const;
+    virtual std::vector<GroupInfo> groups() const = 0;
 
-    std::size_t groupCount() const { return groupCount_.load(); }
-    std::size_t peerCount() const { return peerCount_.load(); }
-    std::uint64_t authSuccesses() const { return authSuccesses_.load(); }
-    std::uint64_t authFailures() const { return authFailures_.load(); }
-    std::uint64_t adminAuthSuccesses() const { return adminAuthSuccesses_.load(); }
-    std::uint64_t adminAuthFailures() const { return adminAuthFailures_.load(); }
+    virtual std::size_t groupCount() const = 0;
+    virtual std::size_t peerCount() const = 0;
+    virtual std::uint64_t authSuccesses() const = 0;
+    virtual std::uint64_t authFailures() const = 0;
+    virtual std::uint64_t adminAuthSuccesses() const = 0;
+    virtual std::uint64_t adminAuthFailures() const = 0;
 
-private:
-    explicit GroupDirectory(const QString& connectionName);
-
-    bool verifySuperAdminLocked(const std::string& account,
-                                const std::string& password,
-                                std::string* error) const;
-    bool allocateGroupIdLocked(QSqlQuery* query,
-                               std::uint32_t requestedGroupId,
-                               std::uint32_t* out,
-                               std::string* error) const;
-
-    mutable std::mutex mutex_;
-    QSqlDatabase db_;
-    QString connectionName_;
-    mutable std::atomic<std::size_t> groupCount_{0};
-    mutable std::atomic<std::size_t> peerCount_{0};
-    mutable std::atomic<std::uint64_t> authSuccesses_{0};
-    mutable std::atomic<std::uint64_t> authFailures_{0};
-    mutable std::atomic<std::uint64_t> adminAuthSuccesses_{0};
-    mutable std::atomic<std::uint64_t> adminAuthFailures_{0};
+protected:
+    GroupDirectory() = default;
 };
 
 } // namespace sc

@@ -3,3 +3,17 @@ build-*/
 .vs/
 .idea/
 *.user
+
+# Deployment staging directory: the Qt runtime and the built executables.
+bin/
+
+# Local development configuration; it carries the database password.
+config/*.env
+
+# Runtime data of the group database and the file transfer roots.
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3.backup-*
+rootfile/
+web-peer-root/

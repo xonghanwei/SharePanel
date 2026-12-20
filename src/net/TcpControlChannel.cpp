@@ -163,6 +163,7 @@ public:
     TcpErrorHandler errorHandler;
     bool heartbeatReplyEnabled = true;
     QByteArray heartbeatReplySuffix = QByteArray("!!");
+    TcpDisconnectHandler disconnectHandler;
 
     void reportError(const QString& message) {
         if (errorHandler) {
@@ -252,6 +253,9 @@ public:
         const quint64 id = socketIds.take(socket);
         if (id != 0) {
             sockets.remove(id);
+            if (disconnectHandler) {
+                disconnectHandler(id);
+            }
         }
         buffers.remove(socket);
         pendingWrites.remove(socket);
@@ -412,6 +416,10 @@ void TcpServerChannel::setDataHandler(TcpDataHandler handler) {
 
 void TcpServerChannel::setErrorHandler(TcpErrorHandler handler) {
     d_->errorHandler = std::move(handler);
+}
+
+void TcpServerChannel::setDisconnectHandler(TcpDisconnectHandler handler) {
+    d_->disconnectHandler = std::move(handler);
 }
 
 void TcpServerChannel::setHeartbeatReplyEnabled(bool enabled) {
