@@ -4404,7 +4404,7 @@ state->removeSessionByConnection(sc::GroupTransport::Tcp, connectionId);
 
 分组服务器（= 中间服务器）的主备切换、浮动地址、租约仲裁与客户端双通道方案，**不在本仓库**：
 
-- 权威设计：`SHarePanelServer/docs/INTERMEDIATE_SERVER_DESIGN.md` 第 11 章；
+- 权威设计：`SHarePanelServer/docs/INTERMEDIATE_SERVER_DESIGN.md` 第 11 章（2026-12-20 决定暂缓实施，设计记录保留）；
 - 客户端侧契约：`SHarePanelClient/docs/SDK_USAGE.md` 第 6.20 节。
 
 本仓库是这两个工程的拆分来源，只提供它们共用的底层能力（分组存储、共享状态、鉴权执行器）。
