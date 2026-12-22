@@ -160,6 +160,7 @@ public:
     std::size_t slowClientDisconnects = 0;
     bool flushScheduled = false;
     TcpDataHandler dataHandler;
+    TcpDataHandler dataObserver;
     TcpErrorHandler errorHandler;
     bool heartbeatReplyEnabled = true;
     QByteArray heartbeatReplySuffix = QByteArray("!!");
@@ -242,6 +243,9 @@ public:
             }
             if (payload.startsWith(kTcpHeartbeatReplyMagic)) {
                 continue;
+            }
+            if (dataObserver) {
+                dataObserver(id, payload);
             }
             if (dataHandler) {
                 dataHandler(id, payload);
@@ -412,6 +416,10 @@ void TcpServerChannel::close() {
 
 void TcpServerChannel::setDataHandler(TcpDataHandler handler) {
     d_->dataHandler = std::move(handler);
+}
+
+void TcpServerChannel::setDataObserver(TcpDataHandler handler) {
+    d_->dataObserver = std::move(handler);
 }
 
 void TcpServerChannel::setErrorHandler(TcpErrorHandler handler) {

@@ -2063,3 +2063,20 @@ server stored files=0
 
 10. **长时运行建议**  
    生产环境应持续观察 `metrics().dropped`、`TcpServerStats::slowClientDisconnects` 与 `pendingWriteBytes`；这些指标异常通常意味着客户端处理速度不足或网络背压。
+
+## 6.21 分组角色与转发规则
+
+- 上层服务端维护**按分组**的角色表：`roles(group_id, role_id, name, created_us)`，`role_id` 在分组内唯一；每个新分组自动创建默认角色 `role_id=1, name=default`。
+- 客户端账号通过 `client_accounts.role_id` 绑定角色；角色由管理员绑定，客户端不能在鉴权请求中自报角色。
+- 角色名为“管理端”的角色是单例角色：同一分组最多绑定一个客户端账号；创建第二个时服务端返回错误。该规则按角色名判断，不依赖固定 `role_id`。
+- 分组服务器账号使用独立绑定表 `group_servers(group_id, account, guid, enabled, created_us)`；账号密码仍保存在 `client_accounts`，业务角色“管理端 / 终端”保持不变。
+- 管理端角色客户端鉴权成功且账号/GUID 命中 `group_servers` 绑定，并在鉴权请求中提供 `clientHost` / `clientPort` / `dispatchToken` 时，上层服务器会把该连接注册为本分组的分组服务器，后续跨组消息由该连接转发。
+- 鉴权成功后，服务端在 `group.auth.resp` 中返回 `clientRoleId` 与 `clientRoleName`；客户端 `GroupClientState` 暴露 `roleId` / `roleName`。
+- `group.auth.resp`、`group.list.resp` 与中间层 `group.join.resp` / `group.list.resp` 均携带 `primary`、`roleId`、`roleName`。
+- 转发规则抽象位于 `SharePanel/Forward/ForwardingRule.h`：
+  - `IForwardingRule` 定义规则；
+  - 所有规则统一返回 `ForwardingRuleResult`：裁决只取 `Pass` / `Resolve` / `Reject`，分别通过 `pass()` / `resolve()` / `reject()` 构造，不允许各规则自定义返回格式；
+  - `ForwardingRuleSet` 是规则链：按注册顺序逐条评估，可通过 `select({0,2})` 等接口启用任意子集（如 1,2 / 1,3 / 2,3）；`Pass` 继续下一条，`Resolve` 产生路由且后执行的覆盖先执行的，`Reject` 立即拒绝整链；
+  - `GuidGroupForwardingRule` 是第一个规则对象，复现原有的“按目标 `guid` + 当前 `groupId` 本地投递，找不到则上行”的行为；
+  - `GroupForwardingRule` 用于上层服务器按目标 `groupId` 解析组服务器连接。
+- exchange selector 新增 `role_id:<id>` 与 `role_name:<名称>`；上层服务器校验 selector，中间服务器据此选择本组目标成员。

@@ -120,6 +120,9 @@ public:
     void close() override;
 
     void setDataHandler(TcpDataHandler handler) override;
+    // Non-overriding tap: observes every inbound payload in addition to the
+    // installed dataHandler (used to keep protocol handling intact).
+    void setDataObserver(TcpDataHandler handler);
     void setErrorHandler(TcpErrorHandler handler) override;
 
     // Invoked on the server thread when a client connection is closed. The

@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <set>
+#include <utility>
 
 #include <QByteArray>
 #include <QCryptographicHash>
@@ -205,6 +206,9 @@ bool groupPeerFromQuery(const QSqlQuery& query, GroupPeerInfo* out) {
         static_cast<std::uint64_t>(query.value("tcp_connection_id").toULongLong());
     peer.online = query.value("online").toInt() != 0;
     peer.lastSeenUs = static_cast<std::uint64_t>(query.value("last_seen_us").toULongLong());
+    peer.primary = query.value("is_primary").toInt() != 0;
+    peer.roleId = query.value("role_id").toUInt();
+    peer.roleName = query.value("role_name").toString().toStdString();
     *out = peer;
     return true;
 }
@@ -311,7 +315,8 @@ bool QSqlGroupDirectory::finishOpen(const GroupStoreOptions& options,
     } else {
         QSqlQuery check(db);
         const char* tables[] = {"administrators", "groups", "peers",
-                                "client_accounts", "program_types"};
+                                "client_accounts", "program_types",
+                                "group_servers"};
         for (const char* table : tables) {
             if (!check.exec(QStringLiteral("SELECT 1 FROM %1 LIMIT 0")
                                 .arg(QString::fromLatin1(table)))) {
@@ -550,6 +555,18 @@ bool QSqlGroupDirectory::createGroup(const std::string& superAdminAccount,
         setSqlError(error, query.lastError());
         return false;
     }
+    query.prepare(
+        "INSERT INTO roles(group_id, role_id, name, created_us) "
+        "VALUES(?, ?, ?, ?)");
+    query.addBindValue(groupId);
+    query.addBindValue(static_cast<int>(kDefaultGroupRoleId));
+    query.addBindValue(QString::fromStdString(kDefaultGroupRoleName));
+    query.addBindValue(now);
+    if (!query.exec()) {
+        db.rollback();
+        setSqlError(error, query.lastError());
+        return false;
+    }
     if (!db.commit()) {
         setSqlError(error, db.lastError());
         return false;
@@ -781,7 +798,8 @@ bool QSqlGroupDirectory::createClientAccount(
     ClientAccountInfo* out,
     std::string* error,
     std::uint32_t programTypeId,
-    bool primary) {
+    bool primary,
+    std::uint32_t roleId) {
     auto connection = acquireConnection(error);
     if (!connection) {
         return false;
@@ -833,6 +851,40 @@ bool QSqlGroupDirectory::createClientAccount(
         return false;
     }
 
+    if (roleId == 0) {
+        roleId = kDefaultGroupRoleId;
+    }
+    query.prepare("SELECT name FROM roles WHERE group_id = ? AND role_id = ?");
+    query.addBindValue(groupId);
+    query.addBindValue(roleId);
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (!query.next()) {
+        setError(error, "role not found in group");
+        return false;
+    }
+    const std::string roleName = query.value("name").toString().toStdString();
+
+    if (roleName == kManagementRoleName) {
+        query.prepare(
+            "SELECT a.account FROM client_accounts a "
+            "JOIN roles r ON r.group_id = a.group_id AND r.role_id = a.role_id "
+            "WHERE a.group_id = ? AND r.name = ? LIMIT 1");
+        query.addBindValue(groupId);
+        query.addBindValue(QString::fromUtf8(kManagementRoleName));
+        if (!query.exec()) {
+            setSqlError(error, query.lastError());
+            return false;
+        }
+        if (query.next()) {
+            setError(error, "group already has a management client account: " +
+                                query.value("account").toString().toStdString());
+            return false;
+        }
+    }
+
     if (primary) {
         query.prepare(
             "SELECT account FROM client_accounts "
@@ -880,8 +932,8 @@ bool QSqlGroupDirectory::createClientAccount(
     query.prepare(
         "INSERT INTO client_accounts(account, guid, group_id, display_name, "
         "password_salt, password_hash, iterations, enabled, created_us, "
-        "program_type_id, group_role) "
-        "VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)");
+        "program_type_id, group_role, role_id) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)");
     query.addBindValue(QString::fromStdString(account));
     query.addBindValue(QString::fromStdString(guid));
     query.addBindValue(groupId);
@@ -892,6 +944,7 @@ bool QSqlGroupDirectory::createClientAccount(
     query.addBindValue(static_cast<qulonglong>(nowUs()));
     query.addBindValue(programTypeId);
     query.addBindValue(primary ? 1 : 0);
+    query.addBindValue(roleId);
     if (!query.exec()) {
         const QSqlError sqlError = query.lastError();
         if (isUniqueViolation(sqlError)) {
@@ -921,6 +974,8 @@ bool QSqlGroupDirectory::createClientAccount(
         out->enabled = true;
         out->programTypeId = programTypeId;
         out->primary = primary;
+        out->roleId = roleId;
+        out->roleName = roleName;
     }
     return true;
 }
@@ -945,9 +1000,11 @@ bool QSqlGroupDirectory::listClientAccounts(const std::string& superAdminAccount
     out->clear();
     QSqlQuery query(db);
     query.prepare(
-        "SELECT account, guid, group_id, display_name, enabled, "
-        "program_type_id, group_role "
-        "FROM client_accounts WHERE group_id = ? ORDER BY account");
+        "SELECT ca.account, ca.guid, ca.group_id, ca.display_name, ca.enabled, "
+        "ca.program_type_id, ca.group_role, ca.role_id, r.name AS role_name "
+        "FROM client_accounts ca "
+        "JOIN roles r ON r.group_id = ca.group_id AND r.role_id = ca.role_id "
+        "WHERE ca.group_id = ? ORDER BY ca.account");
     query.addBindValue(groupId);
     if (!query.exec()) {
         setSqlError(error, query.lastError());
@@ -962,6 +1019,8 @@ bool QSqlGroupDirectory::listClientAccounts(const std::string& superAdminAccount
         info.enabled = query.value("enabled").toInt() != 0;
         info.programTypeId = query.value("program_type_id").toUInt();
         info.primary = query.value("group_role").toInt() == 1;
+        info.roleId = query.value("role_id").toUInt();
+        info.roleName = query.value("role_name").toString().toStdString();
         out->push_back(std::move(info));
     }
     return true;
@@ -1171,6 +1230,305 @@ bool QSqlGroupDirectory::deleteProgramType(const std::string& superAdminAccount,
     return true;
 }
 
+bool QSqlGroupDirectory::createRole(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    std::uint32_t groupId,
+    std::uint32_t roleId,
+    const std::string& name,
+    GroupRoleInfo* out,
+    std::string* error) {
+    auto connection = acquireConnection(error);
+    if (!connection) {
+        return false;
+    }
+    QSqlDatabase& db = connection->database();
+    if (!verifySuperAdminLocked(db, superAdminAccount, superAdminPassword, error)) {
+        return false;
+    }
+    if (groupId == 0 || roleId == 0 || name.empty()) {
+        setError(error, "group id, role id and role name are required");
+        return false;
+    }
+
+    QSqlQuery query(db);
+    query.prepare("SELECT 1 FROM groups WHERE group_id = ?");
+    query.addBindValue(groupId);
+    if (!query.exec() || !query.next()) {
+        setError(error, "group not found");
+        return false;
+    }
+    query.prepare(
+        "SELECT 1 FROM roles WHERE group_id = ? AND (role_id = ? OR name = ?)");
+    query.addBindValue(groupId);
+    query.addBindValue(roleId);
+    query.addBindValue(QString::fromStdString(name));
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (query.next()) {
+        setError(error, "role id or role name already exists in group");
+        return false;
+    }
+
+    const auto now = static_cast<qulonglong>(nowUs());
+    query.prepare(
+        "INSERT INTO roles(group_id, role_id, name, created_us) "
+        "VALUES(?, ?, ?, ?)");
+    query.addBindValue(groupId);
+    query.addBindValue(roleId);
+    query.addBindValue(QString::fromStdString(name));
+    query.addBindValue(now);
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (out) {
+        out->groupId = groupId;
+        out->roleId = roleId;
+        out->name = name;
+        out->createdUs = static_cast<std::uint64_t>(now);
+    }
+    return true;
+}
+
+bool QSqlGroupDirectory::listRoles(const std::string& superAdminAccount,
+                                   const std::string& superAdminPassword,
+                                   std::uint32_t groupId,
+                                   std::vector<GroupRoleInfo>* out,
+                                   std::string* error) const {
+    if (!out) {
+        setError(error, "out must not be null");
+        return false;
+    }
+    auto connection = acquireConnection(error);
+    if (!connection) {
+        return false;
+    }
+    QSqlDatabase& db = connection->database();
+    if (!verifySuperAdminLocked(db, superAdminAccount, superAdminPassword, error)) {
+        return false;
+    }
+    out->clear();
+    QSqlQuery query(db);
+    query.prepare(
+        "SELECT group_id, role_id, name, created_us FROM roles "
+        "WHERE group_id = ? ORDER BY role_id");
+    query.addBindValue(groupId);
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    while (query.next()) {
+        GroupRoleInfo info;
+        info.groupId = query.value("group_id").toUInt();
+        info.roleId = query.value("role_id").toUInt();
+        info.name = query.value("name").toString().toStdString();
+        info.createdUs =
+            static_cast<std::uint64_t>(query.value("created_us").toULongLong());
+        out->push_back(std::move(info));
+    }
+    return true;
+}
+
+bool QSqlGroupDirectory::deleteRole(const std::string& superAdminAccount,
+                                    const std::string& superAdminPassword,
+                                    std::uint32_t groupId,
+                                    std::uint32_t roleId,
+                                    std::string* error) {
+    auto connection = acquireConnection(error);
+    if (!connection) {
+        return false;
+    }
+    QSqlDatabase& db = connection->database();
+    if (!verifySuperAdminLocked(db, superAdminAccount, superAdminPassword, error)) {
+        return false;
+    }
+    if (roleId == kDefaultGroupRoleId) {
+        setError(error, "default role cannot be deleted");
+        return false;
+    }
+
+    QSqlQuery query(db);
+    query.prepare("SELECT 1 FROM roles WHERE group_id = ? AND role_id = ?");
+    query.addBindValue(groupId);
+    query.addBindValue(roleId);
+    if (!query.exec() || !query.next()) {
+        setError(error, "role not found");
+        return false;
+    }
+    query.prepare(
+        "SELECT COUNT(*) FROM client_accounts WHERE group_id = ? AND role_id = ?");
+    query.addBindValue(groupId);
+    query.addBindValue(roleId);
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (query.next() && query.value(0).toInt() > 0) {
+        setError(error, "role is in use by client accounts");
+        return false;
+    }
+
+    query.prepare("DELETE FROM roles WHERE group_id = ? AND role_id = ?");
+    query.addBindValue(groupId);
+    query.addBindValue(roleId);
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    return true;
+}
+
+bool QSqlGroupDirectory::setGroupServerBinding(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    std::uint32_t groupId,
+    const std::string& account,
+    const std::string& guid,
+    GroupServerBindingInfo* out,
+    std::string* error) {
+    auto connection = acquireConnection(error);
+    if (!connection) {
+        return false;
+    }
+    QSqlDatabase& db = connection->database();
+    if (!verifySuperAdminLocked(db, superAdminAccount, superAdminPassword, error)) {
+        return false;
+    }
+    if (groupId == 0 || account.empty() || guid.empty()) {
+        setError(error, "group id, account and guid are required");
+        return false;
+    }
+
+    QSqlQuery query(db);
+    query.prepare(
+        "SELECT r.name AS role_name FROM client_accounts ca "
+        "JOIN roles r ON r.group_id = ca.group_id AND r.role_id = ca.role_id "
+        "WHERE ca.group_id = ? AND ca.account = ? AND ca.guid = ?");
+    query.addBindValue(groupId);
+    query.addBindValue(QString::fromStdString(account));
+    query.addBindValue(QString::fromStdString(guid));
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (!query.next()) {
+        setError(error, "client account not found in group");
+        return false;
+    }
+    if (query.value("role_name").toString().toStdString() != kManagementRoleName) {
+        setError(error, "group server binding requires the management role");
+        return false;
+    }
+
+    const auto now = static_cast<qulonglong>(nowUs());
+    query.prepare(
+        "INSERT INTO group_servers(group_id, account, guid, enabled, created_us) "
+        "VALUES(?, ?, ?, 1, ?) "
+        "ON CONFLICT(group_id) DO UPDATE SET "
+        "account=excluded.account, guid=excluded.guid, enabled=1, "
+        "created_us=excluded.created_us");
+    query.addBindValue(groupId);
+    query.addBindValue(QString::fromStdString(account));
+    query.addBindValue(QString::fromStdString(guid));
+    query.addBindValue(now);
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (out) {
+        out->groupId = groupId;
+        out->account = account;
+        out->guid = guid;
+        out->enabled = true;
+        out->createdUs = static_cast<std::uint64_t>(now);
+    }
+    return true;
+}
+
+bool QSqlGroupDirectory::listGroupServerBindings(
+    std::uint32_t groupId,
+    std::vector<GroupServerBindingInfo>* out,
+    std::string* error) const {
+    auto connection = acquireConnection(error);
+    if (!connection) {
+        return false;
+    }
+    QSqlDatabase& db = connection->database();
+    QSqlQuery query(db);
+    query.prepare(
+        "SELECT group_id, account, guid, enabled, created_us "
+        "FROM group_servers WHERE group_id = ? ORDER BY account");
+    query.addBindValue(groupId);
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    if (out) {
+        out->clear();
+        while (query.next()) {
+            GroupServerBindingInfo info;
+            info.groupId = query.value("group_id").toUInt();
+            info.account = query.value("account").toString().toStdString();
+            info.guid = query.value("guid").toString().toStdString();
+            info.enabled = query.value("enabled").toInt() != 0;
+            info.createdUs =
+                static_cast<std::uint64_t>(query.value("created_us").toULongLong());
+            out->push_back(std::move(info));
+        }
+    }
+    return true;
+}
+
+bool QSqlGroupDirectory::clearGroupServerBinding(
+    const std::string& superAdminAccount,
+    const std::string& superAdminPassword,
+    std::uint32_t groupId,
+    std::string* error) {
+    auto connection = acquireConnection(error);
+    if (!connection) {
+        return false;
+    }
+    QSqlDatabase& db = connection->database();
+    if (!verifySuperAdminLocked(db, superAdminAccount, superAdminPassword, error)) {
+        return false;
+    }
+    QSqlQuery query(db);
+    query.prepare("DELETE FROM group_servers WHERE group_id = ?");
+    query.addBindValue(groupId);
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    return true;
+}
+
+bool QSqlGroupDirectory::isGroupServerBinding(
+    std::uint32_t groupId,
+    const std::string& account,
+    const std::string& guid,
+    std::string* error) const {
+    auto connection = acquireConnection(error);
+    if (!connection) {
+        return false;
+    }
+    QSqlDatabase& db = connection->database();
+    QSqlQuery query(db);
+    query.prepare(
+        "SELECT 1 FROM group_servers "
+        "WHERE group_id = ? AND account = ? AND guid = ? AND enabled = 1");
+    query.addBindValue(groupId);
+    query.addBindValue(QString::fromStdString(account));
+    query.addBindValue(QString::fromStdString(guid));
+    if (!query.exec()) {
+        setSqlError(error, query.lastError());
+        return false;
+    }
+    return query.next();
+}
+
 bool QSqlGroupDirectory::deleteClientAccount(
     const std::string& superAdminAccount,
     const std::string& superAdminPassword,
@@ -1268,9 +1626,11 @@ bool QSqlGroupDirectory::authenticate(const std::string& account,
     query.prepare(
         "SELECT ca.group_id, ca.account, ca.password_salt, ca.password_hash, "
         "ca.iterations, ca.display_name, ca.enabled, ca.program_type_id, "
+        "ca.group_role, ca.role_id, r.name AS role_name, "
         "g.program_type_id AS group_program_type_id "
         "FROM client_accounts ca "
         "JOIN groups g ON g.group_id = ca.group_id "
+        "JOIN roles r ON r.group_id = ca.group_id AND r.role_id = ca.role_id "
         "WHERE ca.guid = ?");
     query.addBindValue(QString::fromStdString(guid));
     if (!query.exec()) {
@@ -1316,6 +1676,10 @@ bool QSqlGroupDirectory::authenticate(const std::string& account,
     }
 
     const std::uint32_t resolvedGroupId = query.value("group_id").toUInt();
+    const std::uint32_t resolvedRoleId = query.value("role_id").toUInt();
+    const std::string resolvedRoleName =
+        query.value("role_name").toString().toStdString();
+    const bool isPrimary = query.value("group_role").toInt() == 1;
     std::string peerName =
         query.value("display_name").toString().toStdString();
     if (peerName.empty()) {
@@ -1346,8 +1710,8 @@ bool QSqlGroupDirectory::authenticate(const std::string& account,
     query.prepare(
         "INSERT INTO peers(guid, name, alias, group_id, transport, "
         "transport_address, udp_client_id, tcp_connection_id, "
-        "online, last_seen_us) "
-        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, ?) "
+        "online, last_seen_us, is_primary, role_id, role_name) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?) "
         "ON CONFLICT(guid) DO UPDATE SET "
         "name=excluded.name, alias=excluded.alias, "
         "group_id=excluded.group_id, "
@@ -1355,7 +1719,9 @@ bool QSqlGroupDirectory::authenticate(const std::string& account,
         "transport_address=excluded.transport_address, "
         "udp_client_id=excluded.udp_client_id, "
         "tcp_connection_id=excluded.tcp_connection_id, "
-        "online=1, last_seen_us=excluded.last_seen_us");
+        "online=1, last_seen_us=excluded.last_seen_us, "
+        "is_primary=excluded.is_primary, role_id=excluded.role_id, "
+        "role_name=excluded.role_name");
     query.addBindValue(QString::fromStdString(guid));
     query.addBindValue(QString::fromStdString(peerName));
     query.addBindValue(QString::fromStdString(alias));
@@ -1365,6 +1731,9 @@ bool QSqlGroupDirectory::authenticate(const std::string& account,
     query.addBindValue(route.udpClientId);
     query.addBindValue(static_cast<qulonglong>(route.tcpConnectionId));
     query.addBindValue(now);
+    query.addBindValue(isPrimary ? 1 : 0);
+    query.addBindValue(resolvedRoleId);
+    query.addBindValue(QString::fromStdString(resolvedRoleName));
     if (!query.exec()) {
         authFailures_.fetch_add(1);
         setSqlError(error, query.lastError());
@@ -1383,6 +1752,9 @@ bool QSqlGroupDirectory::authenticate(const std::string& account,
         out->tcpConnectionId = route.tcpConnectionId;
         out->online = true;
         out->lastSeenUs = static_cast<std::uint64_t>(now);
+        out->primary = isPrimary;
+        out->roleId = resolvedRoleId;
+        out->roleName = resolvedRoleName;
     }
     return true;
 }

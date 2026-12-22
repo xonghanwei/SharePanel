@@ -43,6 +43,9 @@ QJsonObject peerToJson(const GroupPeerInfo& peer) {
     value.insert(QStringLiteral("online"), peer.online);
     value.insert(QStringLiteral("lastSeenUs"),
                  static_cast<qint64>(peer.lastSeenUs));
+    value.insert(QStringLiteral("primary"), peer.primary);
+    value.insert(QStringLiteral("roleId"), static_cast<int>(peer.roleId));
+    value.insert(QStringLiteral("roleName"), QString::fromStdString(peer.roleName));
     return value;
 }
 
@@ -80,6 +83,11 @@ bool jsonToPeer(const QJsonValue& value, GroupPeerInfo* peer) {
     peer->online = object.value(QStringLiteral("online")).toBool();
     peer->lastSeenUs = static_cast<std::uint64_t>(
         object.value(QStringLiteral("lastSeenUs")).toVariant().toULongLong());
+    peer->primary = object.value(QStringLiteral("primary")).toBool();
+    peer->roleId = static_cast<std::uint32_t>(
+        object.value(QStringLiteral("roleId")).toVariant().toUInt());
+    peer->roleName =
+        object.value(QStringLiteral("roleName")).toString().toStdString();
     return !peer->guid.empty();
 }
 
@@ -473,6 +481,11 @@ bool GroupServerController::buildAuthResponse(bool ok,
         value.insert(QStringLiteral("name"), QString::fromStdString(peer.name));
         value.insert(QStringLiteral("alias"),
                      QString::fromStdString(peer.alias));
+        value.insert(QStringLiteral("primary"), peer.primary);
+        value.insert(QStringLiteral("clientRoleId"),
+                     static_cast<int>(peer.roleId));
+        value.insert(QStringLiteral("clientRoleName"),
+                     QString::fromStdString(peer.roleName));
     }
     return encodeGroupControl(value, out);
 }

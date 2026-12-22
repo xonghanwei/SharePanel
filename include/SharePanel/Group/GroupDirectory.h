@@ -72,7 +72,8 @@ public:
                                      ClientAccountInfo* out,
                                      std::string* error,
                                      std::uint32_t programTypeId = 0,
-                                     bool primary = false) = 0;
+                                     bool primary = false,
+                                     std::uint32_t roleId = kDefaultGroupRoleId) = 0;
     virtual bool listClientAccounts(const std::string& superAdminAccount,
                                     const std::string& superAdminPassword,
                                     std::uint32_t groupId,
@@ -98,6 +99,42 @@ public:
                                    const std::string& superAdminPassword,
                                    std::uint32_t id,
                                    std::string* error) = 0;
+    virtual bool createRole(const std::string& superAdminAccount,
+                            const std::string& superAdminPassword,
+                            std::uint32_t groupId,
+                            std::uint32_t roleId,
+                            const std::string& name,
+                            GroupRoleInfo* out,
+                            std::string* error) = 0;
+    virtual bool listRoles(const std::string& superAdminAccount,
+                           const std::string& superAdminPassword,
+                           std::uint32_t groupId,
+                           std::vector<GroupRoleInfo>* out,
+                           std::string* error) const = 0;
+    virtual bool deleteRole(const std::string& superAdminAccount,
+                            const std::string& superAdminPassword,
+                            std::uint32_t groupId,
+                            std::uint32_t roleId,
+                            std::string* error) = 0;
+    virtual bool setGroupServerBinding(const std::string& superAdminAccount,
+                                       const std::string& superAdminPassword,
+                                       std::uint32_t groupId,
+                                       const std::string& account,
+                                       const std::string& guid,
+                                       GroupServerBindingInfo* out,
+                                       std::string* error) = 0;
+    virtual bool listGroupServerBindings(
+        std::uint32_t groupId,
+        std::vector<GroupServerBindingInfo>* out,
+        std::string* error) const = 0;
+    virtual bool clearGroupServerBinding(const std::string& superAdminAccount,
+                                         const std::string& superAdminPassword,
+                                         std::uint32_t groupId,
+                                         std::string* error) = 0;
+    virtual bool isGroupServerBinding(std::uint32_t groupId,
+                                      const std::string& account,
+                                      const std::string& guid,
+                                      std::string* error = nullptr) const = 0;
     virtual bool changeSuperAdminPassword(const std::string& account,
                                           const std::string& currentPassword,
                                           const std::string& newPassword,
