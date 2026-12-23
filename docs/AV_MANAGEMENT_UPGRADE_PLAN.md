@@ -142,3 +142,9 @@
 - 使用方式：启动 `player-management-ui --host 192.168.1.13 --port 19610` 后，桌面窗口即显示管理平台，同时浏览器访问 `http://<本机IP>:19710/` 可看到相同布局与实时数据；两路操作均落到同一房间服务器。
 - 新增 E2E `UI-07` 验证内嵌 Web 与桌面同启、页面标记与 WS 端口注入、代理 `/api/rooms` 与上游一致、WS 101 握手。
 - 验收：Windows/Linux CTest 15/15、Windows/Linux `av_management_e2e.py` 24/24（UI-01..UI-07、FV-05）均 PASS。
+
+#### Linux 生产部署（192.168.1.13）
+
+- 192.168.1.13 为 GNOME Wayland + XWayland（`:0`），桌面会话持续运行；UFW 放行 `19710,19711/tcp` 给 `192.168.1.0/24`。
+- 新增 systemd 服务 `sharepanel-player-management-ui.service`（`User=xong`、`Restart=always`、开机自启）：自动探测 `/run/user/1000/.mutter-Xwaylandauth.*` 并以 `QT_QPA_PLATFORM=xcb` 启动桌面窗口；无 X 授权时降级 `offscreen` 保证 Web 控制台仍可用。启动参数 `--host 127.0.0.1 --port 19610 --web-port 19710 --web-ws-port 19711`，日志 `/home/xong/spgs-data/player-management-ui.log`。
+- 已核对 X11 窗口 `_NET_CLIENT_LIST` 存在 `播放器管理平台 · SharePanel Player Management`（PID 与 systemd 服务一致），且局域网浏览器访问 `http://192.168.1.13:19710/` 显示 `WS 已连接`、`rooms=1/8 players=3`、3 路状态卡与播放工具栏，与桌面窗口界面一致。
