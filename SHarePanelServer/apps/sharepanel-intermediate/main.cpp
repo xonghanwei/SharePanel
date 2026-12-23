@@ -404,6 +404,10 @@ int runIntermediateServer(QCoreApplication& app, QCommandLineParser& parser) {
                     QStringLiteral("sharepanel")));
     options.groupServer.postgres.user = toStd(
         optionValue(parser, "pg-user", "SHAREPANEL_PG_USER", {}));
+    options.groupServer.postgres.password = toStd(
+        qEnvironmentVariableIsSet("SHAREPANEL_DB_PASSWORD")
+            ? qEnvironmentVariable("SHAREPANEL_DB_PASSWORD")
+            : qEnvironmentVariable("SHAREPANEL_PG_PASSWORD"));
     options.groupServer.postgres.sslMode = toStd(
         optionValue(parser, "pg-sslmode", "SHAREPANEL_PG_SSLMODE",
                     QStringLiteral("prefer")));
