@@ -9,7 +9,7 @@
 |---|---|---|---|
 | Linux 服务器本机 | `192.168.1.13` | 在线，42/42 回归 + 主工程 CTest 1/1 通过 | 7 个 systemd 服务 |
 | Windows 局域网 | `192.168.1.2` | 在线，客户端实测通过 | `smoke-client`、`player-gs-term` |
-| RK3576 (aarch64) | `192.168.1.29` / `192.168.150.253`，`root/123456` | **离线（SSH 22 不通）** | `rk3576-client / rk3576-secret / guid-rk3576-client`（1001，已入库） |
+| RK3576 (aarch64) | `192.168.1.29` / `192.168.150.253`，`root/123456` | **在线，客户端实测通过** | `rk3576-client / rk3576-secret / guid-rk3576-client`（1001，已入库） |
 | Android 平板 (arm64-v8a) | `192.168.150.2`，ADB `AVFGNU1409401131` | **离线（ADB 与 5555 均不通）** | `android-client / android-secret / guid-android-client`（1001） |
 
 ## 2. 本机与 Windows 局域网测试结果
@@ -30,10 +30,10 @@
 
 | 用例 | 测试项 | 操作步骤 | 预期结果 | 当前状态 |
 |---|---|---|---|---|
-| RK-01 | 源码同步与原生编译 | `python tests/e2e/rk3576_client_setup.py --rk-host 192.168.1.29 --rk-password 123456` | 992 个源码文件同步至 `/root/sharepanel-client-13`，`sharepanel-node` 原生 arm64 编译成功 | PENDING（设备离线） |
-| RK-02 | 客户端连接上层服务器 | 脚本自动启动客户端并写 `web-client-config.json` | TCP 连接 `192.168.1.13:19600`，`peers` 出现 `guid-rk3576-client` 且 `last_seen_us` 增长 | PENDING |
-| RK-03 | 分组分配与加入 | 检查 `group.auth.req` 返回的 `groupServerHost/Port/dispatchToken` | `1001` → `192.168.1.13:19601`、`gateway-gs-token`；`group.join.req` 成功 | PENDING |
-| RK-04 | 文件/业务互通 | 与 Windows/Android 客户端互传测试文件 | 文件到达 `incoming` 且内容一致 | PENDING |
+| RK-01 | 源码同步与原生编译 | `python tests/e2e/rk3576_client_setup.py --rk-host 192.168.1.29 --rk-password 123456` | 989 个源码文件同步至 `/root/sharepanel-client-13`，`sharepanel-node` 原生 arm64 编译成功（Qt6 6.2.4 / g++11） | **PASS** |
+| RK-02 | 客户端连接上层服务器 | 脚本写 `web-client-config.json` 并启动客户端 | TCP ESTABLISHED `192.168.1.29:50394 -> 192.168.1.13:19600`；日志 `group auth guid=guid-rk3576-client ok=true groupId=1001`、`group client list requested result=Ok` | **PASS** |
+| RK-03 | 分组分配与加入 | 检查 `group.auth.req` 与 `group.join.req` | `1001` → `192.168.1.13:19601`、`gateway-gs-token`；`group.join.req` 返回 `ok=true`、`roleId=3`、`primary=false` | **PASS** |
+| RK-04 | 文件/业务互通 | 与 Windows/Android 客户端互传测试文件 | 需客户端加入 19601 成员面；旧 `sharepanel-node --mode client` 仅走上层 `group.list.req`（`peers=0`），不支持新分组服务器文件数据面 | **N/A（旧客户端模式限制）** |
 
 ## 4. Android 平板跨平台测试表（设备上线后执行）
 

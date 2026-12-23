@@ -71,6 +71,7 @@ def main():
     ap.add_argument("--server-port", type=int, default=19600)
     ap.add_argument("--web-port", type=int, default=18080)
     ap.add_argument("--remote-dir", default="/root/sharepanel-client-13")
+    ap.add_argument("--skip-build", action="store_true", help="reuse existing arm64 build")
     ap.add_argument("--account", default="rk3576-client")
     ap.add_argument("--password", default="rk3576-secret")
     ap.add_argument("--guid", default="guid-rk3576-client")
@@ -80,8 +81,9 @@ def main():
     rk = connect(args.rk_host, args.rk_user, args.rk_password)
     try:
         run(rk, "mkdir -p %s" % args.remote_dir)
-        count = sync_sources(rk, args.remote_dir)
-        print("[rk3576] synced %d source files" % count, flush=True)
+        if not args.skip_build:
+            count = sync_sources(rk, args.remote_dir)
+            print("[rk3576] synced %d source files" % count, flush=True)
 
         cfg_cmd = (
             "mkdir -p /root/.local/share/SharePanel/sharepanel-node && "
@@ -90,28 +92,31 @@ def main():
         ) % (args.server_host, args.web_port)
         run(rk, cfg_cmd)
 
-        build_cmd = (
-            "cd %s && cmake -S . -B build-arm64 -DCMAKE_BUILD_TYPE=Release "
-            "-DSHAREPANEL_BUILD_TESTS=OFF -DSHAREPANEL_BUILD_EXAMPLES=OFF "
-            "-DSHAREPANEL_BUILD_TOOLS=OFF -DSHAREPANEL_BUILD_UI=OFF "
-            "-DSHAREPANEL_BUILD_ADMIN_UI=OFF && "
-            "cmake --build build-arm64 --target sharepanel-node -j4"
-        ) % args.remote_dir
-        print("[rk3576] building sharepanel-node ...", flush=True)
-        print(run(rk, build_cmd, timeout=900)[-2000:], flush=True)
+        if not args.skip_build:
+            build_cmd = (
+                "cd %s && cmake -S . -B build-arm64 -DCMAKE_BUILD_TYPE=Release "
+                "-DSHAREPANEL_BUILD_TESTS=OFF -DSHAREPANEL_BUILD_EXAMPLES=OFF "
+                "-DSHAREPANEL_BUILD_TOOLS=OFF -DSHAREPANEL_BUILD_UI=OFF "
+                "-DSHAREPANEL_BUILD_ADMIN_UI=OFF && "
+                "cmake --build build-arm64 --target sharepanel-node -j4"
+            ) % args.remote_dir
+            print("[rk3576] building sharepanel-node ...", flush=True)
+            print(run(rk, build_cmd, timeout=900)[-2000:], flush=True)
 
         start_cmd = (
-            "pkill -f 'sharepanel-node --mode client' || true; "
+            "if [ -f /var/run/sharepanel-rk3576-client.pid ]; then "
+            "kill $(cat /var/run/sharepanel-rk3576-client.pid) 2>/dev/null || true; fi; "
             "setsid nohup %s/build-arm64/apps/sharepanel-node/sharepanel-node "
             "--mode client --host %s --tcp-port %d --udp-port 0 --ws-port 0 "
             "--group-id 1001 --client-account %s --client-password %s "
             "--guid %s --name RK3576Client --web-proxy-port 0 "
-            "> /var/log/sharepanel-rk3576-client.log 2>&1 < /dev/null &"
+            "> /var/log/sharepanel-rk3576-client.log 2>&1 < /dev/null & "
+            "echo $! > /var/run/sharepanel-rk3576-client.pid"
         ) % (args.remote_dir, args.server_host, args.server_port,
              args.account, args.password, args.guid)
         run(rk, start_cmd)
         time.sleep(2)
-        print(run(rk, "pgrep -af 'sharepanel-node --mode client' || true; tail -10 /var/log/sharepanel-rk3576-client.log"))
+        print(run(rk, "ps -p $(cat /var/run/sharepanel-rk3576-client.pid) -o pid,cmd || true; tail -10 /var/log/sharepanel-rk3576-client.log"))
         print("[rk3576] client started", flush=True)
     finally:
         rk.close()
