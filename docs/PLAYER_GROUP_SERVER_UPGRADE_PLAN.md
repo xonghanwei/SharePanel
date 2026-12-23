@@ -129,7 +129,7 @@ struct PlayerStatusSnapshot {
 **`PlayerStatusMonitor`**（`src/control/PlayerStatusMonitor.h/.cpp`）
 - 以 `guid` 为键维护 `PlayerStatusSnapshot` 表；与 `GroupRecoverySession` 心跳、`player.command.ack` 的 `applied/rejected` 关联，超 `statusTimeoutMs`（默认 6s）标为 `offline`。
 - 汇总 `RoomPlaybackService::roomStatusViews()` 与 `IntermediateServerHandle::stats()` 生成 `RoomStatusView`。
-- 告警与否决：连续 3 次心跳无响应或 `PRIMARY_OFFLINE` 时发出告警；提供 `--primary-failover=none|promote-replica` 开关（默认 `none`，`promote-replica` 仅在本组内临时改写 `deviceAddress` 的 `primaryGuid` 并需上层 `group_role` 同步，列为后续阶段）。
+- **主播下线策略（用户已确认：通知分播 + 等待新主播）**：主播状态上报超时（默认 6s，`--status-timeout-ms`）后，`PlayerStatusMonitor` 边沿触发 `PRIMARY_OFFLINE` 告警并向房间内广播 `player.primary.offline`（`policy="wait-for-new-primary"`）；分播进入等待态，不自动提升，拒绝旧同步事件；房间管理端在等待期间拒绝新的 `player.command`（`primary offline, waiting for new primary`）。当新主播（或原主播恢复）以 `primary=true` 上报状态时，广播 `player.primary.online` 并将 `deviceAddress` 更新为 `groupId/新主播guid`，恢复正常仲裁与同步。不修改上层 `client_accounts.group_role` / `is_primary`。
 
 ### 4.2 数据转发增强
 
@@ -229,7 +229,7 @@ struct PlayerStatusSnapshot {
 |---|---|---|---|
 | R1 | **画面来源未定**：播放器是否需要真实媒体画面？用抓屏、ffmpeg 解码还是状态卡？ | 决定 P1/P2/P3 范围与外部依赖 | 先按 P1 状态卡打通链路；确认真实播放器 SDK 后再接 P2 |
 | R2 | **平台覆盖**：Windows / Linux / RK3576 / Android 的画面抓取能力差异大，Android 需前台服务与授权 | P2 平台适配工作量 | P1 全平台一致；P2 按平台独立开关与降级 |
-| R3 | **主播放器 failover 是否自动**：`primary` 由 `client_accounts.group_role` 静态决定 | 自动切换需上层数据库与 `deviceAddress` 协同 | 本期仅告警，自动提升列为后续专题 |
+| R3 | **主播放器 failover 策略**：已确认「通知分播 + 等待新主播」，不自动提升 | 新主播需由上层 `group_role` 指定并鉴权上联，房间管理端只做动态 `deviceAddress` 更新 | 已按用户决策落地，详见 §4.1 与 §10 |
 | R4 | **单进程多分组的故障域**：一个进程承载多个分组，崩溃影响多个房间 | 可用性 | 每房间独立线程/事件循环隔离 + 进程看门狗；高危场景仍可回退「一进程一分组」 |
 | R5 | **数据负荷 262144 字节上限**与画面帧带宽 | 帧分辨率/帧率 | 缩略图 JPEG ≤ 30KB、≤ 1–2 fps；超限时分片或独立媒体端口 |
 | R6 | **控制口与管理 Web 鉴权** | 暴露面 | 引入 `--control-token` + 管理网段 allowlist，与上层管理端凭据一致 |
@@ -242,7 +242,34 @@ struct PlayerStatusSnapshot {
 1. **多房间管理器的粒度**：确认采用「单进程内多个 RoomManager，每个分组各自一条提升上联」（推荐，不改上层 `UNIQUE(group_id)`）？
 2. **播放画面的来源**：先做「状态卡缩略图 + Web 画面墙」（P1），还是直接接入真实播放器窗口抓屏/视频流（P2/P3）？目标平台是否包含 Android 真机画面？
 3. **状态监控的呈现**：只在播放器分组服务器自带 Web 监控页查看，还是需要上送到上层超管 Web（`18080`）与 `LightShowServer` 控制中心？
-4. **主播放器掉线策略**：本期仅告警 + 人工切换，还是需要自动把某个分播提升为主播（涉及上层 `group_role` 与设备地址语义变更）？
+4. **主播放器掉线策略**：✅ **已确认**「通知房间内的其他分播，主播下线，等待新主播上线」——不自动提升分播，不改写上层 `group_role`；实现见 §10。
+
+---
+
+## 10. 步骤 9 核心：状态监控与主播下线策略实施记录（2026-12-23）
+
+### 10.1 新增 / 修改文件
+
+| 文件 | 说明 |
+|---|---|
+| `src/control/PlayerStatusModel.h/.cpp` | `PlayerStatusSnapshot` / `PlayerAlarm` / `PlayerStatusView` 与 `player.status.report/resp/query/view`、`player.alarm`、`player.primary.offline/online` JSON 编解码；离线通知固定 `policy="wait-for-new-primary"` |
+| `src/control/PlayerStatusMonitor.h/.cpp` | 每房间状态表（`guid` ↔ `clientId`）、`statusTimeoutUs`（默认 6s）超时检测、边沿触发 `PRIMARY_OFFLINE` / `PRIMARY_ONLINE` / `REPLICA_OFFLINE` 告警与视图 |
+| `src/control/RoomManager.h/.cpp` | 集成 `PlayerStatusMonitor` + 500ms 巡检定时器；控制口 `player.status.query`；等待期间拒绝 `player.command`；新主播上线动态更新 `deviceAddress`；广播离线/在线通知与告警 |
+| `src/player/PlayerEndpoint.h/.cpp` | 周期 `player.status.report`（默认 2s，`--status-report-interval-ms`）；处理 `player.primary.offline/online` 与 `player.status.resp`；等待态拒绝旧事件、不自提升 |
+| `apps/player-group-server/main.cpp` | 新增 `--status-timeout-ms`（默认 6000） |
+| `apps/sharepanel-player/main.cpp` | 新增 `--status-report-interval-ms`（默认 2000）与 `PRIMARY_WAIT` 日志 |
+| `tests/unit/control/player_status_tests.cpp` | 编解码往返、主播下线等待与新主播上线、无主播时无误报、分播掉线不影响主播共 4 组断言 |
+
+### 10.2 验收结果
+
+| 项目 | 结果 |
+|---|---|
+| Windows 本机 `ctest` | **14/14 PASS** |
+| `192.168.1.13` Linux 重编 + `ctest` | **14/14 PASS**，0 error / 0 warning |
+| 192.168.1.13 全模块回归 | **42/42 PASS**（`docs/SERVER_REGRESSION_RESULTS_PRIMARY_WAIT.md`） |
+| PO-01~PO-05 实启验证 | **全部 PASS**，证据见 `docs/PRIMARY_OFFLINE_E2E_RESULTS.md` |
+
+> 待确认的剩余 2 项：播放画面来源（§8 第 2 题）、状态监控呈现范围（§8 第 3 题）。
 
 ---
 

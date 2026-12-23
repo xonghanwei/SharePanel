@@ -115,7 +115,21 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 ---
 
-## 5. 回归执行规则
+## 5. 主播下线策略测试表（PO）
+
+> 用户决策：主播放器掉线后**通知房间内其他分播「主播下线」，等待新主播上线**；分播不自动提升为主播。
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| PO-01 | 周期状态上报与视图 | 1 主 + 2 分播运行新二进制 | 控制口发 `player.status.query` | `primaryOnline=true`、`waitingNewPrimary=false`、`members` 含 3 个播放器且 `primary` 标记正确 | ✅ 单元测试 + 实启 |
+| PO-02 | 主播下线通知分播 | 同上 | 终止主播进程，等待 > `statusTimeoutMs`(6s) | 组服日志 `PRIMARY_OFFLINE ... policy=wait-for-new-primary`；2 个分播日志 `PRIMARY_WAIT ... waiting=1`；控制口收到 `player.alarm(PRIMARY_OFFLINE)` | ✅ 实启 |
+| PO-03 | 等待期间拒绝控制命令 | 主播下线后 | 控制口发 `av.cmd.play` | `group.command.ack ok=false`，`error=primary offline, waiting for new primary`；分播不执行旧事件、不自动提升 | ✅ 实启 |
+| PO-04 | 新主播上线恢复 | 等待期间 | 重新启动主播（或新主播账号鉴权上联 `primary=true`） | 组服日志 `PRIMARY_ONLINE ...`，`deviceAddress` 更新为 `groupId/新主播guid`；分播 `PRIMARY_WAIT ... waiting=0`；状态视图 `waitingNewPrimary=false`；控制口命令 `ok=true` | ✅ 实启 |
+| PO-05 | 分播掉线不影响主播 | 1 主 + 2 分播 | 终止 1 个分播，等待 > 6s | 仅发出 `REPLICA_OFFLINE` 告警；`primaryOnline=true`、`waitingNewPrimary=false`，控制命令仍正常 | ✅ 单元测试 |
+
+---
+
+## 6. 回归执行规则
 
 1. **公共代码变更**（`SharePanelClient` SDK、`SharePanelServer` 上层/分组协议、`AvEventCodec`、`GroupProtocol`、`GroupDirectory`、数据库脚本）：执行全部 GW + AV + TR + CM 用例。
 2. **播放器/Control 侧变更**：至少执行 AV + TR + CM；涉及协议或目录时升级为全量。
