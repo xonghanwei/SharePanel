@@ -195,3 +195,20 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 ---
 
+## 10. 播放器管理平台 Web / 桌面 UI 与状态卡测试表（UI / FV-05）
+
+> 用例脚本：`tests/e2e/av_management_e2e.py`（独立 SQLite 库与 29700-29714 端口）。
+> 结果记录：`docs/AV_MANAGEMENT_E2E_RESULTS.md`（Windows）、`docs/AV_MANAGEMENT_E2E_RESULTS_LINUX.md`（Linux）。
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| UI-01 | Web 管理平台页面布局与接口 | MonitorWeb 运行 | `GET /` 检查页面标记 | HTTP 200 HTML，含 `素材库 / 监控电视墙 / 播放器连接 / 全部运行日志`、`/api/command`、`/api/upload`、`/api/logs` 与播放控制按钮 | ✅ |
+| UI-02 | Web 页面控制命令下发到全房间播放器 | 1 主 + 2 分播在线 | `POST /api/command`（`av.cmd.volume`, `value=66`）并轮询 `/api/players` | `ok=true`，3 个在线成员 `avValue=66` | ✅ |
+| UI-03 | 运行日志环形缓冲与 Web 查询 | 同上 | `GET /api/logs?limit=200` | 非零日志数组，含 `time/level/source/message` 与 `web command` 记录 | ✅ |
+| UI-04 | Web 素材上传写入房间视频目录 | 同上 | `POST /api/upload?groupId=1002&category=视频&path=ui-upload.bin` | `ok=true`，`/api/files` 返回 `ui-upload.bin` 且落盘在房间视频目录 | ✅ |
+| UI-05 | Qt Widgets 桌面 UI 与 Web 同时可用 | MonitorWeb 运行 | 启动 `player-management-ui --host 127.0.0.1 --port <monitor> --self-test-ms 2500` | 输出 `UI_READY`，请求数 ≥3、房间数 ≥2、播放器数 ≥3，Web 服务不受影响 | ✅ |
+| UI-06 | Web 页面 WebSocket 端口与监听一致 | MonitorWeb 运行 | 检查 `GET /` 注入的 `location.hostname+':'+<wsPort>+'/ws/monitor'` 并对该端口做 WS 握手 | 页面端口与 `--monitor-ws-port` 一致，101 握手成功，浏览器显示 `WS 已连接` | ✅ |
+| FV-05 | 全房间在线播放器状态卡画面与文字 | 主播与分播启用 `preview=status-card` + `previewAllPlayers=true` | `GET /api/frames` 与逐个 `/api/frame?groupId=1002&guid=...` | 3 个成员均有 `image/jpeg` 帧且 JPEG > 8000 字节（含可读状态文字，非空白背景） | ✅ |
+
+---
+

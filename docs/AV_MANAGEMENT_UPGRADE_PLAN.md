@@ -123,3 +123,12 @@
 - 电视墙 `/api/rooms` 暴露 `maxRooms / maxReplicasPerRoom / replicaCount`，`/api/players` 暴露 `maxReplicas / replicaCount`，页面头部显示 `rooms=当前/上限` 与每房间 `replicas=当前/上限`。
 - 新增单测 `room_manager_config_tests`（8 房间通过、9 房间拒绝、自定义限额）与 `player_status_tests`（2 分播准入、第 3 个拒绝、重报不占额度、可配置上限）；新增 E2E 用例 `RL-01 / RL-02` 并记录于 `docs/SERVER_REGRESSION_MATRIX.md` §9。
 - 验收：Windows/Linux CTest 15/15、Windows/Linux `av_management_e2e.py` 16/16、Linux `multiroom_e2e.py` 7/7、Windows/Linux 42/42 全模块回归均 PASS；生产电视墙 `maxRooms=8, maxReplicasPerRoom=2, replicaCount=2` 已生效。
+
+### 6.6 播放器管理平台 Web + 桌面 UI、WebSocket 与状态卡画面补齐
+
+- 新增 `src/control/ManagementLog.h/.cpp`（进程内 1000 条环形日志缓冲），Web 与 Qt Widgets UI 共用；`MonitorWeb` 新增 `/api/logs`、`/api/command`、`/api/upload`，保留 `/api/file-command`、`/api/rooms`、`/api/players`、`/api/frames`、`/api/frame`、`/api/files`、`/ws/monitor`。
+- Web 页面按用户截图重构为完整管理平台：左侧素材库（全部/视频/音频/灯光、搜索、添加素材、推送主播）、中间 4×4 监控电视墙与播放工具栏、右侧播放器连接、底部全部运行日志；新增 `apps/player-management-ui/main.cpp`（Qt Widgets 桌面应用），与 Web 同时运行，支持 `--host/--port/--self-test-ms`。
+- 修复 Web 页面右上角 `WS 断开`：`MonitorWeb` 的 WebSocket 监听在 `port+1`（生产 `19611`），而页面 `connectWs()` 原使用 `location.host`（`19610`）。现 `renderWall()` 将实际 `wsPort_` 注入页面，前端改为 `location.hostname+':'+WS_PORT+'/ws/monitor'`；同时调整 `header/.toolbar/.row` 允许换行并给按钮/徽标加 `white-space:nowrap`，窄屏不再挤压标题与按钮。新增 E2E `UI-06` 校验页面注入端口与实际监听一致且可完成 101 握手。
+- 修复 `PlaybackFrameSource.cpp` 状态卡文字不可见：`kFont` 位图以 `'0'/'1'` 定义，但 `drawText()` 误按 `'#'` 判断点亮，导致状态卡只有深色背景与蓝色顶栏；改为 `'1'` 后文字正常显示（JPEG 从 4889 字节增至 21802 字节）。
+- 打通 `previewAllPlayers` 配置项（播放器 `--preview-all-players` 的 JSON 等价项），`LocalReplicaSupervisor` 透传给生成的 `player.json`；生产房间服务器 `localReplica` 与主播/分播 systemd 单元配置均启用 `preview/status-card` + `previewAllPlayers=true`，电视墙 3 个在线成员全部显示可读工作状态卡。新增 E2E `FV-05` 校验三路 JPEG 帧存在且包含文字。
+- 验收：Windows/Linux CTest 15/15、Windows/Linux `av_management_e2e.py` 23/23（UI-01..UI-06、FV-05）、192.168.1.13 `server_full_regression.py` 42/42 全模块回归均 PASS；生产浏览器核对 `WS 已连接`、`rooms=1/8 players=3`、3 路状态卡文字清晰、工具栏与标题无挤压。
