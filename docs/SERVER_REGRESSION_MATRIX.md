@@ -129,7 +129,22 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 ---
 
-## 6. 回归执行规则
+## 6. 多房间管理器实启测试表（RM / PS / RG）
+
+> 用例脚本：`tests/e2e/multiroom_e2e.py`（独立 SQLite 目录库与 29600/29602/29604/29612/29614 端口，不触碰生产 PostgreSQL 与 systemd 服务）。
+> 结果记录：`docs/MULTIROOM_E2E_RESULTS.md`。
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| RM-03 | 房间端口与跨组控制隔离 | 1002/1003 双房间运行 | 在两房间控制口分别发本组命令与跨组 `deviceAddress` | 本组 `ok=true`；跨组 `ok=false`（`device address does not resolve to a primary player in this group`） | ✅ |
+| RM-04 / 04a / 04b | 双房间单进程启动与双上联 | 独立上层 SQLite 库含 1003 分组 | 启动 `rooms[1002,1003]` 并向 29600 鉴权 | `READY ... rooms=2` 且两房间 `uplink=1`；上层分别返回 `groupServerPort=29604/29614` + `dispatchToken` | ✅ |
+| RM-05 | 逆序优雅退出与上层摘除 | 双房间在线 | `SIGTERM` 进程 | 退出码 `75`；两条 `offline notice answered ok=1`；上层日志 `group server of group ... goes offline on purpose` | ✅ |
+| PS-08 | 跨房间状态查询隔离 | 同上 | 控制口发 `player.status.query` | 1002 返回 `groupId=1002,roomId=1,primaryGuid=guid-primary-player`；1003 返回 `groupId=1003,roomId=2,primaryGuid=guid-primary-player-1003` | ✅ |
+| RG-01 | 双房间 16 张 AV 卡片全量仲裁 | 同上 | 两房间各发 16 张卡片 | 32/32 `ok=true` 且 `cardId` 一致 | ✅ |
+
+---
+
+## 7. 回归执行规则
 
 1. **公共代码变更**（`SharePanelClient` SDK、`SharePanelServer` 上层/分组协议、`AvEventCodec`、`GroupProtocol`、`GroupDirectory`、数据库脚本）：执行全部 GW + AV + TR + CM 用例。
 2. **播放器/Control 侧变更**：至少执行 AV + TR + CM；涉及协议或目录时升级为全量。
