@@ -209,6 +209,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | UI-05 | Qt Widgets 桌面 UI 与 Web 同时可用 | MonitorWeb 运行 | 启动 `player-management-ui --host 127.0.0.1 --port <monitor> --self-test-ms 2500` | 输出 `UI_READY`，请求数 ≥3、房间数 ≥2、播放器数 ≥3，Web 服务不受影响 | ✅ |
 | UI-06 | Web 页面 WebSocket 端口与监听一致 | MonitorWeb 运行 | 检查 `GET /` 注入的 `location.hostname+':'+<wsPort>+'/ws/monitor'` 并对该端口做 WS 握手 | 页面端口与 `--monitor-ws-port` 一致，101 握手成功，浏览器显示 `WS 已连接` | ✅ |
 | FV-05 | 全房间在线播放器状态卡画面与文字 | 主播与分播启用 `preview=status-card` + `previewAllPlayers=true` | `GET /api/frames` 与逐个 `/api/frame?groupId=1002&guid=...` | 3 个成员均有 `image/jpeg` 帧且 JPEG > 8000 字节（含可读状态文字，非空白背景） | ✅ |
+| UI-07 | `player-management-ui` 同时启动内嵌 Web 与桌面界面 | MonitorWeb 运行 | 启动 `player-management-ui --host 127.0.0.1 --port <monitor> --web-port <web> --web-ws-port <ws>` 并访问本地 Web 端口 | 启动行含 `web=http://127.0.0.1:<web>/`，页面与上游标记一致且 WS 端口指向本地 `<ws>`，`/api/rooms` 与上游一致，WS 101 握手成功 | ✅ |
 
 ---
 

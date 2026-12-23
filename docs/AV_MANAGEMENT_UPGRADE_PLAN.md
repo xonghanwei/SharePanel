@@ -132,3 +132,13 @@
 - 修复 `PlaybackFrameSource.cpp` 状态卡文字不可见：`kFont` 位图以 `'0'/'1'` 定义，但 `drawText()` 误按 `'#'` 判断点亮，导致状态卡只有深色背景与蓝色顶栏；改为 `'1'` 后文字正常显示（JPEG 从 4889 字节增至 21802 字节）。
 - 打通 `previewAllPlayers` 配置项（播放器 `--preview-all-players` 的 JSON 等价项），`LocalReplicaSupervisor` 透传给生成的 `player.json`；生产房间服务器 `localReplica` 与主播/分播 systemd 单元配置均启用 `preview/status-card` + `previewAllPlayers=true`，电视墙 3 个在线成员全部显示可读工作状态卡。新增 E2E `FV-05` 校验三路 JPEG 帧存在且包含文字。
 - 验收：Windows/Linux CTest 15/15、Windows/Linux `av_management_e2e.py` 23/23（UI-01..UI-06、FV-05）、192.168.1.13 `server_full_regression.py` 42/42 全模块回归均 PASS；生产浏览器核对 `WS 已连接`、`rooms=1/8 players=3`、3 路状态卡文字清晰、工具栏与标题无挤压。
+
+### 6.7 `player-management-ui` 同时启动内嵌 Web 服务与桌面界面
+
+- 新增 `apps/player-management-ui/management_web_proxy.h/.cpp`（`ManagementWebProxy`）：`player-management-ui` 启动时一并拉起本地 Web 控制台与 WebSocket 服务，桌面窗口与浏览器打开本地地址看到完全相同的管理界面。
+  - 默认 `--web-port 19710`、`--web-ws-port 0`（自动 `web-port+1`）；`--web-port 0` 可只启动桌面端。
+  - `GET /` 从上游房间服务器（`--host/--port`）实时取回真实页面，仅把页面中的 WS 端口替换为本地内嵌 WS 端口；所有 `/api/*`（GET/POST，含 `/api/frame` 二进制 JPEG、`/api/upload`、`/api/command`、`/api/logs`）异步代理到上游，上行目标固定为 `--host/--port`，不接受客户端传入 URL。
+  - 仅允许本机/私网访问（复用 `spgs::control::isAllowedMonitorPeer()`），内嵌 WS 每秒广播 `monitor.tick`；请求体上限 256MB；启动打印 `[player-ui] web=http://127.0.0.1:19710/ ws=19711 upstream=...`，自检 `UI_READY` 增加 `web-port / web-ws-port / web-requests`。
+- 使用方式：启动 `player-management-ui --host 192.168.1.13 --port 19610` 后，桌面窗口即显示管理平台，同时浏览器访问 `http://<本机IP>:19710/` 可看到相同布局与实时数据；两路操作均落到同一房间服务器。
+- 新增 E2E `UI-07` 验证内嵌 Web 与桌面同启、页面标记与 WS 端口注入、代理 `/api/rooms` 与上游一致、WS 101 握手。
+- 验收：Windows/Linux CTest 15/15、Windows/Linux `av_management_e2e.py` 24/24（UI-01..UI-07、FV-05）均 PASS。
