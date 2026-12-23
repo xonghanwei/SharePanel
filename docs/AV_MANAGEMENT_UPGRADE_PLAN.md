@@ -108,3 +108,18 @@
 - 生产 `player-group-server.local.json` 启用 `localReplica` 配置，将 `guid-replica-2`（`player-replica-2`）改由服务内 `LocalReplicaSupervisor` 托管，配置与日志位于 `/home/xong/spgs-data/replica/room-1-1002/`；与手工启动的 `guid-primary-player`、`guid-replica-1` 一起保持 1 主 + 2 分播在线。
 - 主播与另一路分播新增 systemd 服务 `sharepanel-player-primary.service`、`sharepanel-player-replica-1.service`（`Restart=always`，随开机自启），避免 SSH 会话结束导致播放器掉线；与托管本地副本共同保持 1 主 + 2 分播持续在线。
 - 复核 Windows 局域网、Windows 托管副本启用后与 192.168.1.13 本机 `server_full_regression.py` 均 **42/42 PASS**；`av_management_e2e.py` 双平台均 **14/14 PASS**。
+
+### 6.5 房间总数与独立分播上限（配置文件约定）
+
+- 配置项（顶层默认，房间条目可覆盖 `maxReplicasPerRoom`）：
+  ```json
+  "maxRooms": 8,
+  "maxReplicasPerRoom": 2
+  ```
+  - `maxRooms`：房间总数上限，默认 8。`spgs::config::expandRooms()` 与 `RoomManagerRegistry::startAll()` 双重校验，超过直接拒绝启动（`exceeding maxRooms=8`）；`READY` 行输出 `max-rooms=8`。
+  - `maxReplicasPerRoom`：每房间最多 2 个独立分播端，默认 2。`PlayerStatusMonitor::onReport()` 按独立 GUID 计数（不含主播），超限分播收到 `player.status.resp` `ok=false` 与 `replica limit reached (max=2)`，不进入状态视图与文件/命令成员表；房间控制口发出 `player.alarm` `REPLICA_LIMIT_REACHED`。已准入 GUID 的重连/重报不占新额度，某个分播超时下线后空出名额。
+  - 本地托管副本 `localReplica` 同样计入该房间的独立分播额度（生产 `guid-replica-2` 与 `guid-replica-1` 共 2 个，正好达到上限）。
+- 配置模板 `config/player-group-server.multi-room.example.json` 已给出 8 个房间（1002–1009、独立管理账号/GUID/端口/unitId）的完整示例；生产 `player-group-server.local.json` 已设置 `maxRooms=8, maxReplicasPerRoom=2`（当前启用 1002 单房间，扩展房间时直接增加 `rooms[]` 条目即可）。
+- 电视墙 `/api/rooms` 暴露 `maxRooms / maxReplicasPerRoom / replicaCount`，`/api/players` 暴露 `maxReplicas / replicaCount`，页面头部显示 `rooms=当前/上限` 与每房间 `replicas=当前/上限`。
+- 新增单测 `room_manager_config_tests`（8 房间通过、9 房间拒绝、自定义限额）与 `player_status_tests`（2 分播准入、第 3 个拒绝、重报不占额度、可配置上限）；新增 E2E 用例 `RL-01 / RL-02` 并记录于 `docs/SERVER_REGRESSION_MATRIX.md` §9。
+- 验收：Windows/Linux CTest 15/15、Windows/Linux `av_management_e2e.py` 16/16、Linux `multiroom_e2e.py` 7/7、Windows/Linux 42/42 全模块回归均 PASS；生产电视墙 `maxRooms=8, maxReplicasPerRoom=2, replicaCount=2` 已生效。

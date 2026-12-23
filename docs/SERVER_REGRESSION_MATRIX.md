@@ -179,3 +179,19 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 ---
 
+## 9. 房间总数与每房间分播上限测试表（RL / RC）
+
+> 由配置文件约定：`maxRooms: 8`（总房间数上限，默认 8）、`maxReplicasPerRoom: 2`（每房间独立分播端上限，默认 2）。
+> 房间数在 `expandRooms()` 与 `RoomManagerRegistry::startAll()` 双重校验；分播上限在 `PlayerStatusMonitor::onReport()` 按独立 GUID 计数强制校验。
+> 实启用例：`tests/e2e/av_management_e2e.py` 的 RL-01/RL-02；单元测试：`spgs_room_manager_config_tests`、`spgs_player_status_tests`。
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| RC-01 | 8 房间配置合法 | 配置 `maxRooms=8,maxReplicasPerRoom=2` 与 8 个 `rooms[]` | 调用 `expandRooms()` 并检查派生值 | `ok()`，8 个房间均继承限额，`READY max-rooms=8` | ✅（单测） |
+| RC-02 | 超过 8 房间被拒绝 | 配置 9 个房间且 `maxRooms=8` | 调用 `expandRooms()` / 启动服务 | 返回 `exceeding maxRooms=8`，服务退出码 2 | ✅（单测） |
+| RC-03 | 分播上限可配置 | `maxReplicas=1` 或 `2` | 连续上报不同分播 GUID | 第 N+1 个分播收到 `ok=false` 与 `replica limit reached (max=N)`；已准入 GUID 重报不占新额度 | ✅（单测） |
+| RL-01 | 配置限额与电视墙一致 | `maxRooms=8,maxReplicasPerRoom=2`，1 主 + 2 分播在线 | `GET /api/rooms` 与 `/api/players` | `maxRooms=8`、`maxReplicasPerRoom=2`、`replicaCount=2`、`maxReplicas=2` | ✅（E2E） |
+| RL-02 | 第 3 个独立分播端被拒绝 | 房间已有 2 个独立分播 | 启动第 3 个分播进程并上报状态 | 房间日志 `STATUS_REJECTED ... replica limit reached (max=2)`；`player.status.query` 的 `members` 与 `replicaCount` 不变，发出 `REPLICA_LIMIT_REACHED` 告警 | ✅（E2E） |
+
+---
+
