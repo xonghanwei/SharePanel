@@ -151,3 +151,31 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 3. **网关/Web 管理端变更**：至少执行 GW + TR + CM。
 4. **部署/配置文件变更**：执行全部用例并核对 `group_servers` 与 `dispatchToken`。
 5. 任何用例失败不得合并或上线；需将失败原因、修复提交与复测结果追加到 `docs/SERVER_REGRESSION_RESULTS.md`。
+
+---
+
+## 8. 音视频管理文件面、电视墙与本地副本测试表（FM / FV / LR）
+
+> 用例脚本：`tests/e2e/av_management_e2e.py`（独立 SQLite 库与 29700–29714 端口，不触碰生产 PostgreSQL 与 systemd 服务）。
+> 结果记录：`docs/AV_MANAGEMENT_E2E_RESULTS.md`。
+> 单元测试：`spgs_av_management_tests`（目录隔离、路径穿越拒绝、帧编解码与重组）。
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| FM-01 | 房间媒体目录与三类子文件夹 | 1002/1003 双房间启动 | 检查 `<dataRoot>/media/room-<roomId>-<groupId>/` | 每房间各自存在 `音频/视频/灯光/incoming` 四个子目录 | ✅ |
+| FM-02 | 房间视频文件推送至主播 | 主播在线、房间 `视频/demo.bin` 存在 | 控制口 `file.command op=push,category=视频,path=demo.bin,targetGuid=guid-primary-player` | `ok=true`；主播本地 `<mediaRoot>/视频/demo.bin` 落盘，SHA256 与源文件一致 | ✅ |
+| FM-03 | 从主播拉取音频至房间 incoming | 主播 `<mediaRoot>/音频/audio.bin` 存在 | `file.command op=pull,category=音频,path=audio.bin` | `ok=true`；文件落盘 `<room>/incoming/音频/audio.bin`，SHA256 一致 | ✅ |
+| FM-04 | 房间本地媒体列表 | 同上 | `file.command op=list-local,category=视频` | 返回 `demo.bin` 及大小 | ✅ |
+| FM-05 | 路径穿越/非法类别/跨房间隔离 | 双房间在线 | 分别发 `../../etc/passwd`、非法类别、1003 控制口指定 1002 主播 | 全部 `ok=false`（`invalid relative path` / `category must be one of 音频/视频/灯光` / `target player is not online in this room`） | ✅ |
+| FM-06 | 远端播放器目录列举 | 主播在线 | `file.command op=list,category=音频,targetGuid=guid-primary-player` | 返回 `audio.bin` 及大小 | ✅ |
+| FM-07 | 电视墙 Web 文件命令 | MonitorWeb 运行 | `POST /api/file-command` with `op=list-local` | HTTP 200、`ok=true`、返回房间媒体列表 | ✅ |
+| FV-01 | 监控电视墙 HTML 网格 | MonitorWeb 运行 | `GET /` | HTTP 200 HTML，含 `/api/frame` 网格与状态面板 | ✅ |
+| FV-02 | 电视墙房间清单 | 同上 | `GET /api/rooms` | HTTP 200，含 1002/1003、`mediaRoot`、`deviceAddress` | ✅ |
+| FV-03 | 主播真实帧上报与 JPEG | 主播 `--preview status-card|screen` | `GET /api/frames` 与 `/api/frame?groupId=1002&guid=guid-primary-player` | 帧元数据含 sha256；`/api/frame` 返回 `image/jpeg` 且以 `FF D8 FF` 开头 | ✅ |
+| FV-04 | WebSocket 电视墙实时推送 | MonitorWeb WS 端口 | `GET /ws/monitor` 发送 `ping` | 101 握手并返回 `pong`；每秒广播 `monitor.tick` | ✅ |
+| LR-01 | 服务本地自动启动分播副本 | `localReplica.enabled=true` 且配置副本账号 | 启动房间服务器 | 生成 `<dataRoot>/replica/room-1-1002/player.json`；副本以 `ready=1` 上线 | ✅ |
+| LR-02 | 本地副本进入房间状态视图 | 同上 | 控制口 `player.status.query` | `members` 含 `guid-local-replica-1002` 与 `guid-primary-player` | ✅ |
+| LR-03 | 本地副本独立日志与自动拉起 | 同上 | 检查 `<dataRoot>/replica/room-1-1002/replica.log`；终止副本进程 | 日志含 `STATE ... ready=1`；副本退出后按 `restartDelayMs` 自动重启 | ✅ |
+
+---
+
