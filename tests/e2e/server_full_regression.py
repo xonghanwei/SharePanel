@@ -460,10 +460,15 @@ for a in ('player-primary','player-replica-1','player-replica-2'):
         self.check("TR-04", "TR", "管理端/主播/分播角色与主键", tr_roles)
 
         def tr_live_players():
-            self.start_players()
-            code, out, _ = self.shell(
-                "grep -h 'STATE' /home/xong/logs/player-primary.test.log /home/xong/logs/player-replica-1.test.log /home/xong/logs/player-replica-2.test.log 2>/dev/null || true")
-            states = out.strip().splitlines()
+            self.start_players(force_restart=True)
+            states = []
+            for _ in range(8):
+                code, out, _ = self.shell(
+                    "grep -h 'STATE' /home/xong/logs/player-primary.test.log /home/xong/logs/player-replica-1.test.log /home/xong/logs/player-replica-2.test.log 2>/dev/null || true")
+                states = out.strip().splitlines()
+                if len(states) >= 3 and sum(1 for s in states if "ready=1" in s and "failure=None" in s) >= 3:
+                    break
+                time.sleep(0.5)
             ok = (len(states) >= 3 and
                   sum(1 for s in states if "ready=1" in s and "failure=None" in s) >= 3 and
                   any("primary=1" in s for s in states))

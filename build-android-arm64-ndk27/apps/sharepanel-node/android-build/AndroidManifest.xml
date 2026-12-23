@@ -35,7 +35,7 @@
 
             <meta-data
                 android:name="android.app.arguments"
-                android:value="--mode client --host 192.168.1.29 --tcp-port 19030 --group-id 1001 --guid guid-android-client --name AndroidTablet --client-account android-client --client-password android-secret --group-account admin1 --group-password secret --incoming-dir /sdcard/Android/data/org.qtproject.example.sharepanel_node/files/incoming --outgoing-dir /sdcard/Android/data/org.qtproject.example.sharepanel_node/files/outgoing --web-proxy-port 19080 --web-upstream-host 192.168.1.29 --web-upstream-port 19080" />
+                android:value="--mode client --host 192.168.1.13 --tcp-port 19600 --group-id 1001 --guid guid-android-client --name AndroidTablet --client-account android-client --client-password android-secret --group-account admin1 --group-password secret --incoming-dir /sdcard/Android/data/org.qtproject.example.sharepanel_node/files/incoming --outgoing-dir /sdcard/Android/data/org.qtproject.example.sharepanel_node/files/outgoing --web-proxy-port 0" />
         </activity>
 
         <receiver

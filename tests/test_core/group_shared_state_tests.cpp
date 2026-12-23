@@ -234,10 +234,12 @@ void testSharedStateConcurrency() {
                 const std::string guid =
                     "guid-" + std::to_string(worker) + "-" +
                     std::to_string(iteration % 5);
+                // 每个 worker 使用独立的连接 ID，避免并发线程通过
+                // removeSessionByConnection 误删其他线程的会话。
+                const std::uint64_t connectionId =
+                    static_cast<std::uint64_t>(worker) * 1000 + iteration + 1;
                 GroupSessionRecord session =
-                    makeSession(guid, 1001, tcpRoute(static_cast<std::uint64_t>(
-                                               iteration + 1)),
-                                "worker");
+                    makeSession(guid, 1001, tcpRoute(connectionId), "worker");
                 if (!state.upsertSession(session, nullptr)) {
                     failures.fetch_add(1);
                 }
@@ -248,8 +250,7 @@ void testSharedStateConcurrency() {
                 state.listGroupMembers(1001, guid);
                 state.groupMemberCount(1001);
                 state.removeSessionByConnection(
-                    GroupTransport::Tcp,
-                    static_cast<std::uint64_t>(iteration + 1), nullptr);
+                    GroupTransport::Tcp, connectionId, nullptr);
             }
         });
     }
