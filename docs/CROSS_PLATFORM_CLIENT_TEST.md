@@ -46,9 +46,9 @@
 | 用例 | 测试项 | 操作步骤 | 预期结果 | 当前状态 |
 |---|---|---|---|---|
 | AN-01 | 安装客户端 | `adb devices` 确认 `AVFGNU1409401131`，`adb install -r -d -g android-client-192168113.apk`（需先唤醒平板并解锁，荣耀定制安装器在息屏时会报 `ADB block reject because activity go paused`） | 安装成功，无 `libc++_shared.so` 符号错误 | **PASS**（`Success`，`lastUpdateTime=2026-12-23 19:48:33`） |
-| AN-02 | 客户端连接上层服务器 | `adb shell pm clear org.qtproject.example.sharepanel_node` 清除指向旧 RK3576 `192.168.1.29:19080` 的 `web-client-config.json`，再 `adb shell am start -n org.qtproject.example.sharepanel_node/org.qtproject.qt.android.bindings.QtActivity` | TCP 连接 `192.168.1.13:19600`，`peers` 出现 `guid-android-client` | PENDING（2026-12-23 复核：ADB 已授权在线 `AVFGNU1409401131 device`，`Wi-Fi is enabled` 但仍处于 `DisconnectedState`，无 wlan0 IP，`ping 192.168.1.13` 报 `Network is unreachable`；需用户在平板设置中连接局域网 WiFi 后继续） |
-| AN-03 | 分组分配与加入 | 检查鉴权响应与 19601 加入 | `1001` → `192.168.1.13:19601`、`gateway-gs-token` | PENDING（同 AN-02） |
-| AN-04 | 文件/业务互通 | 与 Windows/RK3576 客户端互传测试文件 | 文件到达 `incoming` 且内容一致 | PENDING（同 AN-02；旧 headless 客户端模式限制同 RK-04） |
+| AN-02 | 客户端连接上层服务器 | `adb shell pm clear org.qtproject.example.sharepanel_node` 清除旧配置，再 `adb shell am start -n org.qtproject.example.sharepanel_node/org.qtproject.qt.android.bindings.QtActivity` | TCP 连接 `192.168.1.13:19600`，`peers` 出现 `guid-android-client` | **PASS**（平板 wlan0=`192.168.1.8/24`，`ss` 显示 `192.168.1.8:38678 -> 192.168.1.13:19600 ESTAB`，`peers` 中 `guid-android-client online=1 group_id=1001 tcp_connection_id=778`） |
+| AN-03 | 分组分配与加入 | 检查平板 logcat 鉴权与 19601 分配/加入应答 | `1001` → `192.168.1.13:19601`、`gateway-gs-token` | **PASS**（平板 logcat：`group auth guid= guid-android-client ok= true groupId= 1001`、`group client list requested result= Ok groupId= 1001`；`group.auth.resp` 返回 `groupServerHost=192.168.1.13, groupServerPort=19601, dispatchToken=gateway-gs-token`；以 `guid-android-client` + 该令牌向 `19601` 发 `group.join.req` 返回 `ok=true, roleId=3`）。注：当前 APK 为 headless `--mode client`，自身只连 19600 拉取 peer 列表，不主动连接 19601 成员面 |
+| AN-04 | 文件/业务互通 | 与 Windows/RK3576 客户端互传测试文件 | 文件到达 `incoming` 且内容一致 | **N/A（旧 headless 客户端模式限制，同 RK-04）**：`sharepanel-node --mode client` 未接入 19601 成员面/文件数据面，`--incoming-dir` 仅用于 `broadcast-receive`（MQTT）模式；协议链路本身已由 42/42 全模块回归覆盖 |
 
 ## 5. 设备上线后的快捷命令
 
