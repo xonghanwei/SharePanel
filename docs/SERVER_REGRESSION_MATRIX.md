@@ -1,0 +1,124 @@
+# 服务器全模块回归测试表（网关 / 音频播放 / 终端分配 / 公共基础）
+
+> 适用范围：`192.168.1.13` Linux 部署（Ubuntu 24.04 + Qt6 + PostgreSQL 16 + Mosquitto）。
+> 目标：把网关服务器、音频播放服务器、终端（网关/播放器）连接分配与公共依赖的验收项固化成表；
+> **凡修改公共代码（SDK、协议编解码、数据库结构、服务框架、systemd/配置），必须按本表全量回归**。
+> 自动化脚本：`tests/e2e/server_full_regression.py`；每次执行结果写入 `docs/SERVER_REGRESSION_RESULTS.md`（含实际结果/证据）。
+
+## 0. 部署拓扑与前置条件
+
+| 角色 | 进程 / 服务 | 端口 | 分组 / 绑定 |
+|---|---|---|---|
+| 上层服务器 | `sharepanel-node` | `19600` | PostgreSQL `sharepanel`，8 张表 |
+| 超级管理 Web | `sharepanel-admin-web` | `18080` | 管理端登录与配置 |
+| 网关分组服务器 | `sharepanel-group-server` | `19601`（成员口）、`19607`（旧 intermediate） | `1001 / web-gateway / smoke-web-proxy`，`--uplink true --management-promotion`，`client-host=192.168.1.13`，`dispatch-token=gateway-gs-token` |
+| 音频播放分组服务器 | `sharepanel-player-group-server` | `19604`（成员口）、`19602`（控制口） | `1002 / player-gs-mgmt / guid-player-gs-mgmt`，`centerHost=127.0.0.1:19600`，`dbDriver=postgres`，`dispatchToken=player-gs-token` |
+| 控制中心 | `lightshow-server` | `18081` | 16 张 AV 卡片编码侧 |
+| 文件服务 | `fileserver` | `19605`（TCP）、`19606`（HTTP） | SDK 文件传输数据面 |
+
+**账号与密钥**（测试库与生产库一致；密码见 `/home/xong/密码.txt` 与本表）：
+
+| 分组 | 账号 | GUID | 密码 | 角色 | 主键 |
+|---|---|---|---|---|---|
+| 1001 | `web-gateway` | `smoke-web-proxy` | `secret` | 管理端(2) | 否 |
+| 1001 | `smoke-client` | `guid-smoke` | `smoke-secret` | 终端(3) | 否 |
+| 1002 | `player-gs-mgmt` | `guid-player-gs-mgmt` | `player-gs-secret` | 管理端(2) | 否 |
+| 1002 | `player-gs-term` | `guid-player-gs-term` | `player-gs-term-secret` | 终端(3) | 否 |
+| 1002 | `player-primary` | `guid-primary-player` | `player-primary-secret` | 终端(3) | **是** |
+| 1002 | `player-replica-1` | `guid-replica-1` | `player-replica-1-secret` | 终端(3) | 否 |
+| 1002 | `player-replica-2` | `guid-replica-2` | `player-replica-2-secret` | 终端(3) | 否 |
+
+**协议基线**：`SPGROUP1\n` + 4 字节大端长度 + JSON；播放控制口为行分隔 JSON（`player.command` / `group.command.ack`）。
+
+**执行方式**：
+
+```bash
+# Windows 侧（需 paramiko）
+python tests/e2e/server_full_regression.py --host 192.168.1.13 \
+    --ssh-user xong --ssh-password 123 \
+    --report docs/SERVER_REGRESSION_RESULTS.md
+
+# Linux 服务器侧
+python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
+    --report docs/SERVER_REGRESSION_RESULTS.md
+```
+
+---
+
+## 1. 网关服务器测试表（GW）
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| GW-01 | 服务进程与端口就绪 | 7 个 systemd 服务已启动 | 探测 `19601`、`19607`、`18080` TCP 监听 | 3 个端口全部可连接 | ✅ |
+| GW-02 | 管理端提升注册与分发表 | `group_servers(1001, web-gateway, smoke-web-proxy)` 存在；上联开启 | 以 `smoke-client` 向上层 `19600` 发 `group.auth.req` | `ok=true`，`groupId=1001`，`groupServerHost=192.168.1.13`，`groupServerPort=19601`，`dispatchToken=gateway-gs-token` | ✅ |
+| GW-03 | 网关管理端鉴权 | 账号 `web-gateway` | 发 `group.auth.req` | `ok=true`，`clientRoleId=2`，角色「管理端」，`guid=smoke-web-proxy` | ✅ |
+| GW-04 | 网关终端鉴权 | 账号 `smoke-client` | 发 `group.auth.req` | `ok=true`，`clientRoleId=3`，角色「终端」，`groupId=1001` | ✅ |
+| GW-05 | 网关终端加入分组 | 持有 `gateway-gs-token`；上层已建会话 | 向 `19601` 发 `group.join.req` | `ok=true`，`groupId=1001`，`primary=false`，`roleId=3` | ✅ |
+| GW-06 | 错误 dispatchToken | 同上 | 用 `bad-token` 发 `group.join.req` | `ok=false`，含 `invalid dispatch token` | ✅ |
+| GW-07 | 错误密码 | 账号 `smoke-client` | 用错误密码发 `group.auth.req` | `ok=false`，`invalid client account password` | ✅ |
+| GW-08 | 未知账号 | — | 用不存在的账号/GUID 发 `group.auth.req` | `ok=false` | ✅ |
+| GW-09 | Web 管理端登录页 | `sharepanel-admin-web` 运行 | `GET http://192.168.1.13:18080/login` | HTTP 200，页面非空 | ✅ |
+| GW-10 | 同 GUID 重鉴权会话替换 | 已建立 `guid-smoke` 会话 | 保持旧连接，以同一 GUID 再鉴权一次 | 新连接 `ok=true`；旧连接收到 `group.session.replaced` | ✅ |
+
+---
+
+## 2. 音频播放服务器测试表（AV）
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| AV-01 | 服务进程与端口就绪 | `sharepanel-player-group-server` 运行 | 探测 `19604`、`19602` | 两个端口均可连接 | ✅ |
+| AV-02 | 管理端提升注册与分发表 | `group_servers(1002, player-gs-mgmt, guid-player-gs-mgmt)`；`dbDriver=postgres` | 以 `player-primary` 发 `group.auth.req` | `ok=true`，`groupId=1002`，`groupServerPort=19604`，`dispatchToken=player-gs-token` | ✅ |
+| AV-03 | 播放管理端鉴权 | `player-gs-mgmt` | 发 `group.auth.req` | `ok=true`，`clientRoleId=2`，`primary=false` | ✅ |
+| AV-04 | 主播/分播角色鉴权 | `player-primary` / `player-replica-1` / `player-replica-2` | 分别发 `group.auth.req` | 主播 `primary=true`，分播 `primary=false`，均 `clientRoleId=3` | ✅ |
+| AV-05 | 主播放器加入分组 | 保持上联鉴权连接 | 向 `19604` 发 `group.join.req`（`guid-primary-player`） | `ok=true`，`groupId=1002`，`primary=true` | ✅ |
+| AV-06 | 分播放器加入分组 | 保持上联鉴权连接 | 向 `19604` 发 `group.join.req`（`guid-replica-1`） | `ok=true`，`groupId=1002`，`primary=false` | ✅ |
+| AV-07 | 错误 dispatchToken | — | 向 `19604` 发 `group.join.req` 用错误 token | `ok=false` | ✅ |
+| AV-08 | 未鉴权成员拒绝加入 | — | 用未在上层鉴权的 `ghost-player` 发 `group.join.req` | `ok=false`，含 `not dispatched` | ✅ |
+| AV-09 | 控制口合法命令仲裁 | 组服控制口 `19602` | 发 `player.command`（`av.cmd.play` / `play`） | `kind=group.command.ack`，`ok=true`，`seq` 回显，`cardId=av.cmd.play` | ✅ |
+| AV-10 | 非法参数拒绝 | 同上 | `av.cmd.speed` / `rate` 且 `value=99` | `ok=false`，`speed value must be within 0.5..3.0` | ✅ |
+| AV-11 | 跨组设备地址拒绝 | 同上 | `deviceAddress=1003/guid-primary-player` | `ok=false`，`device address does not resolve...` | ✅ |
+| AV-12 | 16 张 AV 卡片全量映射 | `cardId` 为 `av.cmd.*` | 逐卡发送 16 个 action（含 `materialId`/`positionUs`/`rate` 语义参数） | 16/16 `ok=true`，`cardId` 与 `seq` 一致 | ✅ |
+| AV-13 | 1 主 + 2 分播同步执行与回执 | 启动 3 个 `sharepanel-player` 上联并加入 | 持久控制口发 `av.cmd.play`，读取即时 ack 与 `group-ack` | `group-ack` 含 3 份 `ok=true` 回执；3 个播放器日志 `epoch/playback/rev/startAt` 完全一致 | ✅ |
+| AV-14 | unitId 与分组绑定校验 | 同上 | 发送 `unitId=3`（1002 应为 2） | 3 个播放器 `player.command.ack` 均 `ok=false` | ✅ |
+| AV-15 | LightShowServer 事件链路 | `lightshow-server` 运行，`18081` 可访问 | 通过控制中心下发 16 张 AV 卡片 | 16 张卡片编码 → 路由 → 仲裁 → 3 播放器解码执行 | 手工/专项脚本 `av_all_cards_live_e2e.py` |
+| AV-16 | Linux 核心 CTest | 远程已编译 | 运行 `ctest --output-on-failure` | 全部通过 | 见 CM-08 |
+
+---
+
+## 3. 终端（网关 / 播放器）连接分配测试表（TR）
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| TR-01 | 网关终端分配地址/令牌 | 1001 上联正常 | `smoke-client` 鉴权 | `192.168.1.13:19601` + `gateway-gs-token` | ✅ |
+| TR-02 | 播放器终端分配地址/令牌 | 1002 上联正常 | `player-primary` 鉴权 | `192.168.1.13:19604` + `player-gs-token` | ✅ |
+| TR-03 | 网关域与播放域分配隔离 | 两台上联正常 | 分别鉴权 1001 与 1002 终端 | `groupId` 与 `groupServerPort` 严格分离，互不串组 | ✅ |
+| TR-04 | 管理端/主播/分播角色 | 账号齐备 | 鉴权 `player-gs-mgmt`、`player-primary`、`player-replica-1` | `clientRoleId=2/3/3`；`primary=false/true/false` | ✅ |
+| TR-05 | 真实播放器进程上联就绪 | 配置文件 `player-*.local.json` | 启动 1 主 + 2 分播进程 | 3 个进程 `STATE ready=1 failure=None`，主播 `primary=1` | ✅ |
+| TR-06 | 播放终端错误密码拒绝 | `player-primary` | 用错误密码鉴权 | `ok=false` | ✅ |
+| TR-07 | 账号与 GUID 不匹配拒绝 | `player-primary` | 用正确密码 + 错误 GUID 鉴权 | `ok=false` | ✅ |
+| TR-08 | 跨组加入拒绝 | `guid-smoke` 已分配 1001 | 用 `player-gs-token` 向 `19604` 发 `group.join.req` | `ok=false` | 手工补充 |
+
+---
+
+## 4. 公共基础与关联服务测试表（CM）
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| CM-01 | 上层服务器监听 | `sharepanel-node` 运行 | 探测 `19600` | 可连接 | ✅ |
+| CM-02 | 7 个 systemd 服务 active | 服务已安装启用 | `systemctl is-active` 逐个检查 | 7/7 `active` | ✅ |
+| CM-03 | PostgreSQL 8 表在线 | `postgres/123` | 查询 `information_schema.tables` | 8 张表 | ✅ |
+| CM-04 | `group_servers` 绑定 | 数据库已迁移 | 查询 `group_servers` | `1001|web-gateway|smoke-web-proxy`、`1002|player-gs-mgmt|guid-player-gs-mgmt` | ✅ |
+| CM-05 | MQTT 账号认证 | Mosquitto `/etc/mosquitto/passwd` | `mqtttst/123` CONNECT；再用错密 CONNECT | CONNACK `0`；错密 `5` | ✅ |
+| CM-06 | LightShowServer Web | `18081` | `GET /` | HTTP 200 | ✅ |
+| CM-07 | FileServer HTTP/TCP | `19605`/`19606` | `GET /` + TCP 连接 | HTTP 200 + TCP 可连接 | ✅ |
+| CM-08 | Linux 核心 CTest | 远程已编译 | `ctest --output-on-failure -E tst_ui`（PlayerGroupServer + LightShowServer；无桌面环境排除 GUI `tst_ui`） | 全部通过 | ✅ |
+
+---
+
+## 5. 回归执行规则
+
+1. **公共代码变更**（`SharePanelClient` SDK、`SharePanelServer` 上层/分组协议、`AvEventCodec`、`GroupProtocol`、`GroupDirectory`、数据库脚本）：执行全部 GW + AV + TR + CM 用例。
+2. **播放器/Control 侧变更**：至少执行 AV + TR + CM；涉及协议或目录时升级为全量。
+3. **网关/Web 管理端变更**：至少执行 GW + TR + CM。
+4. **部署/配置文件变更**：执行全部用例并核对 `group_servers` 与 `dispatchToken`。
+5. 任何用例失败不得合并或上线；需将失败原因、修复提交与复测结果追加到 `docs/SERVER_REGRESSION_RESULTS.md`。

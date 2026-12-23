@@ -1,0 +1,618 @@
+#!/usr/bin/env python3
+"""192.168.1.13 Linux 服务器全模块回归测试（网关 / 音频播放 / 终端分配 / 公共基础）。
+
+只使用 Python 标准库；需要执行远端 shell 用例时可选安装 paramiko，
+或直接在 192.168.1.13 上以 --local-shell 运行。
+
+用法（Windows 侧）:
+    python tests/e2e/server_full_regression.py --host 192.168.1.13 \
+        --ssh-user xong --ssh-password 123 \
+        --report docs/SERVER_REGRESSION_RESULTS.md
+
+用法（Linux 服务器侧）:
+    python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
+        --report docs/SERVER_REGRESSION_RESULTS.md
+
+用例定义与说明见 docs/SERVER_REGRESSION_MATRIX.md。
+公共代码（SDK / 协议 / 数据库 / 服务框架）修改后必须全量执行本脚本。
+"""
+import argparse
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+MAGIC = b"SPGROUP1\n"
+
+CARDS = (
+    ("av.cmd.loadfile", "load_media", {"materialId": "av-material-1", "value": 1}),
+    ("av.cmd.seek", "seek", {"positionUs": 30, "value": 30}),
+    ("av.cmd.play", "play", {"value": 1}),
+    ("av.cmd.pause", "pause", {"value": 0}),
+    ("av.cmd.prevnext", "prevnext", {"value": 1}),
+    ("av.cmd.mute", "mute", {"value": 0}),
+    ("av.cmd.secondary", "secondary_output", {"value": 1}),
+    ("av.cmd.fadein", "fade_in", {"value": 1}),
+    ("av.cmd.fadeout", "fade_out", {"value": 0}),
+    ("av.cmd.midi", "midi", {"value": 1}),
+    ("av.cmd.timecode", "timecode", {"value": 1}),
+    ("av.cmd.fullscreen", "fullscreen", {"value": 1}),
+    ("av.cmd.snapshot", "snapshot", {"value": 1}),
+    ("av.cmd.volume", "volume", {"value": 66}),
+    ("av.cmd.speed", "rate", {"rate": 2.0, "value": 20}),
+    ("av.cmd.listmode", "list_mode", {"value": 3}),
+)
+
+GATEWAY_ACCOUNTS = (
+    ("web-gateway", "secret", "smoke-web-proxy", 2, False, 1001),
+    ("smoke-client", "smoke-secret", "guid-smoke", 3, False, 1001),
+)
+PLAYER_ACCOUNTS = (
+    ("player-gs-mgmt", "player-gs-secret", "guid-player-gs-mgmt", 2, False, 1002),
+    ("player-gs-term", "player-gs-term-secret", "guid-player-gs-term", 3, False, 1002),
+    ("player-primary", "player-primary-secret", "guid-primary-player", 3, True, 1002),
+    ("player-replica-1", "player-replica-1-secret", "guid-replica-1", 3, False, 1002),
+    ("player-replica-2", "player-replica-2-secret", "guid-replica-2", 3, False, 1002),
+)
+SERVICES = (
+    "sharepanel-node",
+    "sharepanel-admin-web",
+    "sharepanel-group-server",
+    "sharepanel-intermediate",
+    "sharepanel-player-group-server",
+    "lightshow-server",
+    "fileserver",
+)
+
+
+class Runner:
+    def __init__(self, args):
+        self.args = args
+        self.results = []
+        self.started_players = []
+        self.ssh = None
+        if not args.local_shell:
+            try:
+                import paramiko
+            except ImportError:
+                raise SystemExit("远端 shell 用例需要 paramiko；请安装或使用 --local-shell")
+            self.ssh = paramiko.SSHClient()
+            self.ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            self.ssh.connect(args.ssh_host, username=args.ssh_user,
+                             password=args.ssh_password, timeout=15)
+
+    def close(self):
+        if self.started_players:
+            self.stop_players(self.started_players)
+        if self.ssh:
+            self.ssh.close()
+
+    def shell(self, command, timeout=60):
+        if self.ssh:
+            _, out, err = self.ssh.exec_command(command, timeout=timeout)
+            code = out.channel.recv_exit_status()
+            return code, out.read().decode("utf-8", errors="replace"), err.read().decode("utf-8", errors="replace")
+        proc = subprocess.run(["bash", "-lc", command], capture_output=True, text=True, timeout=timeout)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def check(self, case_id, module, name, fn):
+        try:
+            ok, detail = fn()
+            status = "PASS" if ok else "FAIL"
+        except Exception as exc:  # noqa: BLE001 - test harness must capture all failures
+            status = "FAIL"
+            detail = "%s: %s" % (type(exc).__name__, exc)
+        self.results.append({
+            "id": case_id,
+            "module": module,
+            "name": name,
+            "status": status,
+            "detail": str(detail).replace("\n", " ").strip()[:400],
+        })
+        print("[%s] %-6s %-4s %s" % (status, module, case_id, name), flush=True)
+        if status == "FAIL":
+            print("       -> %s" % detail, flush=True)
+
+    # ---- protocol helpers -------------------------------------------------
+    def frame(self, port, obj, timeout=4.0, host=None):
+        host = host or self.args.host
+        payload = MAGIC + json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(struct.pack(">I", len(payload)) + payload)
+            header = b""
+            while len(header) < 4:
+                chunk = sock.recv(4 - len(header))
+                if not chunk:
+                    raise RuntimeError("connection closed before frame header")
+                header += chunk
+            size = struct.unpack(">I", header)[0]
+            body = b""
+            while len(body) < size:
+                chunk = sock.recv(size - len(body))
+                if not chunk:
+                    break
+                body += chunk
+            if not body.startswith(MAGIC):
+                raise RuntimeError("unexpected group control magic")
+            return json.loads(body[len(MAGIC):].decode("utf-8"))
+
+    def auth(self, account, password, guid, name="regression", request_id=101):
+        return self.frame(self.args.center_port, {
+            "kind": "group.auth.req",
+            "requestId": request_id,
+            "account": account,
+            "password": password,
+            "guid": guid,
+            "name": name,
+        })
+
+    def join(self, port, guid, token, name="regression", request_id=2):
+        return self.frame(port, {
+            "kind": "group.join.req",
+            "requestId": request_id,
+            "guid": guid,
+            "name": name,
+            "token": token,
+        })
+
+    def http(self, port, path="/"):
+        url = "http://%s:%d%s" % (self.args.host, port, path)
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            return resp.status, len(resp.read())
+
+    def tcp_open(self, port):
+        with socket.create_connection((self.args.host, port), timeout=3):
+            return True
+
+    def control_command(self, obj, expect_lines=1):
+        with socket.create_connection((self.args.host, self.args.control_port), timeout=5) as sock:
+            sock.settimeout(3.0)
+            sock.sendall((json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8"))
+            buf = b""
+            deadline = time.time() + 2.0
+            while buf.count(b"\n") < expect_lines and time.time() < deadline:
+                try:
+                    chunk = sock.recv(16384)
+                    if not chunk:
+                        break
+                    buf += chunk
+                except socket.timeout:
+                    break
+            return [json.loads(line) for line in buf.decode("utf-8").splitlines() if line.strip()]
+
+    def make_command(self, seq, card_id, action, params, unit_id=2, device_address=None):
+        return {
+            "kind": "player.command",
+            "schemaVersion": 1,
+            "seq": seq,
+            "deviceAddress": device_address or "1002/guid-primary-player",
+            "groupId": 1002,
+            "cardId": card_id,
+            "action": action,
+            "scope": "all",
+            "params": dict(params, unitId=unit_id),
+            "issuedAtUs": 0,
+        }
+
+    def players_running(self):
+        code, out, _ = self.shell("pgrep -f 'sharepanel-player --config' | wc -l")
+        return code == 0 and int(out.strip() or "0") >= 3
+
+    def start_players(self, force_restart=False):
+        if force_restart:
+            self.stop_players(True)
+        elif self.players_running():
+            return
+        script = """import subprocess
+root='/home/xong/SHarePanelPlayerGroupServer'
+for a in ('player-primary','player-replica-1','player-replica-2'):
+    cfg=root+'/config/'+a+'.local.json'
+    log=open('/home/xong/logs/'+a+'.test.log','wb')
+    p=subprocess.Popen([root+'/build-linux/sharepanel-player','--config',cfg],
+                       stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                       cwd=root, start_new_session=True)
+    print(p.pid)
+"""
+        self.shell("cat > /tmp/spgs_start_players.py <<'PYEOF'\n%s\nPYEOF\npython3 /tmp/spgs_start_players.py" % script)
+        self.started_players = True
+        time.sleep(2.5)
+
+    def stop_players(self, _):
+        self.shell("pkill -f 'sharepanel-player --config' || true")
+
+    # ---- test cases ------------------------------------------------------
+    def run_all(self):
+        a = self.args
+
+        # ============ A. 网关服务器 (GW) ============
+        self.check("GW-01", "GW", "网关服务进程与端口就绪", lambda: (
+            all(self.tcp_open(p) for p in (a.gateway_port, a.intermediate_port, a.admin_port)),
+            "ports %d/%d/%d open" % (a.gateway_port, a.intermediate_port, a.admin_port)))
+
+        def gw_dispatch():
+            r = self.auth("smoke-client", "smoke-secret", "guid-smoke")
+            ok = (r.get("ok") is True and r.get("groupId") == 1001 and
+                  r.get("groupServerHost") == "192.168.1.13" and
+                  r.get("groupServerPort") == a.gateway_port and
+                  bool(r.get("dispatchToken")))
+            return ok, r
+        self.check("GW-02", "GW", "网关管理端提升注册与分发表", gw_dispatch)
+
+        for i, (acc, pw, guid, role_id, _, gid) in enumerate(GATEWAY_ACCOUNTS):
+            self.check("GW-0%d" % (3 + i), "GW", "网关账号鉴权 %s" % acc, lambda acc=acc, pw=pw, guid=guid, role_id=role_id, gid=gid: (
+                (lambda r: (r.get("ok") is True and r.get("groupId") == gid and
+                            r.get("guid") == guid and r.get("clientRoleId") == role_id, r))(self.auth(acc, pw, guid))))
+
+        def gw_join():
+            r = self.join(a.gateway_port, "guid-smoke", "gateway-gs-token", "SmokeRegression")
+            return (r.get("ok") is True and r.get("groupId") == 1001 and
+                    r.get("primary") is False and r.get("roleId") == 3, r)
+        self.check("GW-05", "GW", "网关终端加入分组 group.join.req", gw_join)
+
+        def gw_bad_token():
+            r = self.join(a.gateway_port, "guid-smoke", "bad-token")
+            return (r.get("ok") is False and "dispatch token" in r.get("error", ""), r)
+        self.check("GW-06", "GW", "网关错误 dispatchToken 拒绝加入", gw_bad_token)
+
+        def gw_bad_password():
+            r = self.auth("smoke-client", "wrong-password", "guid-smoke")
+            return (r.get("ok") is False and "password" in r.get("error", ""), r)
+        self.check("GW-07", "GW", "网关错误密码拒绝鉴权", gw_bad_password)
+
+        def gw_unknown_account():
+            r = self.auth("no-such-account", "x", "guid-no-such")
+            return (r.get("ok") is False, r)
+        self.check("GW-08", "GW", "网关未知账号拒绝鉴权", gw_unknown_account)
+
+        def gw_web():
+            code, size = self.http(a.admin_port, "/login")
+            return (code == 200 and size > 100, "HTTP %d %d bytes" % (code, size))
+        self.check("GW-09", "GW", "网关 Web 管理端登录页", gw_web)
+
+        def gw_session_replaced():
+            s1 = socket.create_connection((a.host, a.center_port), timeout=4)
+            try:
+                payload = MAGIC + json.dumps({
+                    "kind": "group.auth.req", "requestId": 77,
+                    "account": "smoke-client", "password": "smoke-secret",
+                    "guid": "guid-smoke", "name": "SmokeRegression",
+                }, separators=(",", ":")).encode()
+                s1.sendall(struct.pack(">I", len(payload)) + payload)
+                s1.settimeout(3.0)
+                first = s1.recv(4096)
+                # 第二个连接使用同一 guid 触发会话替换通知
+                r2 = self.auth("smoke-client", "smoke-secret", "guid-smoke", request_id=78)
+                notice = b""
+                try:
+                    while len(notice) < 4:
+                        notice += s1.recv(4 - len(notice))
+                    if len(notice) == 4:
+                        n = struct.unpack(">I", notice)[0]
+                        body = b""
+                        while len(body) < n:
+                            body += s1.recv(n - len(body))
+                        obj = json.loads(body[len(MAGIC):].decode())
+                        return (obj.get("kind") == "group.session.replaced" and r2.get("ok") is True, obj)
+                except socket.timeout:
+                    return False, "no group.session.replaced notice; first=%r" % first[:120]
+            finally:
+                s1.close()
+        self.check("GW-10", "GW", "同 GUID 重鉴权触发会话替换通知", gw_session_replaced)
+
+        # ============ B. 音频播放服务器 (AV) ============
+        self.check("AV-01", "AV", "播放器分组服务器进程与端口就绪", lambda: (
+            all(self.tcp_open(p) for p in (a.player_port, a.control_port)),
+            "ports %d/%d open" % (a.player_port, a.control_port)))
+
+        def av_dispatch():
+            r = self.auth("player-primary", "player-primary-secret", "guid-primary-player")
+            ok = (r.get("ok") is True and r.get("groupId") == 1002 and
+                  r.get("groupServerHost") == "192.168.1.13" and
+                  r.get("groupServerPort") == a.player_port and
+                  r.get("dispatchToken") == "player-gs-token" and r.get("primary") is True)
+            return ok, r
+        self.check("AV-02", "AV", "播放器管理端提升注册与分发表", av_dispatch)
+
+        for i, (acc, pw, guid, role_id, primary, gid) in enumerate(PLAYER_ACCOUNTS):
+            self.check("AV-0%d" % (3 + i), "AV", "播放域账号鉴权 %s" % acc, lambda acc=acc, pw=pw, guid=guid, role_id=role_id, primary=primary, gid=gid: (
+                (lambda r: (r.get("ok") is True and r.get("groupId") == gid and
+                            r.get("guid") == guid and r.get("clientRoleId") == role_id and
+                            r.get("primary") is primary, r))(self.auth(acc, pw, guid))))
+
+        def av_join(guid, expect_primary):
+            with socket.create_connection((a.host, a.center_port), timeout=4) as s:
+                p = MAGIC + json.dumps({
+                    "kind": "group.auth.req", "requestId": 91,
+                    "account": "player-primary" if expect_primary else "player-replica-1",
+                    "password": "player-primary-secret" if expect_primary else "player-replica-1-secret",
+                    "guid": guid, "name": guid,
+                }, separators=(",", ":")).encode()
+                s.sendall(struct.pack(">I", len(p)) + p)
+                time.sleep(0.15)
+                r = self.join(a.player_port, guid, "player-gs-token", guid)
+                return (r.get("ok") is True and r.get("groupId") == 1002 and
+                        r.get("primary") is expect_primary and r.get("roleId") == 3, r)
+        self.check("AV-08", "AV", "主播放器加入 1002 分组", lambda: av_join("guid-primary-player", True))
+        self.check("AV-09", "AV", "分播放器加入 1002 分组", lambda: av_join("guid-replica-1", False))
+
+        def av_bad_join():
+            r = self.join(a.player_port, "guid-primary-player", "bad-token")
+            return (r.get("ok") is False, r)
+        self.check("AV-10", "AV", "播放器错误 dispatchToken 拒绝加入", av_bad_join)
+
+        def av_not_dispatched():
+            r = self.join(a.player_port, "ghost-player", "player-gs-token")
+            return (r.get("ok") is False and "dispatched" in r.get("error", ""), r)
+        self.check("AV-11", "AV", "未上联鉴权成员拒绝加入", av_not_dispatched)
+
+        self.check("AV-12", "AV", "控制口合法命令仲裁", lambda: (
+            (lambda r: (r.get("ok") is True and r.get("seq") == 401 and r.get("cardId") == "av.cmd.play", r))(
+                self.control_command(self.make_command(401, "av.cmd.play", "play", {"value": 1}))[0])))
+
+        def av_bad_param():
+            r = self.control_command(self.make_command(402, "av.cmd.speed", "rate", {"value": 99}))[0]
+            return (r.get("ok") is False and "0.5..3.0" in r.get("error", ""), r)
+        self.check("AV-13", "AV", "控制口非法参数拒绝", av_bad_param)
+
+        def av_bad_address():
+            r = self.control_command(self.make_command(
+                403, "av.cmd.play", "play", {"value": 1}, device_address="1003/guid-primary-player"))[0]
+            return (r.get("ok") is False and "device address" in r.get("error", ""), r)
+        self.check("AV-14", "AV", "跨组/非本组设备地址拒绝", av_bad_address)
+
+        def av_all_cards():
+            bad = []
+            for idx, (card, action, params) in enumerate(CARDS):
+                r = self.control_command(self.make_command(500 + idx, card, action, params))[0]
+                if not (r.get("ok") is True and r.get("cardId") == card and r.get("seq") == 500 + idx):
+                    bad.append((card, r))
+            return (not bad, "16/16 ok" if not bad else bad)
+        self.check("AV-15", "AV", "16 张 AV 卡片控制口全量映射", av_all_cards)
+
+        def av_sync():
+            # 前面的 join 探测使用相同 GUID 会替换注册表条目，因此强制重启 3 个真实播放器，
+            # 保证注册表中恰好有 3 个在线成员后再验证同步与回执汇总。
+            self.start_players(force_restart=True)
+            lines = self.control_command(self.make_command(601, "av.cmd.play", "play", {"value": 1}), expect_lines=2)
+            if len(lines) < 2:
+                return False, "only %d ack line(s): %s" % (len(lines), lines)
+            group_ack = lines[1]
+            replies = group_ack.get("replies", [])
+            guids = sorted(x.get("playerGuid") for x in replies)
+            ok = (group_ack.get("ok") is True and len(replies) == 3 and
+                  all(x.get("ok") for x in replies) and
+                  guids == ["guid-primary-player", "guid-replica-1", "guid-replica-2"])
+            detail = {"group_ack": group_ack}
+            if ok:
+                code, out, _ = self.shell(
+                    "grep 'seq=601' /home/xong/logs/player-primary.test.log /home/xong/logs/player-replica-1.test.log /home/xong/logs/player-replica-2.test.log 2>/dev/null || true")
+                events = []
+                for line in out.splitlines():
+                    m = re.search(r"epoch=(\d+) playback=(\d+) rev=(\d+) startAt=(\d+)", line)
+                    if m:
+                        events.append(m.groups())
+                detail["events"] = events
+                ok = len(events) == 3 and len(set(events)) == 1
+            return ok, detail
+        self.check("AV-16", "AV", "1 主 + 2 分播同步执行与 3 份回执汇总", av_sync)
+
+        def av_unit_reject():
+            self.start_players(force_restart=True)
+            seq = 6000 + int(time.time()) % 10000
+            lines = self.control_command(self.make_command(
+                seq, "av.cmd.play", "play", {"value": 1}, unit_id=3), expect_lines=2)
+            if len(lines) < 2:
+                return False, "missing group-ack"
+            group_ack = lines[1]
+            # CommandAckCollector 在首个失败回执时立即结束汇总（fail-fast），
+            # 因此 group-ack 为 ok=false 并附带 unitId 错误；其余 2 个 ack 在组服日志中核对。
+            code, out, _ = self.shell(
+                "grep 'ack seq=%d' /home/xong/logs/sharepanel-player-group-server.service.log || true" % seq)
+            rejected = [g for g in ("guid-primary-player", "guid-replica-1", "guid-replica-2")
+                        if ("ack seq=%d player=%s ok=0" % (seq, g)) in out]
+            ok = (group_ack.get("ok") is False and
+                  "unitId does not match" in group_ack.get("error", "") and
+                  len(rejected) == 3)
+            return ok, {"group_ack": group_ack, "rejected": rejected}
+        self.check("AV-17", "AV", "unitId=3 与 1002 绑定不符被播放器拒绝", av_unit_reject)
+
+        # ============ C. 终端连接与分配 (TR) ============
+        def tr_gw_alloc():
+            r = self.auth("smoke-client", "smoke-secret", "guid-smoke", request_id=110)
+            return (r.get("groupServerHost") == "192.168.1.13" and
+                    r.get("groupServerPort") == a.gateway_port and
+                    r.get("dispatchToken") == "gateway-gs-token", r)
+        self.check("TR-01", "TR", "网关终端分配地址/令牌", tr_gw_alloc)
+
+        def tr_player_alloc():
+            r = self.auth("player-primary", "player-primary-secret", "guid-primary-player", request_id=111)
+            return (r.get("groupServerHost") == "192.168.1.13" and
+                    r.get("groupServerPort") == a.player_port and
+                    r.get("dispatchToken") == "player-gs-token", r)
+        self.check("TR-02", "TR", "播放器终端分配地址/令牌", tr_player_alloc)
+
+        def tr_isolation():
+            gw = self.auth("smoke-client", "smoke-secret", "guid-smoke", request_id=112)
+            pl = self.auth("player-replica-2", "player-replica-2-secret", "guid-replica-2", request_id=113)
+            ok = (gw.get("groupId") == 1001 and gw.get("groupServerPort") == a.gateway_port and
+                  pl.get("groupId") == 1002 and pl.get("groupServerPort") == a.player_port and
+                  gw.get("groupServerPort") != pl.get("groupServerPort"))
+            return ok, {"gateway": gw, "player": pl}
+        self.check("TR-03", "TR", "网关域与播放域分配隔离", tr_isolation)
+
+        def tr_roles():
+            mgmt = self.auth("player-gs-mgmt", "player-gs-secret", "guid-player-gs-mgmt", request_id=114)
+            primary = self.auth("player-primary", "player-primary-secret", "guid-primary-player", request_id=115)
+            replica = self.auth("player-replica-1", "player-replica-1-secret", "guid-replica-1", request_id=116)
+            ok = (mgmt.get("clientRoleId") == 2 and mgmt.get("primary") is False and
+                  primary.get("clientRoleId") == 3 and primary.get("primary") is True and
+                  replica.get("clientRoleId") == 3 and replica.get("primary") is False)
+            return ok, {"mgmt": mgmt.get("clientRoleId"), "primary": primary.get("primary"),
+                        "replica": replica.get("primary")}
+        self.check("TR-04", "TR", "管理端/主播/分播角色与主键", tr_roles)
+
+        def tr_live_players():
+            self.start_players()
+            code, out, _ = self.shell(
+                "grep -h 'STATE' /home/xong/logs/player-primary.test.log /home/xong/logs/player-replica-1.test.log /home/xong/logs/player-replica-2.test.log 2>/dev/null || true")
+            states = out.strip().splitlines()
+            ok = (len(states) >= 3 and
+                  sum(1 for s in states if "ready=1" in s and "failure=None" in s) >= 3 and
+                  any("primary=1" in s for s in states))
+            return ok, states[-3:]
+        self.check("TR-05", "TR", "真实播放器进程上联与鉴权就绪", tr_live_players)
+
+        def tr_bad_password_1002():
+            r = self.auth("player-primary", "wrong", "guid-primary-player", request_id=117)
+            return (r.get("ok") is False, r)
+        self.check("TR-06", "TR", "播放终端错误密码拒绝", tr_bad_password_1002)
+
+        def tr_guid_mismatch():
+            r = self.auth("player-primary", "player-primary-secret", "guid-wrong", request_id=118)
+            return (r.get("ok") is False, r)
+        self.check("TR-07", "TR", "账号与 GUID 不匹配拒绝", tr_guid_mismatch)
+
+        # ============ D. 公共基础与关联服务 (CM) ============
+        self.check("CM-01", "CM", "上层服务器监听 19600", lambda: (
+            self.tcp_open(a.center_port), "port %d open" % a.center_port))
+
+        def cm_services():
+            code, out, err = self.shell("systemctl is-active " + " ".join(SERVICES))
+            active = out.strip().splitlines()
+            return (code == 0 and len(active) == len(SERVICES) and all(x == "active" for x in active),
+                    dict(zip(SERVICES, active)) if len(active) == len(SERVICES) else out + err)
+        self.check("CM-02", "CM", "7 个 systemd 服务 active", cm_services)
+
+        def cm_db():
+            cmd = ("PGPASSWORD='%s' psql -h 127.0.0.1 -U postgres -d sharepanel -A -t "
+                   "-c \"select count(*) from information_schema.tables where table_schema='public';\"") % a.pg_password
+            code, out, err = self.shell(cmd)
+            return (code == 0 and out.strip() == "8", (out or err).strip())
+        self.check("CM-03", "CM", "PostgreSQL sharepanel 8 张表在线", cm_db)
+
+        def cm_binding():
+            cmd = ("PGPASSWORD='%s' psql -h 127.0.0.1 -U postgres -d sharepanel -A -F '|' -t "
+                   "-c 'select group_id,account,guid from group_servers order by group_id;'") % a.pg_password
+            code, out, _ = self.shell(cmd)
+            lines = [x.strip() for x in out.splitlines() if x.strip()]
+            expected = ["1001|web-gateway|smoke-web-proxy", "1002|player-gs-mgmt|guid-player-gs-mgmt"]
+            return (code == 0 and lines == expected, lines)
+        self.check("CM-04", "CM", "group_servers 1001/1002 绑定", cm_binding)
+
+        def cm_mqtt():
+            script = """import socket
+def conn(user,pw):
+    s=socket.create_connection(('127.0.0.1',1883),timeout=3)
+    name=user.encode()
+    client=b'spgs-regression'
+    payload=(b'\\x00\\x04MQTT\\x04\\xc2\\x00\\x3c'
+             +len(client).to_bytes(2,'big')+client
+             +len(name).to_bytes(2,'big')+name
+             +len(pw).to_bytes(2,'big')+pw.encode())
+    s.sendall(b'\\x10'+bytes([len(payload)])+payload)
+    s.recv(1); rem=s.recv(1); body=s.recv(rem[0])
+    s.close(); return body[1] if len(body)>1 else -1
+print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a.mqtt_user)
+            cmd = "cat > /tmp/spgs_mqtt_probe.py <<'PYEOF'\n%s\nPYEOF\npython3 /tmp/spgs_mqtt_probe.py" % script
+            code, out, err = self.shell(cmd)
+            return (code == 0 and out.strip() == "0 5", (out or err).strip())
+        self.check("CM-05", "CM", "MQTT 账号 mqtttst 认证与错密拒绝", cm_mqtt)
+
+        def cm_lightshow():
+            code, size = self.http(a.lightshow_port, "/")
+            return (code == 200 and size > 1000, "HTTP %d %d bytes" % (code, size))
+        self.check("CM-06", "CM", "LightShowServer Web 控制台", cm_lightshow)
+
+        def cm_fileserver():
+            c1, s1 = self.http(a.fileserver_http_port, "/")
+            return (c1 == 200 and self.tcp_open(19605), "HTTP %d %d bytes + TCP 19605" % (c1, s1))
+        self.check("CM-07", "CM", "FileServer HTTP/TCP 服务", cm_fileserver)
+
+        def cm_ctest():
+            dirs = (
+                "/home/xong/SHarePanelPlayerGroupServer/build-linux",
+                "/home/xong/SHarePanelLightShowServer/build-linux",
+            )
+            # 无桌面环境下排除 LightShowServer 的 GUI tst_ui（需 X11/OpenGL 窗口）。
+            code, out, err = self.shell(
+                "for d in %s; do [ -f \"$d/CTestTestfile.cmake\" ] || continue; "
+                "(cd $d && ctest --output-on-failure -E tst_ui) || exit 1; done"
+                % " ".join(dirs), timeout=300)
+            return (code == 0, (out + err).strip()[-600:])
+        self.check("CM-08", "CM", "Linux 核心 CTest 通过（无界面排除 tst_ui）", cm_ctest)
+
+    def write_reports(self, report_path, json_path):
+        counts = {"PASS": 0, "FAIL": 0}
+        for r in self.results:
+            counts[r["status"]] += 1
+        lines = [
+            "# 服务器全模块回归测试结果",
+            "",
+            "- 目标主机：`%s`" % self.args.host,
+            "- 执行时间：`%s`" % time.strftime("%Y-%m-%d %H:%M:%S"),
+            "- 总计：**%d** 项，PASS **%d**，FAIL **%d**" % (len(self.results), counts["PASS"], counts["FAIL"]),
+            "- 用例定义与执行说明：`docs/SERVER_REGRESSION_MATRIX.md`",
+            "- 自动化脚本：`tests/e2e/server_full_regression.py`",
+            "",
+            "| 用例 | 模块 | 测试项 | 结果 | 实际结果 / 证据 |",
+            "|---|---|---|---|---|",
+        ]
+        for r in self.results:
+            detail = r["detail"].replace("|", "\\|")
+            lines.append("| %s | %s | %s | %s | %s |" %
+                         (r["id"], r["module"], r["name"], r["status"], detail))
+        Path(report_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(report_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if json_path:
+            Path(json_path).write_text(json.dumps({
+                "host": self.args.host,
+                "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "summary": counts,
+                "cases": self.results,
+            }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print("\nSUMMARY: %d total, %d PASS, %d FAIL" %
+              (len(self.results), counts["PASS"], counts["FAIL"]))
+        return counts["FAIL"]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="192.168.1.13")
+    ap.add_argument("--ssh-host", default=None, help="SSH host (defaults to --host)")
+    ap.add_argument("--ssh-user", default="xong")
+    ap.add_argument("--ssh-password", default="123")
+    ap.add_argument("--local-shell", action="store_true", help="run shell checks locally")
+    ap.add_argument("--center-port", type=int, default=19600)
+    ap.add_argument("--gateway-port", type=int, default=19601)
+    ap.add_argument("--intermediate-port", type=int, default=19607)
+    ap.add_argument("--player-port", type=int, default=19604)
+    ap.add_argument("--control-port", type=int, default=19602)
+    ap.add_argument("--admin-port", type=int, default=18080)
+    ap.add_argument("--lightshow-port", type=int, default=18081)
+    ap.add_argument("--fileserver-http-port", type=int, default=19606)
+    ap.add_argument("--pg-password", default="123")
+    ap.add_argument("--mqtt-user", default="mqtttst")
+    ap.add_argument("--mqtt-password", default="123")
+    ap.add_argument("--report", default="docs/SERVER_REGRESSION_RESULTS.md")
+    ap.add_argument("--json-report", default=None)
+    args = ap.parse_args()
+    args.ssh_host = args.ssh_host or args.host
+
+    runner = Runner(args)
+    try:
+        runner.run_all()
+        return runner.write_reports(args.report, args.json_report)
+    finally:
+        runner.close()
+
+
+if __name__ == "__main__":
+    sys.exit(1 if main() else 0)
