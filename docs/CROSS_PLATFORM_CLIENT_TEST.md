@@ -10,7 +10,7 @@
 | Linux 服务器本机 | `192.168.1.13` | 在线，42/42 回归 + 主工程 CTest 1/1 通过 | 7 个 systemd 服务 |
 | Windows 局域网 | `192.168.1.2` | 在线，客户端实测通过 | `smoke-client`、`player-gs-term` |
 | RK3576 (aarch64) | `192.168.1.29` / `192.168.150.253`，`root/123456` | **在线，客户端实测通过** | `rk3576-client / rk3576-secret / guid-rk3576-client`（1001，已入库） |
-| Android 平板 (arm64-v8a) | `192.168.150.2`，ADB `AVFGNU1409401131` | **离线（ADB 与 5555 均不通）** | `android-client / android-secret / guid-android-client`（1001） |
+| Android 平板 (arm64-v8a) | ADB `AVFGNU1409401131`（荣耀 AGM3-W09HN，Android 10） | **ADB 已授权、APK 安装成功；WiFi 未连接局域网，AN-02~AN-04 待联网** | `android-client / android-secret / guid-android-client`（1001） |
 
 ## 2. 本机与 Windows 局域网测试结果
 
@@ -45,10 +45,10 @@
 
 | 用例 | 测试项 | 操作步骤 | 预期结果 | 当前状态 |
 |---|---|---|---|---|
-| AN-01 | 安装客户端 | `adb devices` 确认 `AVFGNU1409401131`，`adb install -r -d android-client-192168113.apk` | 安装成功，无 `libc++_shared.so` 符号错误 | PENDING（设备离线） |
-| AN-02 | 客户端连接上层服务器 | 启动 `org.qtproject.example.sharepanel_node` | TCP 连接 `192.168.1.13:19600`，`peers` 出现 `guid-android-client` | PENDING |
-| AN-03 | 分组分配与加入 | 检查鉴权响应与 19601 加入 | `1001` → `192.168.1.13:19601`、`gateway-gs-token` | PENDING |
-| AN-04 | 文件/业务互通 | 与 Windows/RK3576 客户端互传测试文件 | 文件到达 `incoming` 且内容一致 | PENDING |
+| AN-01 | 安装客户端 | `adb devices` 确认 `AVFGNU1409401131`，`adb install -r -d -g android-client-192168113.apk`（需先唤醒平板并解锁，荣耀定制安装器在息屏时会报 `ADB block reject because activity go paused`） | 安装成功，无 `libc++_shared.so` 符号错误 | **PASS**（`Success`，`lastUpdateTime=2026-12-23 19:48:33`） |
+| AN-02 | 客户端连接上层服务器 | `adb shell pm clear org.qtproject.example.sharepanel_node` 清除指向旧 RK3576 `192.168.1.29:19080` 的 `web-client-config.json`，再 `adb shell am start -n org.qtproject.example.sharepanel_node/org.qtproject.qt.android.bindings.QtActivity` | TCP 连接 `192.168.1.13:19600`，`peers` 出现 `guid-android-client` | PENDING（平板 WiFi 处于 DISCONNECTED，`ip -4 addr` 仅 `127.0.0.1`，`ping 192.168.1.13` 报 `Network is unreachable`） |
+| AN-03 | 分组分配与加入 | 检查鉴权响应与 19601 加入 | `1001` → `192.168.1.13:19601`、`gateway-gs-token` | PENDING（同 AN-02） |
+| AN-04 | 文件/业务互通 | 与 Windows/RK3576 客户端互传测试文件 | 文件到达 `incoming` 且内容一致 | PENDING（同 AN-02；旧 headless 客户端模式限制同 RK-04） |
 
 ## 5. 设备上线后的快捷命令
 
@@ -57,8 +57,14 @@
 cd /d/CodeBudd/SHarePanel
 python tests/e2e/rk3576_client_setup.py --rk-host 192.168.1.29 --rk-password 123456
 
-# Android 平板安装（USB 连接或 adb connect 192.168.150.2:5555 后）
-adb install -r -d build-android-arm64-ndk27/apps/sharepanel-node/android-build/android-client-192168113.apk
+# Android 平板安装（先唤醒解锁屏幕，荣耀定制安装器息屏会拒绝 ADB 安装）
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell input keyevent 82
+adb install -r -d -g build-android-arm64-ndk27/apps/sharepanel-node/android-build/android-client-192168113.apk
+
+# 清除可能指向旧服务器的 web-client-config.json 并启动 headless 客户端
+adb shell pm clear org.qtproject.example.sharepanel_node
+adb shell am start -n org.qtproject.example.sharepanel_node/org.qtproject.qt.android.bindings.QtActivity
 
 # 查看服务端在线会话
 ssh xong@192.168.1.13 "PGPASSWORD=123 psql -h 127.0.0.1 -U postgres -d sharepanel -c 'select group_id,account,guid,last_seen_us from peers order by group_id,account;'"
