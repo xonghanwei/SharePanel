@@ -203,7 +203,7 @@ struct PlayerStatusSnapshot {
 
 | 步骤 | 名称 | 交付内容 | 验收标准 |
 |---|---|---|---|
-| **8** | 房间管理器抽象与多房间配置 | `RoomManager`、`RoomManagerRegistry`、`rooms[]` 配置解析（兼容旧单组）、逆序优雅退出 | 旧单组配置行为不变；12/12 ctest + 42/42 现有回归通过；2 个房间可同时启动并互不干扰 |
+| **8** | 房间管理器抽象与多房间配置（**已完成**） | `RoomManager`、`RoomManagerRegistry`、`rooms[]` 配置解析（兼容旧单组）、逆序优雅退出 | 旧单组配置行为不变；13/13 ctest + 42/42 现有回归通过；2 个房间可同时启动并互不干扰 |
 | **9** | 播放器状态监控 | `PlayerStatusModel`、`player.status.report/resp/view/alarm`、`PlayerStatusMonitor`、控制口 `player.status.query` | 1 主 2 分播上报周期状态；Web/控制口可查所有播放器在线、角色、epoch/rev、applied/rejected；分播掉线 6s 内告警 |
 | **10** | 数据转发增强与安全 | `DataRouter` 多 kind 分流、`scope=single` 单播、帧分片、控制口 `--control-token` 与来源 allowlist | 单播仅目标播放器收到；未授权控制口被拒绝；跨组控制命令仍被拒绝；状态/命令互不串扰 |
 | **11** | 播放画面显示（P1） | `IPlaybackFrameSource`、`StatusCardFrameSource`、`FrameRelay`、Web 画面墙（HTTP + WebSocket） | 3 个播放器缩略图在画面墙实时显示；帧大小 ≤ 262144 或分片重组一致；无媒体环境可验证 |
@@ -243,3 +243,36 @@ struct PlayerStatusSnapshot {
 2. **播放画面的来源**：先做「状态卡缩略图 + Web 画面墙」（P1），还是直接接入真实播放器窗口抓屏/视频流（P2/P3）？目标平台是否包含 Android 真机画面？
 3. **状态监控的呈现**：只在播放器分组服务器自带 Web 监控页查看，还是需要上送到上层超管 Web（`18080`）与 `LightShowServer` 控制中心？
 4. **主播放器掉线策略**：本期仅告警 + 人工切换，还是需要自动把某个分播提升为主播（涉及上层 `group_role` 与设备地址语义变更）？
+
+---
+
+## 9. 步骤 8 实施记录（2026-12-23）
+
+按推荐默认决策 **D1 / D2 / D3** 先行落地步骤 8（不依赖 §8 其余 3 个问题的答案，且完全向后兼容旧单分组配置）：
+
+### 9.1 新增 / 修改文件
+
+| 文件 | 说明 |
+|---|---|
+| `src/config/RoomManagerConfig.h/.cpp` | `expandRooms()` / `applyAliases()`：解析 `rooms[]`，由顶层默认项合并每房间覆盖项；自动派生多房间端口与分房间 `stateDb`；校验 `groupId / roomId / clientPort / controlPort` 唯一性 |
+| `src/config/JsonConfig.h` | 将 `optionValue / optionPortStrict / optionUInt / optionUIntStrict` 提升为公共内联函数，供主入口与 `RoomManager` 共用 |
+| `src/control/RoomManager.h/.cpp` | 每房间独立 `IRoomStateStore`、`RoomPlaybackService`、`SessionService`、`CommandArbiter`、`CommandAckCollector`、`IntermediateServerHandle` 与 `QTcpServer` 控制口；完整迁移原控制口 JSON / Modbus 十六进制解码、AV 编解码、ACK 汇总与观察者逻辑 |
+| `src/control/RoomManagerRegistry.h/.cpp` | 按配置顺序启动、逆序 `notifyOffline` + `close`；单房间保留 CLI/env 全量覆盖，多房间禁用全局端口覆盖避免冲突 |
+| `apps/player-group-server/main.cpp` | 重构为加载配置 → `expandRooms()` → `registry.startAll()` → 看门狗 → 可选 legacy TCP 面 → `app.exec()`；`READY` 行输出各房间摘要 |
+| `CMakeLists.txt` / `tests/CMakeLists.txt` | 新增 `spgs_room_config` 与 `spgs_room_manager_config_tests`；房间管理器源码编入 `sharepanel-player-group-server` |
+| `config/player-group-server.multi-room.example.json` | 1002 / 1003 双房间示例配置（PostgreSQL 上联、独立端口与主键） |
+| `tests/unit/config/room_manager_config_tests.cpp` | 单房间兼容、多房间继承与派生、非法/重复配置拒绝共 3 组 16 项断言 |
+
+### 9.2 验收结果
+
+| 项目 | 结果 |
+|---|---|
+| Windows 本机单元测试 `ctest` | **13/13 PASS**（含新增 `spgs_room_manager_config_tests`） |
+| 192.168.1.13 Linux 重编与 `ctest` | **13/13 PASS**，0 error / 0 warning |
+| 本机双房间冒烟（1002/1003，端口 29604/29605、29602/29603） | 4 个端口正常监听；两房间各自 `av.cmd.play` 仲裁 `ok=true`；1003 控制口收到 `1002/guid-primary-player` 设备地址被拒（`device address does not resolve to a primary player in this group`） |
+| 192.168.1.13 全模块回归 `server_full_regression.py` | **42/42 PASS**（含 16 张 AV 卡片、1 主 2 分播同步与 3 份 ACK 汇总）；报告 `docs/SERVER_REGRESSION_RESULTS_STEP8.md` |
+| 单房间生产配置 `player-group-server.local.json` | `READY legacy-player-port=0 rooms=1 [1002(room=1,client=19604,control=19602,uplink=1)]`，行为与步骤 7 一致 |
+
+### 9.3 对应测试矩阵基线
+
+`RM-01`（配置加载）、`RM-02`（单房间启动）、`RM-03`（房间间端口/状态隔离）已通过；`RM-04~RM-06`（多房间上联、优雅退出与上层摘除、故障域）待步骤 12 与真实 1003 分组一起验证。
