@@ -69,3 +69,53 @@ adb shell am start -n org.qtproject.example.sharepanel_node/org.qtproject.qt.and
 # 查看服务端在线会话
 ssh xong@192.168.1.13 "PGPASSWORD=123 psql -h 127.0.0.1 -U postgres -d sharepanel -c 'select group_id,account,guid,last_seen_us from peers order by group_id,account;'"
 ```
+
+## 6. RK3576 四角色全量重新编译（后续测试准备）
+
+环境：`RK3576 6.1.118 aarch64 / Ubuntu 22.04.5`，`Qt6 6.2.4`（Core/Network/Gui/Widgets/Sql/WebSockets），`g++ 11.4`，`cmake 3.22.1`。
+源码根目录：`/root/rk3576-build/`（合并仓库 `SHarePanel` 993 文件 + `SHarePanelPlayerGroupServer` 122 文件 + `SHarePanelGroupServer` 4 文件），
+服务端 SDK 安装前缀 `/root/rk3576-build/prefix`。
+
+| 角色 | 目标 / 可执行路径 | 大小 | 校验 |
+|---|---|---|---|
+| 客户端（兼网关终端） | `SHarePanel/build-arm64/apps/sharepanel-node/sharepanel-node` | 2,493,856 B | arm64 ELF / `ldd` 无缺失 / `--help` OK |
+| 主播端（主播放器） | `SHarePanelPlayerGroupServer/build-arm64/sharepanel-player` | 1,831,888 B | arm64 ELF / `ldd` 无缺失 / `--help` OK |
+| 分播（同步播放器） | 同上 `sharepanel-player`（按 `--config` / `--guid` 区分主播与分播） | 1,831,888 B | 同上 |
+| 网关（分组服务器） | `SHarePanelGroupServer/build-arm64/sharepanel-group-server` | 2,195,888 B | arm64 ELF / `ldd` 无缺失 / `--help` OK |
+| 附属（播放器组服 / 管理平台） | `SHarePanelPlayerGroupServer/build-arm64/sharepanel-player-group-server`、`player-management-ui` | 3,475,664 B / 208,824 B | arm64 ELF / `ldd` 无缺失 / `--help` OK |
+
+编译顺序与关键参数：
+
+```bash
+# 1) 客户端 SDK + 服务端 SDK（安装到 /root/rk3576-build/prefix）
+cmake -S SHarePanel/SHarePanelClient -B SHarePanel/SHarePanelClient/build-arm64 \
+  -DCMAKE_BUILD_TYPE=Release -DSHAREPANEL_CLIENT_BUILD_TESTS=OFF -DSHAREPANEL_CLIENT_BUILD_EXAMPLES=OFF
+cmake --build SHarePanel/SHarePanelClient/build-arm64 -j4
+cmake -S SHarePanel/SHarePanelServer -B SHarePanel/SHarePanelServer/build-arm64 \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/root/rk3576-build/prefix \
+  -DSHAREPANEL_SERVER_BUILD_TESTS=OFF -DSHAREPANEL_SERVER_BUILD_EXAMPLES=OFF -DSHAREPANEL_SERVER_BUILD_ADMIN_UI=OFF
+cmake --build SHarePanel/SHarePanelServer/build-arm64 -j4 && cmake --install SHarePanel/SHarePanelServer/build-arm64
+
+# 2) 客户端（sharepanel-node）
+cmake -S SHarePanel -B SHarePanel/build-arm64 -DCMAKE_BUILD_TYPE=Release \
+  -DSHAREPANEL_BUILD_TESTS=OFF -DSHAREPANEL_BUILD_EXAMPLES=OFF -DSHAREPANEL_BUILD_TOOLS=OFF \
+  -DSHAREPANEL_BUILD_UI=OFF -DSHAREPANEL_BUILD_ADMIN_UI=OFF
+cmake --build SHarePanel/build-arm64 --target sharepanel-node -j4
+
+# 3) 网关分组服务器与主播/分播
+export CMAKE_PREFIX_PATH=/root/rk3576-build/prefix
+cmake -S SHarePanelGroupServer -B SHarePanelGroupServer/build-arm64 -DCMAKE_BUILD_TYPE=Release
+cmake --build SHarePanelGroupServer/build-arm64 -j4
+cmake -S SHarePanelPlayerGroupServer -B SHarePanelPlayerGroupServer/build-arm64 -DCMAKE_BUILD_TYPE=Release \
+  -DSPGS_CLIENT_SDK_INCLUDE=/root/rk3576-build/SHarePanel/SHarePanelClient/include \
+  -DSPGS_CLIENT_SDK_LIB=/root/rk3576-build/SHarePanel/SHarePanelClient/build-arm64/libSharePanelClientSdk.a \
+  -DSPGS_BUILD_TESTS=OFF
+cmake --build SHarePanelPlayerGroupServer/build-arm64 -j4
+```
+
+> 兼容修复：RK3576 自带 `cmake 3.22.1` 不支持 `$<LINK_GROUP:RESCAN,...>`（CMake 3.24+）。
+> 已在 `SHarePanelPlayerGroupServer/CMakeLists.txt` 为 `CMAKE_VERSION < 3.24 AND NOT MSVC` 增加
+> `-Wl,--start-group ... -Wl,--end-group` 分支；Windows 增量构建与 `192.168.1.13` Linux CMake 配置均已复核无回归。
+>
+> 注：本次仅完成重编与二进制校验，未替换 RK3576 上仍在运行的旧客户端进程（`/root/sharepanel-client-13/build-arm64/apps/sharepanel-node/sharepanel-node`，PID 36297）；
+> 后续联调测试时按需切换到 `/root/rk3576-build/` 下的新二进制。
