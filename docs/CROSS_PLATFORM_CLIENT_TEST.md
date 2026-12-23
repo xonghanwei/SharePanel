@@ -46,7 +46,7 @@
 | 用例 | 测试项 | 操作步骤 | 预期结果 | 当前状态 |
 |---|---|---|---|---|
 | AN-01 | 安装客户端 | `adb devices` 确认 `AVFGNU1409401131`，`adb install -r -d -g android-client-192168113.apk`（需先唤醒平板并解锁，荣耀定制安装器在息屏时会报 `ADB block reject because activity go paused`） | 安装成功，无 `libc++_shared.so` 符号错误 | **PASS**（`Success`，`lastUpdateTime=2026-12-23 19:48:33`） |
-| AN-02 | 客户端连接上层服务器 | `adb shell pm clear org.qtproject.example.sharepanel_node` 清除指向旧 RK3576 `192.168.1.29:19080` 的 `web-client-config.json`，再 `adb shell am start -n org.qtproject.example.sharepanel_node/org.qtproject.qt.android.bindings.QtActivity` | TCP 连接 `192.168.1.13:19600`，`peers` 出现 `guid-android-client` | PENDING（平板 WiFi 处于 DISCONNECTED，`ip -4 addr` 仅 `127.0.0.1`，`ping 192.168.1.13` 报 `Network is unreachable`） |
+| AN-02 | 客户端连接上层服务器 | `adb shell pm clear org.qtproject.example.sharepanel_node` 清除指向旧 RK3576 `192.168.1.29:19080` 的 `web-client-config.json`，再 `adb shell am start -n org.qtproject.example.sharepanel_node/org.qtproject.qt.android.bindings.QtActivity` | TCP 连接 `192.168.1.13:19600`，`peers` 出现 `guid-android-client` | PENDING（2026-12-23 复核：ADB 已授权在线 `AVFGNU1409401131 device`，`Wi-Fi is enabled` 但仍处于 `DisconnectedState`，无 wlan0 IP，`ping 192.168.1.13` 报 `Network is unreachable`；需用户在平板设置中连接局域网 WiFi 后继续） |
 | AN-03 | 分组分配与加入 | 检查鉴权响应与 19601 加入 | `1001` → `192.168.1.13:19601`、`gateway-gs-token` | PENDING（同 AN-02） |
 | AN-04 | 文件/业务互通 | 与 Windows/RK3576 客户端互传测试文件 | 文件到达 `incoming` 且内容一致 | PENDING（同 AN-02；旧 headless 客户端模式限制同 RK-04） |
 

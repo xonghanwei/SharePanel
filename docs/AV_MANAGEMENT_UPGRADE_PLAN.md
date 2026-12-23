@@ -100,3 +100,10 @@
 | 192.168.1.13 Linux | `server_full_regression.py` | 42/42 PASS，报告 `docs/SERVER_REGRESSION_RESULTS_AV_UPGRADE.md` |
 
 生产 `sharepanel-player-group-server` 已重启加载新二进制，电视墙 19610/19611 监听正常，1 主 + 2 分播已恢复在线。
+
+### 6.4 生产局域网访问与托管副本补齐
+
+- 修复 `MonitorWeb::isAllowedMonitorPeer()`：Linux 双栈监听下 IPv4 客户端的对端地址为 `::ffff:192.168.1.x`，原按点分十进制拆分会返回 `403 Forbidden`；现先通过 `QHostAddress::toIPv4Address()` 还原 IPv4 再校验 RFC1918。单测 `testMonitorPeerAllowlist()` 覆盖 loopback、10/8、172.16/12、192.168/16、IPv4-mapped IPv6 及公网地址拒绝；Windows/Linux CTest 均 15/15。
+- 远程 UFW 新增 `[6] 19610,19611/tcp ALLOW IN 192.168.1.0/24`，Windows 局域网访问 `http://192.168.1.13:19610/` 与 `/api/rooms`、`/api/players`、`/api/frames`、`/api/files` 全部 200，主播真实 JPEG 帧正常显示。
+- 生产 `player-group-server.local.json` 启用 `localReplica` 配置，将 `guid-replica-2`（`player-replica-2`）改由服务内 `LocalReplicaSupervisor` 托管，配置与日志位于 `/home/xong/spgs-data/replica/room-1-1002/`；与手工启动的 `guid-primary-player`、`guid-replica-1` 一起保持 1 主 + 2 分播在线。
+- 复核 Windows 局域网与 192.168.1.13 本机 `server_full_regression.py` 均 **42/42 PASS**；`av_management_e2e.py` 双平台均 **14/14 PASS**。
