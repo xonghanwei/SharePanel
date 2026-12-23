@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Qt@QT_VERSION_MAJOR@ COMPONENTS Core Network WebSockets Sql)
+
+include("${CMAKE_CURRENT_LIST_DIR}/SharePanelServerTargets.cmake")
+
+check_required_components(SharePanelServer)

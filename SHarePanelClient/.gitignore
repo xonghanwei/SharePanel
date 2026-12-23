@@ -1,0 +1,18 @@
+build/
+build-*/
+.vs/
+.idea/
+*.user
+
+# Build output and deployment staging.
+dist/
+dist-*/
+.cache/
+
+# Local development configuration; it carries the database password.
+config/*.env
+
+# Runtime data of the group database.
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal

@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SharePanel 超级管理员控制台</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#0f141a;color:#dde3e8;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 22px;background:#151c24;border-bottom:1px solid #26303b}
+header h1{margin:0;font-size:18px;font-weight:600}
+header .sub{color:#7a8894;font-size:12px;margin-left:10px}
+main{max-width:1180px;margin:0 auto;padding:22px}
+section{background:#161d25;border:1px solid #232c37;border-radius:10px;padding:20px;margin-bottom:22px}
+section h2{margin:0 0 16px;font-size:16px}
+.toolbar{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:16px}
+.field{display:flex;flex-direction:column;gap:5px;min-width:130px}
+.field label{color:#9fb0bd;font-size:12px}
+input,select{padding:8px 10px;border:1px solid #2b3948;border-radius:6px;background:#0f151c;color:#dde3e8;outline:none;font-size:14px}
+input:focus,select:focus{border-color:#3b82f6}
+button{padding:8px 14px;border:0;border-radius:6px;background:#3b82f6;color:#fff;font-weight:600;cursor:pointer}
+button:hover{filter:brightness(1.1)}
+button.ghost{background:#26303b;color:#c7d3dd}
+button.danger{background:#b93838;padding:5px 10px;font-size:12px}
+table{width:100%;border-collapse:collapse;background:#121920;border-radius:8px;overflow:hidden}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #232c37;font-size:13px}
+th{color:#9fb0bd;font-weight:600;background:#18212b}
+tr:last-child td{border-bottom:0}
+#toast{position:fixed;top:66px;right:20px;z-index:10;display:flex;flex-direction:column;gap:8px}
+.toast{padding:10px 14px;border-radius:6px;background:#1d4ed8;color:#fff;box-shadow:0 8px 24px #0008;max-width:360px}
+.toast.error{background:#b93838}
+.muted{color:#7a8894}
+textarea{padding:8px 10px;border:1px solid #2b3948;border-radius:6px;background:#0f151c;color:#dde3e8;outline:none;font:13px/1.5 ui-monospace,monospace;resize:vertical}
+textarea:focus{border-color:#3b82f6}
+.cards{display:flex;flex-direction:column;gap:10px}
+.pt-card{background:#121920;border:1px solid #232c37;border-radius:10px;padding:12px 14px;display:flex;align-items:center;flex-wrap:wrap;gap:14px}
+.pt-id{flex:0 0 96px;color:#9fb0bd;font:13px ui-monospace,monospace}
+.pt-name{flex:0 0 200px;margin:0;font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.pt-attrs{flex:1;display:flex;flex-wrap:wrap;gap:6px}
+.pt-card .danger{flex:0 0 auto}
+.pt-attr{background:#1b2632;border:1px solid #2b3948;border-radius:999px;padding:2px 9px;font-size:12px;color:#c7d3dd}
+.pt-empty{color:#7a8894;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>超级管理员控制台</h1><span class="sub">SharePanel Admin</span></div>
+  <button id="logout" class="ghost" type="button">退出登录</button>
+</header>
+<div id="toast"></div>
+<main>
+  <section>
+    <h2>分组管理</h2>
+    <form id="groupForm" class="toolbar">
+      <div class="field"><label for="groupDisplay">显示名</label><input id="groupDisplay" required autocomplete="off"></div>
+      <div class="field"><label for="groupIdInput">分组ID（留空自动分配）</label><input id="groupIdInput" inputmode="numeric" placeholder="自动"></div>
+      <div class="field"><label for="groupProgramType">程序类型</label><select id="groupProgramType"></select></div>
+      <button type="submit">新建分组</button>
+    </form>
+    <table id="groupsTable">
+      <thead><tr><th>分组ID</th><th>显示名</th><th>程序类型</th><th>操作</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>程序类型</h2>
+    <form id="programTypeForm" class="toolbar">
+      <div class="field"><label for="ptId">程序类型ID（4位数字，留空自动）</label><input id="ptId" inputmode="numeric" placeholder="如 2001" autocomplete="off"></div>
+      <div class="field"><label for="ptName">程序类型名称</label><input id="ptName" required autocomplete="off"></div>
+      <div class="field" style="flex:1;min-width:220px"><label for="ptAttributes">属性（每行 键=值）</label><textarea id="ptAttributes" rows="2" placeholder="平台=Android&#10;版本=1.2"></textarea></div>
+      <button type="submit">新建程序类型</button>
+    </form>
+    <div id="programTypeCards" class="cards"></div>
+  </section>
+
+  <section>
+    <h2>分组角色（转发规则使用）</h2>
+    <p class="muted">按当前“所属分组”查看与创建角色；每个分组默认自带角色 ID 1（default）。</p>
+    <form id="roleForm" class="toolbar">
+      <div class="field"><label for="roleId">角色 ID</label><input id="roleId" inputmode="numeric" placeholder="如 10" required autocomplete="off"></div>
+      <div class="field"><label for="roleName">角色名称</label><input id="roleName" required autocomplete="off"></div>
+      <button type="submit">新建角色</button>
+    </form>
+    <div id="roleCards" class="cards"></div>
+  </section>
+
+  <section>
+    <h2>客户端账号管理</h2>
+    <div class="toolbar">
+      <div class="field"><label for="filterGroup">所属分组</label><select id="filterGroup"></select></div>
+      <span class="muted">切换分组以查看该分组下的客户端账号</span>
+    </div>
+    <form id="clientForm" class="toolbar">
+      <div class="field"><label for="clientAccount">账号</label><input id="clientAccount" required autocomplete="off"></div>
+      <div class="field"><label for="clientGuid">guid</label><input id="clientGuid" required autocomplete="off"></div>
+      <div class="field"><label for="clientDisplay">名称</label><input id="clientDisplay" autocomplete="off"></div>
+      <div class="field"><label for="clientGroup">所属分组</label><select id="clientGroup"></select></div>
+      <div class="field"><label for="clientProgramType">程序类型（随分组锁定）</label><select id="clientProgramType"></select></div>
+      <div class="field"><label for="clientRole">主/从</label><select id="clientRole"><option value="0">从</option><option value="1">主</option></select></div>
+      <div class="field"><label for="clientRoleId">转发角色</label><select id="clientRoleId"></select></div>
+      <div class="field"><label for="clientPassword">密码</label><input id="clientPassword" type="password" required autocomplete="new-password"></div>
+      <button type="submit">新建账号</button>
+    </form>
+    <table id="clientsTable">
+      <thead><tr><th>账号</th><th>guid</th><th>名称</th><th>程序类型</th><th>主/从</th><th>转发角色</th><th>所属分组</th><th>启用</th><th>操作</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+</main>
+<script>
+(function(){
+  'use strict';
+  var state = { groups: [], accounts: [], programTypes: [], roles: [], clientRoles: [] };
+
+  function toast(message, isError){
+    var box = document.getElementById('toast');
+    var node = document.createElement('div');
+    node.className = 'toast' + (isError ? ' error' : '');
+    node.textContent = message;
+    box.appendChild(node);
+    setTimeout(function(){ if(node.parentNode){ node.parentNode.removeChild(node); } }, 4000);
+  }
+
+  function handleError(error){
+    toast(error && error.message ? error.message : String(error), true);
+  }
+
+  async function api(url, options){
+    options = options || {};
+    var headers = Object.assign({'Accept':'application/json'}, options.headers || {});
+    var body = options.body;
+    if(body !== undefined && body !== null && typeof body !== 'string'){
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(body);
+    }
+    var response = await fetch(url, {method:options.method || 'GET', headers:headers, body:body});
+    if(response.status === 401){
+      location.replace('/login');
+      throw new Error('登录已失效，请重新登录');
+    }
+    var json;
+    try{ json = await response.json(); }
+    catch(e){ throw new Error('服务器返回格式错误（HTTP ' + response.status + '）'); }
+    if(!response.ok || !json.ok){ throw new Error(json.error || ('请求失败：HTTP ' + response.status)); }
+    return json;
+  }
+
+  function cell(row, value){
+    var td = document.createElement('td');
+    td.textContent = value === undefined || value === null ? '' : String(value);
+    row.appendChild(td);
+    return td;
+  }
+
+  function groupLabel(group){
+    return '#' + group.groupId + ' ' + (group.displayName || ('分组 ' + group.groupId));
+  }
+
+  function programTypeLabel(id){
+    if(!id){ return '未设置'; }
+    for(var i = 0; i < state.programTypes.length; i++){
+      if(state.programTypes[i].id === id){ return state.programTypes[i].name; }
+    }
+    return '类型 #' + id;
+  }
+
+  function attributePairs(text){
+    if(!text){ return []; }
+    try{
+      var parsed = JSON.parse(text);
+      if(parsed && typeof parsed === 'object' && !Array.isArray(parsed)){
+        return Object.keys(parsed).map(function(key){ return { key: key, value: parsed[key] }; });
+      }
+    }catch(e){}
+    return [{ key: '属性', value: text }];
+  }
+
+  function formatTypeId(id){
+    var text = String(id);
+    while(text.length < 4){ text = '0' + text; }
+    return text;
+  }
+
+  function renderProgramTypes(){
+    var box = document.getElementById('programTypeCards');
+    box.textContent = '';
+    if(!state.programTypes.length){
+      var empty = document.createElement('div');
+      empty.className = 'pt-empty';
+      empty.textContent = '暂无程序类型，请先在上方新建。';
+      box.appendChild(empty);
+      return;
+    }
+    state.programTypes.forEach(function(type){
+      var card = document.createElement('div');
+      card.className = 'pt-card';
+      var idTag = document.createElement('span');
+      idTag.className = 'pt-id';
+      idTag.textContent = 'ID ' + formatTypeId(type.id);
+      card.appendChild(idTag);
+      var title = document.createElement('h3');
+      title.className = 'pt-name';
+      title.textContent = type.name || ('程序类型 ' + type.id);
+      card.appendChild(title);
+      var attrs = document.createElement('div');
+      attrs.className = 'pt-attrs';
+      var pairs = attributePairs(type.attributes);
+      if(!pairs.length){
+        var none = document.createElement('span');
+        none.className = 'pt-empty';
+        none.textContent = '无属性';
+        attrs.appendChild(none);
+      }else{
+        pairs.forEach(function(pair){
+          var chip = document.createElement('span');
+          chip.className = 'pt-attr';
+          chip.textContent = pair.key + ': ' + pair.value;
+          attrs.appendChild(chip);
+        });
+      }
+      card.appendChild(attrs);
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'danger';
+      remove.textContent = '删除';
+      remove.onclick = function(){
+        if(!window.confirm('确定删除程序类型 ' + (type.name || type.id) + '（ID ' + type.id + '）？')){ return; }
+        api('/api/program-types?id=' + encodeURIComponent(type.id), {method:'DELETE'})
+          .then(function(){ toast('已删除程序类型 ' + type.name); return loadProgramTypes(); })
+          .catch(handleError);
+      };
+      card.appendChild(remove);
+      box.appendChild(card);
+    });
+  }
+
+  function fillProgramTypeOptions(select, includeUnset, unsetLabel){
+    var previous = select.value;
+    select.textContent = '';
+    if(includeUnset){
+      var none = document.createElement('option');
+      none.value = '';
+      none.textContent = unsetLabel || '-- 未设置 --';
+      select.appendChild(none);
+    }
+    state.programTypes.forEach(function(type){
+      var option = document.createElement('option');
+      option.value = String(type.id);
+      option.textContent = type.name + '（ID ' + formatTypeId(type.id) + '）';
+      select.appendChild(option);
+    });
+    if(previous && select.querySelector('option[value="' + CSS.escape(previous) + '"]')){
+      select.value = previous;
+    }
+  }
+
+  function fillProgramTypeSelect(){
+    fillProgramTypeOptions(document.getElementById('clientProgramType'), true);
+  }
+
+  function findGroup(groupId){
+    for(var i = 0; i < state.groups.length; i++){
+      if(state.groups[i].groupId === groupId){ return state.groups[i]; }
+    }
+    return null;
+  }
+
+  function syncClientProgramType(){
+    var typeSelect = document.getElementById('clientProgramType');
+    var group = findGroup(parseInt(document.getElementById('clientGroup').value, 10));
+    var groupType = group && group.programTypeId ? group.programTypeId : 0;
+    typeSelect.value = groupType ? String(groupType) : '';
+    typeSelect.disabled = true;
+    syncClientRole();
+  }
+
+  function roleLabel(role){
+    return role.name + '（ID ' + role.roleId + '）';
+  }
+
+  function renderRoles(){
+    var box = document.getElementById('roleCards');
+    box.textContent = '';
+    if(!state.roles.length){
+      var empty = document.createElement('div');
+      empty.className = 'pt-empty';
+      empty.textContent = '当前分组暂无自定义角色。';
+      box.appendChild(empty);
+      return;
+    }
+    state.roles.forEach(function(role){
+      var card = document.createElement('div');
+      card.className = 'pt-card';
+      var idTag = document.createElement('span');
+      idTag.className = 'pt-id';
+      idTag.textContent = 'ID ' + role.roleId;
+      card.appendChild(idTag);
+      var title = document.createElement('h3');
+      title.className = 'pt-name';
+      title.textContent = role.name;
+      card.appendChild(title);
+      if(role.roleId !== 1){
+        var remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'danger';
+        remove.textContent = '删除';
+        remove.onclick = function(){
+          var groupId = document.getElementById('filterGroup').value;
+          if(!window.confirm('确定删除角色 ' + role.name + '？')){ return; }
+          api('/api/roles?groupId=' + encodeURIComponent(groupId) + '&roleId=' + encodeURIComponent(role.roleId), {method:'DELETE'})
+            .then(function(){ toast('已删除角色 ' + role.name); return loadRoles(groupId, 'roles'); })
+            .catch(handleError);
+        };
+        card.appendChild(remove);
+      }
+      box.appendChild(card);
+    });
+  }
+
+  function fillRoleOptions(select, roles, includeUnset){
+    var previous = select.value;
+    select.textContent = '';
+    if(includeUnset){
+      var none = document.createElement('option');
+      none.value = '';
+      none.textContent = '-- 选择角色 --';
+      select.appendChild(none);
+    }
+    roles.forEach(function(role){
+      var option = document.createElement('option');
+      option.value = String(role.roleId);
+      option.textContent = roleLabel(role);
+      select.appendChild(option);
+    });
+    if(previous && select.querySelector('option[value="' + CSS.escape(previous) + '"]')){
+      select.value = previous;
+    }
+  }
+
+  async function loadRoles(groupId, target){
+    if(!groupId){ return; }
+    try{
+      var json = await api('/api/roles?groupId=' + encodeURIComponent(groupId));
+      if(target === 'client'){
+        state.clientRoles = json.roles || [];
+        fillRoleOptions(document.getElementById('clientRoleId'), state.clientRoles, true);
+      }else{
+        state.roles = json.roles || [];
+        renderRoles();
+      }
+    }catch(error){ handleError(error); }
+  }
+
+  function syncClientRole(){
+    var groupId = document.getElementById('clientGroup').value;
+    if(groupId){ loadRoles(groupId, 'client'); }
+  }
+
+  async function loadProgramTypes(){
+    try{
+      var json = await api('/api/program-types');
+      state.programTypes = json.programTypes || [];
+      renderProgramTypes();
+      fillProgramTypeOptions(document.getElementById('groupProgramType'), true, '-- 选择程序类型 --');
+      fillProgramTypeSelect();
+      if(state.groups.length){ renderGroups(); }
+      syncClientProgramType();
+    }catch(error){ handleError(error); }
+  }
+
+  function parseAttributeLines(text){
+    var attrs = {};
+    var lines = text.split(/\r?\n/);
+    for(var i = 0; i < lines.length; i++){
+      var line = lines[i].trim();
+      if(!line){ continue; }
+      var eq = line.indexOf('=');
+      if(eq <= 0){ throw new Error('属性格式应为 键=值（每行一条）：' + line); }
+      var key = line.slice(0, eq).trim();
+      var value = line.slice(eq + 1).trim();
+      if(!key){ throw new Error('属性键不能为空：' + line); }
+      attrs[key] = value;
+    }
+    return attrs;
+  }
+
+  function renderGroups(){
+    var body = document.querySelector('#groupsTable tbody');
+    body.textContent = '';
+    state.groups.forEach(function(group){
+      var row = document.createElement('tr');
+      cell(row, group.groupId);
+      cell(row, group.displayName);
+      cell(row, programTypeLabel(group.programTypeId));
+      var action = document.createElement('td');
+      var typeSelect = document.createElement('select');
+      fillProgramTypeOptions(typeSelect, true);
+      typeSelect.value = group.programTypeId ? String(group.programTypeId) : '';
+      var save = document.createElement('button');
+      save.type = 'button';
+      save.className = 'ghost';
+      save.textContent = '保存程序类型';
+      save.style.marginRight = '6px';
+      save.onclick = function(){
+        var newType = parseInt(typeSelect.value, 10);
+        api('/api/groups', {method:'PUT', body:{groupId:group.groupId, programTypeId:isNaN(newType) ? 0 : newType}})
+          .then(function(){ toast('已更新分组 ' + group.displayName + ' 的程序类型'); return refreshGroups(); })
+          .catch(handleError);
+      };
+      action.appendChild(typeSelect);
+      action.appendChild(save);
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'danger';
+      remove.textContent = '删除';
+      remove.onclick = function(){
+        if(!window.confirm('确定删除分组 ' + group.displayName + '（ID ' + group.groupId + '）？')){ return; }
+        api('/api/groups?groupId=' + encodeURIComponent(group.groupId) + '&account=' + encodeURIComponent(group.account), {method:'DELETE'})
+          .then(function(){ toast('已删除分组 ' + group.displayName); return refreshGroups(); })
+          .catch(handleError);
+      };
+      action.appendChild(remove);
+      row.appendChild(action);
+      body.appendChild(row);
+    });
+  }
+
+  function fillGroupSelect(select, withPlaceholder){
+    select.textContent = '';
+    if(withPlaceholder){
+      var placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = '-- 选择分组 --';
+      select.appendChild(placeholder);
+    }
+    state.groups.forEach(function(group){
+      var option = document.createElement('option');
+      option.value = String(group.groupId);
+      option.textContent = groupLabel(group);
+      select.appendChild(option);
+    });
+  }
+
+  async function loadAccounts(){
+    var groupId = document.getElementById('filterGroup').value;
+    var body = document.querySelector('#clientsTable tbody');
+    body.textContent = '';
+    if(!groupId){ return; }
+    try{
+      var json = await api('/api/client-accounts?groupId=' + encodeURIComponent(groupId));
+      state.accounts = json.accounts || [];
+      state.accounts.forEach(function(account){
+        var row = document.createElement('tr');
+        cell(row, account.account);
+        cell(row, account.guid);
+        cell(row, account.displayName);
+        cell(row, programTypeLabel(account.programTypeId));
+        cell(row, account.primary ? '主' : '从');
+        cell(row, account.roleName ? account.roleName + '（ID ' + account.roleId + '）' : '角色 #' + account.roleId);
+        cell(row, account.groupId);
+        cell(row, account.enabled ? '是' : '否');
+        var action = document.createElement('td');
+        var remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'danger';
+        remove.textContent = '删除';
+        remove.onclick = function(){
+          if(!window.confirm('确定删除客户端账号 ' + account.account + '？')){ return; }
+          api('/api/client-accounts?groupId=' + encodeURIComponent(account.groupId) + '&account=' + encodeURIComponent(account.account), {method:'DELETE'})
+            .then(function(){ toast('已删除账号 ' + account.account); return loadAccounts(); })
+            .catch(handleError);
+        };
+        action.appendChild(remove);
+        row.appendChild(action);
+        body.appendChild(row);
+      });
+    }catch(error){ handleError(error); }
+  }
+
+  async function refreshGroups(){
+    var previousFilter = document.getElementById('filterGroup').value;
+    var previousForm = document.getElementById('clientGroup').value;
+    try{
+      var json = await api('/api/groups');
+      state.groups = json.groups || [];
+      renderGroups();
+      fillGroupSelect(document.getElementById('filterGroup'), true);
+      fillGroupSelect(document.getElementById('clientGroup'), false);
+      if(previousFilter && document.getElementById('filterGroup').querySelector('option[value="' + CSS.escape(previousFilter) + '"]')){
+        document.getElementById('filterGroup').value = previousFilter;
+      }
+      if(previousForm && document.getElementById('clientGroup').querySelector('option[value="' + CSS.escape(previousForm) + '"]')){
+        document.getElementById('clientGroup').value = previousForm;
+      }
+      if(!document.getElementById('filterGroup').value && state.groups.length){
+        document.getElementById('filterGroup').value = String(state.groups[0].groupId);
+      }
+      if(!document.getElementById('clientGroup').value && state.groups.length){
+        document.getElementById('clientGroup').value = String(state.groups[0].groupId);
+      }
+      syncClientProgramType();
+      loadRoles(document.getElementById('filterGroup').value, 'roles');
+      return loadAccounts();
+    }catch(error){ handleError(error); }
+  }
+
+  document.getElementById('groupForm').addEventListener('submit', function(event){
+    event.preventDefault();
+    var displayName = document.getElementById('groupDisplay').value.trim();
+    var groupId = parseInt(document.getElementById('groupIdInput').value, 10);
+    var programTypeId = parseInt(document.getElementById('groupProgramType').value, 10);
+    if(isNaN(programTypeId) || programTypeId <= 0){ toast('请先选择程序类型（没有则先在上方新建程序类型）', true); return; }
+    api('/api/groups', {method:'POST', body:{
+      displayName:displayName,
+      groupId:isNaN(groupId) ? 0 : groupId,
+      programTypeId:programTypeId
+    }}).then(function(){
+      toast('已新建分组 ' + displayName);
+      document.getElementById('groupForm').reset();
+      return refreshGroups();
+    }).catch(handleError);
+  });
+
+  document.getElementById('roleForm').addEventListener('submit', function(event){
+    event.preventDefault();
+    var groupId = parseInt(document.getElementById('filterGroup').value, 10);
+    if(!groupId){ toast('请先选择所属分组', true); return; }
+    var roleId = parseInt(document.getElementById('roleId').value, 10);
+    var name = document.getElementById('roleName').value.trim();
+    if(!roleId || roleId <= 0 || !name){ toast('请填写角色 ID 和名称', true); return; }
+    api('/api/roles', {method:'POST', body:{groupId:groupId, roleId:roleId, name:name}})
+      .then(function(){
+        toast('已新建角色 ' + name);
+        document.getElementById('roleForm').reset();
+        return loadRoles(groupId, 'roles');
+      }).catch(handleError);
+  });
+
+  document.getElementById('programTypeForm').addEventListener('submit', function(event){
+    event.preventDefault();
+    var name = document.getElementById('ptName').value.trim();
+    var attributes;
+    try{ attributes = parseAttributeLines(document.getElementById('ptAttributes').value); }
+    catch(error){ toast(error.message, true); return; }
+    var idText = document.getElementById('ptId').value.trim();
+    var id = idText ? parseInt(idText, 10) : 0;
+    if(idText && (!/^\d+$/.test(idText) || id < 1000 || id > 9999)){
+      toast('程序类型ID必须为4位数字（如 2001）', true);
+      return;
+    }
+    api('/api/program-types', {method:'POST', body:{name:name, id:id, attributes:attributes}})
+      .then(function(){
+        toast('已新建程序类型 ' + name);
+        document.getElementById('programTypeForm').reset();
+        return loadProgramTypes();
+      }).catch(handleError);
+  });
+
+  document.getElementById('clientForm').addEventListener('submit', function(event){
+    event.preventDefault();
+    var groupId = parseInt(document.getElementById('clientGroup').value, 10);
+    if(!groupId){ toast('请先选择所属分组', true); return; }
+    var account = document.getElementById('clientAccount').value.trim();
+    var programTypeId = parseInt(document.getElementById('clientProgramType').value, 10);
+    var roleId = parseInt(document.getElementById('clientRoleId').value, 10);
+    api('/api/client-accounts', {method:'POST', body:{
+      account:account,
+      guid:document.getElementById('clientGuid').value.trim(),
+      displayName:document.getElementById('clientDisplay').value,
+      groupId:groupId,
+      programTypeId:isNaN(programTypeId) ? 0 : programTypeId,
+      primary:document.getElementById('clientRole').value === '1',
+      roleId:isNaN(roleId) ? 0 : roleId,
+      password:document.getElementById('clientPassword').value
+    }}).then(function(){
+      toast('已新建客户端账号 ' + account);
+      document.getElementById('clientAccount').value = '';
+      document.getElementById('clientGuid').value = '';
+      document.getElementById('clientDisplay').value = '';
+      document.getElementById('clientProgramType').value = '';
+      document.getElementById('clientRole').value = '0';
+      document.getElementById('clientRoleId').value = '';
+      document.getElementById('clientPassword').value = '';
+      syncClientProgramType();
+      return loadAccounts();
+    }).catch(handleError);
+  });
+
+  document.getElementById('filterGroup').addEventListener('change', function(){
+    loadAccounts();
+    loadRoles(document.getElementById('filterGroup').value, 'roles');
+  });
+  document.getElementById('clientGroup').addEventListener('change', syncClientProgramType);
+  document.getElementById('logout').addEventListener('click', function(){
+    api('/api/logout', {method:'POST'})
+      .then(function(){ location.replace('/login'); })
+      .catch(function(){ location.replace('/login'); });
+  });
+
+  api('/api/session').then(function(session){
+    if(!session.authenticated){ location.replace('/login'); return; }
+    return loadProgramTypes().then(refreshGroups);
+  }).catch(handleError);
+})();
+</script>
+</body>
+</html>

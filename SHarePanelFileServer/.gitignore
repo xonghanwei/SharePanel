@@ -1,0 +1,61 @@
+# ========== 构建产物 ==========
+build-*/
+!build-fileserver/*.pro.user
+# 构建中间目录与输出（bin 里是 exe/apk 等二进制）
+build/
+bin/
+*.apk
+*.o
+*.obj
+*.exe
+*.dll
+*.lib
+*.a
+*.so
+*.dylib
+*.dll.a
+*.exp
+*.lib
+Makefile
+Makefile.*
+*.stash
+object_script.*
+
+# ========== Qt 自动生成 ==========
+moc_*.cpp
+moc_predefs.h
+qrc_*.cpp
+ui_*.h
+*.qm
+*.pro.user
+*.pro.user.*
+.vs/
+.vscode/
+.user/
+
+# ========== 测试临时目录 ==========
+fileserver/tests/.build/
+fileserver/tests/bin/
+fileserver/tests/p22unittest.pri.bak
+filetransfer/tests/batchtest/.build/
+filetransfer/tests/batchtest/bin/
+interop/server.pid
+interop/server.out
+interop/server.err
+.pytest_cache/
+__pycache__/
+*.pyc
+*.pyo
+
+# ========== 运行时生成 ==========
+*.log
+*.tmp
+*.part
+*.meta
+c.bin
+*.pid
+*.out
+*.err
+.fileserver/
+.locks/
+tmp-cloud/
