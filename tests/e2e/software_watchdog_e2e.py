@@ -86,8 +86,11 @@ def main():
         if not found:
             missing_log.append(name)
 
-    check("WD-01", len(procs) >= 10 and not missing_cli,
-          "processes=%d missingCli=%s" % (len(procs), ",".join(missing_cli) or "none"))
+    non_server = [p.get("name") for p in procs
+                  if p.get("name", "").startswith("player-") or p.get("name", "").endswith("-ui")]
+    check("WD-01", len(procs) == 7 and not non_server and not missing_cli,
+          "processes=%d nonServer=%s missingCli=%s" % (
+              len(procs), ",".join(non_server) or "none", ",".join(missing_cli) or "none"))
     check("WD-01", not missing_log,
           "production watchdog enabled logs missing=%s" % (",".join(missing_log) or "none"))
 

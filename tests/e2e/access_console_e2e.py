@@ -114,10 +114,13 @@ def main():
 
     code, state = c.request("GET", "/api/state")
     procs = state.get("supervisor", {}).get("processes", [])
+    non_server = [p.get("name") for p in procs
+                  if p.get("name", "").startswith("player-") or p.get("name", "").endswith("-ui")]
     check("AC-05", code == 200 and "onlineClients" in state
           and state.get("supervisor", {}).get("available") is True
-          and len(procs) >= 8,
-          "onlineClients=%s supervisorProcesses=%d" % (state.get("onlineClients"), len(procs)))
+          and len(procs) == 7 and not non_server,
+          "onlineClients=%s supervisorProcesses=%d nonServer=%s" % (
+              state.get("onlineClients"), len(procs), ",".join(non_server) or "none"))
 
     code, bad = c.request("POST", "/api/process/action",
                           {"action": "shutdown", "name": "nonexistent;rm -rf /"})

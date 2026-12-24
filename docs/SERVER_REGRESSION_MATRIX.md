@@ -78,8 +78,8 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | AV-10 | 非法参数拒绝 | 同上 | `av.cmd.speed` / `rate` 且 `value=99` | `ok=false`，`speed value must be within 0.5..3.0` | ✅ |
 | AV-11 | 跨组设备地址拒绝 | 同上 | `deviceAddress=1003/guid-primary-player` | `ok=false`，`device address does not resolve...` | ✅ |
 | AV-12 | 16 张 AV 卡片全量映射 | `cardId` 为 `av.cmd.*` | 逐卡发送 16 个 action（含 `materialId`/`positionUs`/`rate` 语义参数） | 16/16 `ok=true`，`cardId` 与 `seq` 一致 | ✅ |
-| AV-13 | 1 主 + 2 分播同步执行与回执 | 启动 3 个 `sharepanel-player` 上联并加入 | 持久控制口发 `av.cmd.play`，读取即时 ack 与 `group-ack` | `group-ack` 含 3 份 `ok=true` 回执；3 个播放器日志 `epoch/playback/rev/startAt` 完全一致 | ✅ |
-| AV-14 | unitId 与分组绑定校验 | 同上 | 发送 `unitId=3`（1002 应为 2） | 3 个播放器 `player.command.ack` 均 `ok=false` | ✅ |
+| AV-13（脚本 AV-16） | 1 主 + 2 分播同步执行与回执 | 3 个外部客户端播放器上联并加入 | 持久控制口发 `av.cmd.play`，读取即时 ack 与 `group-ack` | `group-ack` 含 3 份 `ok=true` 回执；3 个播放器日志 `epoch/playback/rev/startAt` 完全一致 | N/A（生产主机无客户端；由 `av_management_e2e.py` 与跨平台客户端测试覆盖） |
+| AV-14（脚本 AV-17） | unitId 与分组绑定校验 | 同上 | 发送 `unitId=3`（1002 应为 2） | 3 个播放器 `player.command.ack` 均 `ok=false` | N/A（同上） |
 | AV-15 | LightShowServer 事件链路 | `lightshow-server` 运行，`18081` 可访问 | 通过控制中心下发 16 张 AV 卡片 | 16 张卡片编码 → 路由 → 仲裁 → 3 播放器解码执行 | 手工/专项脚本 `av_all_cards_live_e2e.py` |
 | AV-16 | Linux 核心 CTest | 远程已编译 | 运行 `ctest --output-on-failure` | 全部通过 | 见 CM-08 |
 
@@ -93,7 +93,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | TR-02 | 播放器终端分配地址/令牌 | 1002 上联正常 | `player-primary` 鉴权 | `192.168.1.13:19604` + `player-gs-token` | ✅ |
 | TR-03 | 网关域与播放域分配隔离 | 两台上联正常 | 分别鉴权 1001 与 1002 终端 | `groupId` 与 `groupServerPort` 严格分离，互不串组 | ✅ |
 | TR-04 | 管理端/主播/分播角色 | 账号齐备 | 鉴权 `player-gs-mgmt`、`player-primary`、`player-replica-1` | `clientRoleId=2/3/3`；`primary=false/true/false` | ✅ |
-| TR-05 | 真实播放器进程上联就绪 | 配置文件 `player-*.local.json` | 启动 1 主 + 2 分播进程 | 3 个进程 `STATE ready=1 failure=None`，主播 `primary=1` | ✅ |
+| TR-05 | 真实播放器客户端上联就绪 | 客户端设备（RK3576 / Android / Windows） | 从客户端设备连接接入服务器鉴权并加入房间 | 客户端 `STATE ready=1 failure=None`，主播 `primary=1` | N/A（生产主机不运行播放器；由跨平台客户端测试覆盖） |
 | TR-06 | 播放终端错误密码拒绝 | `player-primary` | 用错误密码鉴权 | `ok=false` | ✅ |
 | TR-07 | 账号与 GUID 不匹配拒绝 | `player-primary` | 用正确密码 + 错误 GUID 鉴权 | `ok=false` | ✅ |
 | TR-08 | 跨组加入拒绝 | `guid-smoke` 已分配 1001 | 用 `player-gs-token` 向 `19604` 发 `group.join.req` | `ok=false` | 手工补充 |
@@ -105,7 +105,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
 | CM-01 | 接入服务器监听 | `sharepanel-node` 运行 | 探测 `19600` | 可连接 | ✅ |
-| CM-02 | 守护进程统一托管全部服务器 | `sharepanel-supervisor.service` active | `systemctl is-active sharepanel-supervisor` + `sharepanel-supervisor status` | 11 个托管服务器/UI 进程（含日志服务器）均 `running` 且带探针进程健康；无独立 Web 进程 | ✅ |
+| CM-02 | 守护进程仅托管 7 台服务器 | `sharepanel-supervisor.service` active | `systemctl is-active sharepanel-supervisor` + `sharepanel-supervisor status` | 恰好 7 个服务器进程（含日志服务器）均 `running` 且健康；无播放器/桌面 UI 进程、无独立 Web 进程 | ✅ |
 | CM-03 | PostgreSQL 8 表在线 | `postgres/123` | 查询 `information_schema.tables` | 8 张表 | ✅ |
 | CM-04 | `group_servers` 绑定 | 数据库已迁移 | 查询 `group_servers` | 包含 `1001`、`1002`、`1003` 三组绑定 | ✅ |
 | CM-05 | MQTT 账号认证 | Mosquitto `/etc/mosquitto/passwd` | `mqtttst/123` CONNECT；再用错密 CONNECT | CONNACK `0`；错密 `5` | ✅ |
@@ -113,9 +113,9 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | CM-07 | 文件服务器 HTTP/TCP | `19605`/`19606` | `GET /` + TCP 连接 | HTTP 200 + TCP 可连接 | ✅ |
 | CM-08 | Linux 核心 CTest | 远程已编译 | `ctest --output-on-failure -E tst_ui`（PlayerGroupServer + LightShowServer；无桌面环境排除 GUI `tst_ui`） | 全部通过 | ✅ |
 | CM-09 | 六台服务器 Web 状态、中文名称与无日志面板 | 守护进程托管全部服务器 | 逐台 `GET /`、`GET /api/state`、`GET /api/logs?limit=3`（接入服务器先用 `admin/admin` 登录） | 6/6 均 HTTP 200 且返回合法 JSON，`/api/state.displayName` 与正式中文名称一致，日志满足 `unified-log-v1`，Web 页面不含「运行日志」面板 | ✅ |
-| CM-10 | 守护进程 Web 状态、中文名称、Web 地址与 UI 显隐入口 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3`、`GET /` | `displayName="守护进程"`、全部进程 `running`、每进程有 `displayName`、各服务器有 `webUrl`、页面含「中文名称」「Web 地址」列与 `/api/ui/visibility`、不含「运行日志」面板 | ✅ |
+| CM-10 | 守护进程 Web 仅显示 7 台服务器状态与 Web 地址 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3`、`GET /` | `displayName="守护进程"`、`processCount=7` 且全为服务器进程、每进程有 `displayName` 与 `webUrl`、页面含「中文名称」「Web 地址」列、不含「运行日志」面板 | ✅ |
 | CM-11 | 日志服务器集中管理、日期筛选与守护进程日志上报 | `log-server` 运行 `19630` | `GET /api/state`、`GET /api/logs?limit=500`、`GET /api/dates`、`GET /api/logs?date=今天&limit=0`、`GET /api/logs?server=守护进程&limit=500`、`GET /` | `displayName="日志服务器"`、`serverCount>=5`、全部条目满足 `unified-log-v1`、覆盖 ≥5 类服务器来源、页面含 `dateFilter/todayBtn/allDatesBtn`、指定日期返回当天全量日志、含 `object=supervisor-daemon` 的守护进程自身日志 | ✅ |
-| CM-12 | 全部托管服务器进程内嵌软件看门狗 | 守护进程托管 11 个进程 | 扫描 `/home/xong/logs/supervisor/*.out.log` / `*.err.log` | 全部核心服务器与播放器/UI 进程日志含 `[watchdog] enabled` 或 `watchdog enabled timeoutMs=` | ✅ |
+| CM-12 | 全部托管服务器进程内嵌软件看门狗 | 守护进程托管 7 台服务器 | 扫描 `/home/xong/logs/supervisor/*.out.log` / `*.err.log` | 7 台服务器日志均含 `[watchdog] enabled` 或 `watchdog enabled timeoutMs=` | ✅ |
 
 ---
 
@@ -251,7 +251,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | AC-02 | 当前在线客户端 | 已登录 | `GET /api/clients` | 返回全部在线客户端（含分组管理端），`onlineCount == len(clients)`，字段含 `guid/groupName/roleName/primary/transport/transportAddress` | ✅ |
 | AC-03 | 客户端与服务器上下线记录 | 已登录 | `GET /api/events?limit=200`、`GET /api/events?kind=server&limit=50` | 含 `client.online/offline`、`server.online/offline`；按 `kind` 过滤准确；事件持久化到 `access-console-events.jsonl` | ✅ |
 | AC-04 | 接入服务器不重复嵌入其他服务器 Web 链接 | 已登录 | `GET /api/links` + `/` + 守护进程 `19620/api/state` | `/api/links` 返回 404，页面不含链接面板；守护进程 Web 提供 ≥6 个 `webUrl` | ✅ |
-| AC-05 | Web 与 UI 聚合状态 | 已登录 | `GET /api/state` | 含 `onlineClients` 与 `supervisor.processes`（11 个托管进程，含 `access-server-ui`） | ✅ |
+| AC-05 | Web 与 UI 聚合状态 | 已登录 | `GET /api/state` | 含 `onlineClients` 与 `supervisor.processes`（7 台托管服务器，不含客户端与桌面 UI） | ✅ |
 | AC-06 | 进程启停接口安全校验 | 已登录 | `POST /api/process/action` 传非法进程名与非法动作 | 均返回 HTTP 400 且 `ok=false`，不接受路径穿越或任意命令 | ✅ |
 | AC-07 | 桌面 UI 聚合监控 | 已登录、Qt Widgets 环境 | `sharepanel-admin-ui --console-url <url> --self-test-ms 1500` | 输出 `UI_READY`；聚合页签含在线客户端、上下线事件与进程启停，与 Web 共用 `/api/*`，不重复嵌入其他服务器 Web 链接 | ✅ |
 | SW-09 | 优雅退出指令通道 | 守护进程与托管服务器运行 | `POST /api/process/shutdown`（或 `shutdown <name>`） | 守护进程发送 `{"kind":"shutdown"}`；服务器回复 `shutdown.ack` 并自行 `exitCode=0`，事件记录 `shutdown_command`，不触发自动重启 | ✅ |
@@ -270,6 +270,6 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
-| WD-01 | 全服务器内嵌软件看门狗并默认启用 | 守护进程托管 11 个进程 | 解析守护进程配置中每个可执行程序执行 `--help`；检查 `/home/xong/logs/supervisor/*.out.log`、`*.err.log` | 每个程序均声明 `--watchdog-timeout-ms`；生产日志含 `[watchdog] enabled` 或 `watchdog enabled timeoutMs=` | ✅ |
+| WD-01 | 全服务器内嵌软件看门狗并默认启用 | 守护进程托管 7 台服务器 | 解析守护进程配置中每个可执行程序执行 `--help`；检查 `/home/xong/logs/supervisor/*.out.log`、`*.err.log` | 每个程序均声明 `--watchdog-timeout-ms`；生产日志含 `[watchdog] enabled` 或 `watchdog enabled timeoutMs=` | ✅ |
 | WD-02 | 事件循环卡死自动退出与统一日志告警 | 192.168.1.13 已编译日志服务器 | 启动 `sharepanel-log-server --watchdog-timeout-ms 600 --watchdog-heartbeat-ms 100 --watchdog-self-test-ms 1500` | 阻塞事件循环后看门狗输出 `unified-log-v1` 的 `watchdog.timeout` ERROR 行与线程诊断，以退出码 `70` 自行结束，由守护进程重启 | ✅ |
-| CM-12 | 全部托管服务器进程内嵌软件看门狗 | 生产守护进程运行 | 扫描托管进程输出日志 | 全部核心服务器与播放器/UI 进程均显示看门狗已启用 | ✅ |
+| CM-12 | 全部托管服务器进程内嵌软件看门狗 | 生产守护进程运行 | 扫描托管进程输出日志 | 7 台托管服务器均显示看门狗已启用 | ✅ |

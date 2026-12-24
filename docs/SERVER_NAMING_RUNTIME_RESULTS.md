@@ -73,3 +73,11 @@
 - **所有服务器 Web 页面移除日志显示**：接入服务器 `admin_console.html`、守护进程 `webconsole_html.h`、网关管理服务器 `sharepanel-intermediate/main.cpp`、分组通讯转接服务器 `GroupManagementWeb.cpp`、音视频管理服务器 `MonitorWeb.cpp`、表演服务器 `web/www/index.html`+`app.js`、文件服务器 `fileserver/src/webui.h` 均删除日志面板与轮询；仅保留日志 API 兼容与「日志服务器 19630」入口。桌面 UI（托盘）与 Web 进程表仍展示中文名称、进程名、Web 地址、在线状态、启动时间等管理字段。
 - **守护进程定位明确**：守护进程是守护服务器程序，仅管理服务器进程；客户端不进入守护进程，不向守护进程登录或连接业务流量（已写入 `SERVER_NAMING_AND_RUNTIME_SPEC.md` §2）。
 - **仅 192.168.1.13 编译与验证**：7 个工程全部 0 error / 0 warning；守护进程 E2E **13/13 PASS**（`SW-13` 校验无日志面板与日志服务器入口）、接入控制台 E2E **12/12 PASS**、软件看门狗 E2E **3/3 PASS**、生产全模块回归 **46/46 PASS**（`CM-11` 校验日期筛选全量日志与 `object=supervisor-daemon` 上报，`CM-09`/`CM-10` 校验 Web 无日志面板）。
+
+## 7. 守护进程收敛为仅托管 7 台服务器（2026-12-24）
+
+- 按「守护进程是守护服务器程序，客户端不进入守护进程」口径，生产配置 `/home/xong/SHarePanelSupervisor/config/sharepanel-supervisor.json` 与示例 `examples/sharepanel-production.json` 删除 4 项非服务器进程：`player-primary`（主播播放器）、`player-replica-1`（分播播放器）、`av-management-ui`（音视频管理服务器桌面界面）、`access-server-ui`（接入服务器聚合监控界面）；`packet-relay-server` 去掉 `--ui`，不再自动拉起 `group-management-ui`。
+- 房间服务器 `player-group-server.local.json` 将 `localReplica.enabled` 设为 `false`，服务器主机不再运行任何播放器客户端；电视墙改为只显示从外部客户端设备实际连入的主播/分播。
+- 守护进程 Web `19620` 与托盘 UI 现在只显示 7 台服务器（均带 `webUrl`、健康探针与中文名称），`11/11` 收敛为 `7/7 running / 7/7 healthy`；`19710/19711` 不再监听。
+- 生产回归脚本 `server_full_regression.py` 同步收敛：`MANAGED_SERVERS` 为 7 台服务器，`CM-02`/`CM-10`/`CM-12` 与 `WD-01` 强制校验「恰好 7 台服务器、无 `player-*` / `*-ui` 进程」；依赖服务器本机播放器进程的 `AV-16`、`AV-17`、`TR-05` 标记为 `N/A`，由 `av_management_e2e.py` 与 RK3576 / Android / Windows 跨平台客户端测试覆盖。
+- 验证结果：生产全模块回归 **43 PASS / 0 FAIL / 3 N/A**，软件看门狗 E2E **3/3 PASS**，接入控制台 E2E **12/12 PASS**，守护进程 E2E **13/13 PASS**；守护进程 `/api/state` 显示 `processCount=7, runningCount=7`，全部 `healthy`。

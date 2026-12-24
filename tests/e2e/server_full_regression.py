@@ -71,7 +71,6 @@ MANAGED_SERVERS = (
     "show-server",
     "packet-relay-server",
     "file-server",
-    "av-management-ui",
 )
 PLAYER_GUIDS = ("guid-primary-player", "guid-replica-1", "guid-replica-2")
 # 守护进程托管模式：主播与分播 1 由 supervisor 写 out.log，
@@ -140,6 +139,17 @@ class Runner:
         print("[%s] %-6s %-4s %s" % (status, module, case_id, name), flush=True)
         if status == "FAIL":
             print("       -> %s" % detail, flush=True)
+
+    def skip(self, case_id, module, name, reason):
+        """标记不适用用例：客户端不在服务器主机上运行时，本机播放器用例不适用。"""
+        self.results.append({
+            "id": case_id,
+            "module": module,
+            "name": name,
+            "status": "N/A",
+            "detail": reason,
+        })
+        print("[N/A]  %-6s %-4s %s" % (module, case_id, name), flush=True)
 
     # ---- protocol helpers -------------------------------------------------
     def frame(self, port, obj, timeout=4.0, host=None):
@@ -242,14 +252,8 @@ class Runner:
         return code == 0 and int(out.strip() or "0") >= 3
 
     def start_players(self, force_restart=False):
-        # Player endpoints are supervised processes now; never pkill them or
-        # launch duplicate copies (which would cause GUID conflicts).
-        if force_restart:
-            for name in ("player-primary", "player-replica-1"):
-                self.shell("%s restart %s --config %s" %
-                           (SUPERVISOR_BIN, name, SUPERVISOR_CONFIG))
-            time.sleep(3.0)
-        self.started_players = True
+        # 主播/分播是客户端，不运行在服务器主机上，也不由守护进程托管。
+        return
 
     def stop_players(self, _):
         return
@@ -403,52 +407,10 @@ class Runner:
             return (not bad, "16/16 ok" if not bad else bad)
         self.check("AV-15", "AV", "16 张 AV 卡片控制口全量映射", av_all_cards)
 
-        def av_sync():
-            # 前面的 join 探测使用相同 GUID 会替换注册表条目，因此强制重启 3 个真实播放器，
-            # 保证注册表中恰好有 3 个在线成员后再验证同步与回执汇总。
-            self.start_players(force_restart=True)
-            lines = self.control_command(self.make_command(601, "av.cmd.play", "play", {"value": 1}), expect_lines=2)
-            if len(lines) < 2:
-                return False, "only %d ack line(s): %s" % (len(lines), lines)
-            group_ack = lines[1]
-            replies = group_ack.get("replies", [])
-            guids = sorted(x.get("playerGuid") for x in replies)
-            ok = (group_ack.get("ok") is True and len(replies) == 3 and
-                  all(x.get("ok") for x in replies) and
-                  guids == ["guid-primary-player", "guid-replica-1", "guid-replica-2"])
-            detail = {"group_ack": group_ack}
-            if ok:
-                lines = self.last_player_lines("EVENT guid={guid} seq=601")
-                events = []
-                for line in lines:
-                    m = re.search(r"epoch=(\d+) playback=(\d+) rev=(\d+) startAt=(\d+)", line)
-                    if m:
-                        events.append(m.groups())
-                detail["events"] = events
-                ok = len(events) == 3 and len(set(events)) == 1
-            return ok, detail
-        self.check("AV-16", "AV", "1 主 + 2 分播同步执行与 3 份回执汇总", av_sync)
-
-        def av_unit_reject():
-            self.start_players(force_restart=True)
-            seq = 6000 + int(time.time()) % 10000
-            lines = self.control_command(self.make_command(
-                seq, "av.cmd.play", "play", {"value": 1}, unit_id=3), expect_lines=2)
-            if len(lines) < 2:
-                return False, "missing group-ack"
-            group_ack = lines[1]
-            # CommandAckCollector 在首个失败回执时立即结束汇总（fail-fast），
-            # 因此 group-ack 为 ok=false 并附带 unitId 错误；其余 2 个 ack 在组服日志中核对。
-            code, out, _ = self.shell(
-                "grep -h 'ack seq=%d' /home/xong/logs/supervisor/av-management-server.out.log "
-                "/home/xong/logs/sharepanel-player-group-server.service.log 2>/dev/null || true" % seq)
-            rejected = [g for g in ("guid-primary-player", "guid-replica-1", "guid-replica-2")
-                        if ("ack seq=%d player=%s ok=0" % (seq, g)) in out]
-            ok = (group_ack.get("ok") is False and
-                  "unitId does not match" in group_ack.get("error", "") and
-                  len(rejected) == 3)
-            return ok, {"group_ack": group_ack, "rejected": rejected}
-        self.check("AV-17", "AV", "unitId=3 与 1002 绑定不符被播放器拒绝", av_unit_reject)
+        self.skip("AV-16", "AV", "1 主 + 2 分播同步执行与 3 份回执汇总",
+                  "客户端不在服务器主机上运行；由 av_management_e2e.py 与跨平台客户端测试覆盖")
+        self.skip("AV-17", "AV", "unitId=3 与 1002 绑定不符被播放器拒绝",
+                  "客户端不在服务器主机上运行；由 av_management_e2e.py 与跨平台客户端测试覆盖")
 
         # ============ C. 终端连接与分配 (TR) ============
         def tr_gw_alloc():
@@ -485,19 +447,8 @@ class Runner:
                         "replica": replica.get("primary")}
         self.check("TR-04", "TR", "管理端/主播/分播角色与主键", tr_roles)
 
-        def tr_live_players():
-            self.start_players(force_restart=True)
-            states = []
-            for _ in range(8):
-                states = self.last_player_lines("[player] STATE guid={guid}")
-                if len(states) >= 3 and sum(1 for s in states if "ready=1" in s and "failure=None" in s) >= 3:
-                    break
-                time.sleep(0.5)
-            ok = (len(states) >= 3 and
-                  sum(1 for s in states if "ready=1" in s and "failure=None" in s) >= 3 and
-                  any("primary=1" in s for s in states))
-            return ok, states[-3:]
-        self.check("TR-05", "TR", "真实播放器进程上联与鉴权就绪", tr_live_players)
+        self.skip("TR-05", "TR", "真实播放器进程上联与鉴权就绪",
+                  "客户端不在服务器主机上运行；由跨平台客户端测试（RK3576 / Android / Windows）覆盖")
 
         def tr_bad_password_1002():
             r = self.auth("player-primary", "wrong", "guid-primary-player", request_id=117)
@@ -526,8 +477,13 @@ class Runner:
                 bad = [n for n in MANAGED_SERVERS
                        if by_name.get(n, {}).get("state") != "running" or
                        (by_name[n].get("health") not in ("healthy", "unknown"))]
-                return (not bad and all(n in by_name for n in MANAGED_SERVERS),
-                        {"processCount": data.get("processCount"), "notRunningOrUnhealthy": bad})
+                non_server = [n for n in by_name
+                              if n.startswith("player-") or n.endswith("-ui")]
+                exact = (set(by_name) == set(MANAGED_SERVERS) and
+                         data.get("processCount") == len(MANAGED_SERVERS))
+                return (not bad and exact and not non_server,
+                        {"processCount": data.get("processCount"),
+                         "notRunningOrUnhealthy": bad, "nonServer": non_server})
             except Exception as exc:
                 return False, "%s / %s" % (exc, out[:400] + err[:200])
         self.check("CM-02", "CM", "守护进程统一托管全部服务器且健康检查正常", cm_services)
@@ -642,27 +598,26 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
             page_code, page_body, _ = self.http_json(19620, "/")
             procs = {p["name"]: p for p in data.get("processes", [])}
             missing = [n for n in MANAGED_SERVERS if procs.get(n, {}).get("state") != "running"]
-            ui_capable = [n for n, p in procs.items() if p.get("uiCapable")]
+            non_server = [n for n in procs if n.startswith("player-") or n.endswith("-ui")]
             named = [p.get("displayName") for p in procs.values() if p.get("displayName")]
             ok = (code == 200 and data.get("ok") is True and
                   data.get("displayName") == "守护进程" and
-                  data.get("processCount", 0) >= 10 and
+                  data.get("processCount") == len(MANAGED_SERVERS) and
                   data.get("runningCount") == data.get("processCount") and
-                  not missing and len(ui_capable) >= 2 and
+                  not missing and not non_server and set(procs) == set(MANAGED_SERVERS) and
                   len(named) == len(procs) and
                   lcode == 200 and json.loads(lbody).get("ok") is True and
                   page_code == 200 and "/api/ui/visibility" in page_body and
                   "运行日志" not in page_body and
                   "<th>中文名称</th>" in page_body and
                   "<th>Web 地址</th>" in page_body and
-                  all(procs[n].get("webUrl") for n in MANAGED_SERVERS
-                      if n != "av-management-ui"))
+                  all(procs[n].get("webUrl") for n in MANAGED_SERVERS))
             return ok, {"processCount": data.get("processCount"),
                         "runningCount": data.get("runningCount"),
                         "displayName": data.get("displayName"),
                         "namedProcesses": len(named),
-                        "uiCapable": ui_capable, "web": data.get("web")}
-        self.check("CM-10", "CM", "守护进程 Web 状态、Web 地址与日志接口", cm_supervisor_web)
+                        "nonServer": non_server, "web": data.get("web")}
+        self.check("CM-10", "CM", "守护进程 Web 仅显示服务器状态、Web 地址与日志接口", cm_supervisor_web)
 
         def cm_log_server():
             import datetime
@@ -712,17 +667,14 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                 "/home/xong/logs/supervisor/*.out.log /home/xong/logs/supervisor/*.err.log "
                 "2>/dev/null | xargs -r -n1 basename | sed 's/\\.\\(out\\|err\\)\\.log$//' | sort -u")
             names = [x.strip() for x in out.splitlines() if x.strip()]
-            required = {"access-server", "gateway-management-server",
-                        "av-management-server", "packet-relay-server",
-                        "show-server", "file-server", "log-server",
-                        "player-primary", "player-replica-1", "av-management-ui"}
+            required = set(MANAGED_SERVERS)
             ok = code == 0 and required.issubset(set(names))
             return ok, {"watchdogEnabled": len(names),
                         "missing": sorted(required - set(names))}
         self.check("CM-12", "CM", "全部托管服务器进程内嵌软件看门狗", cm_watchdog)
 
     def write_reports(self, report_path, json_path):
-        counts = {"PASS": 0, "FAIL": 0}
+        counts = {"PASS": 0, "FAIL": 0, "N/A": 0}
         for r in self.results:
             counts[r["status"]] += 1
         lines = [
@@ -730,7 +682,8 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
             "",
             "- 目标主机：`%s`" % self.args.host,
             "- 执行时间：`%s`" % time.strftime("%Y-%m-%d %H:%M:%S"),
-            "- 总计：**%d** 项，PASS **%d**，FAIL **%d**" % (len(self.results), counts["PASS"], counts["FAIL"]),
+            "- 总计：**%d** 项，PASS **%d**，FAIL **%d**，N/A **%d**" % (
+                len(self.results), counts["PASS"], counts["FAIL"], counts["N/A"]),
             "- 用例定义与执行说明：`docs/SERVER_REGRESSION_MATRIX.md`",
             "- 自动化脚本：`tests/e2e/server_full_regression.py`",
             "",
@@ -750,8 +703,8 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                 "summary": counts,
                 "cases": self.results,
             }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print("\nSUMMARY: %d total, %d PASS, %d FAIL" %
-              (len(self.results), counts["PASS"], counts["FAIL"]))
+        print("\nSUMMARY: %d total, %d PASS, %d FAIL, %d N/A" %
+              (len(self.results), counts["PASS"], counts["FAIL"], counts["N/A"]))
         return counts["FAIL"]
 
 

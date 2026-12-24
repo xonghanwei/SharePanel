@@ -191,7 +191,7 @@
       "command": "/bin/bash",
       "args": [
         "-c",
-        "XAUTH=$(ls /run/user/1000/.mutter-Xwaylandauth.* 2>/dev/null | head -n1); if [ -n \"$XAUTH\" ] && [ -S /tmp/.X11-unix/X0 ]; then exec env DISPLAY=:0 XAUTHORITY=\"$XAUTH\" QT_QPA_PLATFORM=xcb /home/xong/SHarePanelGroupServer/build-linux/sharepanel-group-server --config /home/xong/SHarePanelGroupServer/config/group-server.json --ui; else exec env QT_QPA_PLATFORM=offscreen /home/xong/SHarePanelGroupServer/build-linux/sharepanel-group-server --config /home/xong/SHarePanelGroupServer/config/group-server.json --ui; fi"
+        "exec env QT_QPA_PLATFORM=offscreen /home/xong/SHarePanelGroupServer/build-linux/sharepanel-group-server --config /home/xong/SHarePanelGroupServer/config/group-server.json"
       ],
       "workingDirectory": "/home/xong/SHarePanelGroupServer",
       "autostart": true,
@@ -233,87 +233,6 @@
         "timeoutMs": 2000,
         "failureThreshold": 3,
         "action": "kill"
-      }
-    },
-    {
-      "name": "av-management-ui",
-      "webUrl": "http://192.168.1.13:19710/",
-      "displayName": "音视频管理服务器桌面界面",
-      "env": {
-        "XDG_RUNTIME_DIR": "/run/user/1000"
-      },
-      "command": "/bin/bash",
-      "args": [
-        "-c",
-        "XAUTH=$(ls /run/user/1000/.mutter-Xwaylandauth.* 2>/dev/null | head -n1); if [ -n \"$XAUTH\" ] && [ -S /tmp/.X11-unix/X0 ]; then exec env DISPLAY=:0 XAUTHORITY=\"$XAUTH\" QT_QPA_PLATFORM=xcb /home/xong/SHarePanelPlayerGroupServer/build-linux/player-management-ui --host 127.0.0.1 --port 19610 --web-port 19710 --web-ws-port 19711; else exec env QT_QPA_PLATFORM=offscreen /home/xong/SHarePanelPlayerGroupServer/build-linux/player-management-ui --host 127.0.0.1 --port 19610 --web-port 19710 --web-ws-port 19711; fi"
-      ],
-      "workingDirectory": "/home/xong",
-      "autostart": true,
-      "stdout": "av-management-ui.out.log",
-      "stderr": "av-management-ui.err.log",
-      "health": {
-        "type": "tcp",
-        "target": "127.0.0.1:19710",
-        "intervalMs": 5000,
-        "timeoutMs": 2000,
-        "failureThreshold": 3,
-        "action": "kill"
-      }
-    },
-    {
-      "name": "player-primary",
-      "webUrl": "",
-      "displayName": "主播播放器",
-      "env": {},
-      "command": "/home/xong/SHarePanelPlayerGroupServer/build-linux/sharepanel-player",
-      "args": [
-        "--config",
-        "/home/xong/SHarePanelPlayerGroupServer/config/player-primary.local.json"
-      ],
-      "workingDirectory": "/home/xong",
-      "autostart": true,
-      "stdout": "player-primary.out.log",
-      "stderr": "player-primary.err.log",
-      "health": {
-        "type": "none"
-      }
-    },
-    {
-      "name": "player-replica-1",
-      "webUrl": "",
-      "displayName": "分播播放器",
-      "env": {},
-      "command": "/home/xong/SHarePanelPlayerGroupServer/build-linux/sharepanel-player",
-      "args": [
-        "--config",
-        "/home/xong/SHarePanelPlayerGroupServer/config/player-replica-1.local.json"
-      ],
-      "workingDirectory": "/home/xong",
-      "autostart": true,
-      "stdout": "player-replica-1.out.log",
-      "stderr": "player-replica-1.err.log",
-      "health": {
-        "type": "none"
-      }
-    },
-    {
-      "name": "access-server-ui",
-      "webUrl": "",
-      "displayName": "接入服务器聚合监控界面",
-      "env": {
-        "SHAREPANEL_LOG_SERVER_URL": "http://127.0.0.1:19630/api/ingest"
-      },
-      "command": "/bin/bash",
-      "args": [
-        "-c",
-        "XAUTH=$(ls /run/user/1000/.mutter-Xwaylandauth.* 2>/dev/null | head -n1); if [ -n \"$XAUTH\" ] && [ -S /tmp/.X11-unix/X0 ]; then exec env DISPLAY=:0 XAUTHORITY=\"$XAUTH\" QT_QPA_PLATFORM=xcb /home/xong/SHarePanelServer/build-linux/apps/sharepanel-admin-ui/sharepanel-admin-ui --console-url http://127.0.0.1:18080/; else exec env QT_QPA_PLATFORM=offscreen /home/xong/SHarePanelServer/build-linux/apps/sharepanel-admin-ui/sharepanel-admin-ui --console-url http://127.0.0.1:18080/; fi"
-      ],
-      "workingDirectory": "/home/xong",
-      "autostart": true,
-      "stdout": "access-server-ui.out.log",
-      "stderr": "access-server-ui.err.log",
-      "health": {
-        "type": "none"
       }
     },
     {
