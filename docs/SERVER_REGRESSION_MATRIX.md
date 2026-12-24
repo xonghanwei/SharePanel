@@ -232,6 +232,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | GS-07 | CM-04 绑定基线兼容 | 单实例挂载多分组，`group_servers` 多于 2 行 | 运行 `server_full_regression.py` | CM-04 检查 1001/1002 基线绑定为子集；42/42 PASS | ✅ |
 | GS-08 | 公共基类与三类身份隔离 | 三类分组服务器均链接 `SharePanel::GroupServerBase` | 1) 分别查询 `19612/api/state`、`19610/api/rooms`、`sharepanel-intermediate` 启动日志；2) 对 1001/1003 鉴权 | 身份分别为 `group` / `av-management` / `gateway-management`；1001→`192.168.1.13:19601`、1003→`192.168.1.13:19621`、1002→`192.168.1.13:19604`，互不混用 | ✅ |
 | GS-09 | 基类改造后全量回归 | Windows/Linux 构建通过 | 运行 CTest 15/15、音视频 E2E 24/24、多房间 E2E 7/7、全模块回归 42/42 | 全部 0 FAIL | ✅ |
+| GS-10 | 其他客户端集合与去网关域 | 1003 为「其他客户端域」，`program_types` 含 2003 其他客户端 | 1) 查询 `19612/` 与 `/api/groups`；2) 用 `group-client` 鉴权并加入 `19621`；3) 用 `gateway-gs-token` 加入 19621；4) 运行 42 项回归 | 页面标题仅含「其他客户端域」不含「网关域」；1003 分发 `19621/group-gs-token` 且 `join ok=true`；跨身份令牌被拒；42/42 PASS | ✅ |
 
 ---
 

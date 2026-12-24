@@ -5,6 +5,9 @@
 > 拓扑口径：上层服务器下有三类不同类型的分组服务器，互相独立、不能合并——
 > 网关管理平台（分组服务器）、分组服务器（`SHarePanelGroupServer`）、音视频管理平台（分组服务器）。
 > 三者共享同一基类 `SharePanel::GroupServerBase`，仅身份与业务实现不同。本记录只针对其中的 `SHarePanelGroupServer`。
+>
+> 客户端集合口径：本工程只承载**排除网关客户端与音视频播放客户端以外的其他客户端**；
+> 网关客户端归属网关管理平台，主播/分播归属音视频管理平台，网关域不显示在本工程下。
 
 升级目标：**本分组服务器进程内部**按 JSON 配置运行多个分组（每分组一个线程 + `QEventLoop`），
 Web 管理页必启，桌面 UI 通过 `--ui` 参数或 `ui.enabled=true` 启动，可与 Web 同时运行，全部配置集中在 JSON 文件。
@@ -42,6 +45,7 @@ Web 管理页必启，桌面 UI 通过 `--ui` 参数或 `ui.enabled=true` 启动
 | GS-07 | 全模块回归 | **PASS** | `docs/SERVER_REGRESSION_RESULTS_GS_V2.md`，42/42 PASS（CM-04 改为检查 1001/1002 基线绑定为子集） |
 | GS-08 | 公共基类与三类身份隔离 | **PASS** | `19612/api/state` `identity=group`、`19610` 心跳 `identity=av-management`、`sharepanel-intermediate` 启动日志 `identity=gateway-management`；1001→19601（网关管理平台）、1003→19621（分组服务器）、1002→19604（音视频管理平台） |
 | GS-09 | 基类改造后全量回归 | **PASS** | Windows/Linux CTest 15/15、音视频 E2E 24/24、Linux 多房间 E2E 7/7、生产 42/42，见 `docs/SERVER_REGRESSION_RESULTS_BASE_REFACTOR.md` |
+| GS-10 | 其他客户端集合与去网关域 | **PASS** | 1003 重定义为 `OtherClients / 其他客户端域`（`program_type_id=2003` 其他客户端）；`group-gs-mgmt / group-client` 鉴权分发到 `19621` + `group-gs-token`，`join ok=true`；跨身份令牌 `gateway-gs-token` 被拒；`19612/` 标题含「其他客户端域」且不含「网关域」；生产 42/42 PASS，见 `docs/GROUP_SERVER_CLIENT_SCOPE_RESULTS.md` |
 
 ## 4. 生产运行方式
 
@@ -54,9 +58,10 @@ Web 管理页必启，桌面 UI 通过 `--ui` 参数或 `ui.enabled=true` 启动
 http://192.168.1.13:19612/    # WebSocket 19613
 ```
 
-> 生产按三类身份严格隔离：`1001` 由网关管理平台内嵌分组服务器（`sharepanel-intermediate.service`，管理端提升）承载，接入 `192.168.1.13:19601`；
-> `1002` 由音视频管理平台（`sharepanel-player-group-server.service`）承载，接入 `192.168.1.13:19604`；
-> `1003` 由本类型分组服务器（`sharepanel-group-server.service`）承载，接入 `192.168.1.13:19621`。
+> 生产按三类身份严格隔离：`1001`「网关域」由网关管理平台内嵌分组服务器（`sharepanel-intermediate.service`，管理端提升）承载，接入 `192.168.1.13:19601`；
+> `1002`「播放域」由音视频管理平台（`sharepanel-player-group-server.service`）承载，接入 `192.168.1.13:19604`；
+> `1003`「其他客户端域」由本类型分组服务器（`sharepanel-group-server.service`）承载，接入 `192.168.1.13:19621`，
+> 仅承载排除网关客户端、音视频播放客户端以外的其他客户端（`program_type_id=2003` 其他客户端）。
 > 如需在 RK3576 上另起本类型分组服务器实例，可使用 `/root/rk3576-build/SHarePanelGroupServer/build-arm64/sharepanel-group-server --config <json>`。
 
 ## 5. 三类分组服务器公共基类（`SharePanel::GroupServerBase`）

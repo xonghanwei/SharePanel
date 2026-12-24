@@ -1315,3 +1315,17 @@ options.centerAuthRole.clear();  // 管理端绑定提升模式，不发送 role
 sc::sdk::IntermediateServerHandle handle;
 const auto result = sc::sdk::SharePanelServerSdk::startIntermediateServer(options, &handle);
 ```
+
+### 14.6 三类分组服务器公共基类与客户端集合
+
+上层服务器下的三类分组服务器（网关管理平台、分组服务器、音视频管理平台）互相独立、不能合并，
+但统一继承 `SharePanel::GroupServerBase`（`SharePanelServer/include/SharePanel/GroupServerBase/`）：
+`GroupServerIdentity`、`GroupServerUnit`、`GroupServerRegistryBase`、`GroupServerLogBase`、`GroupServerWebBase`。
+网关管理平台内嵌中间服务器在 `apps/sharepanel-intermediate/main.cpp` 中以
+`GatewayManagementGroupUnit : GroupServerUnit` 声明身份；另外两类分别由
+`SHarePanelGroupServer` 与 `SHarePanelPlayerGroupServer` 继承同一套基类实现。
+
+生产分组归属与客户端集合：`1001`「网关域」归网关管理平台（承载网关客户端），
+`1002`「播放域」归音视频管理平台（承载主播/分播），
+`1003`「其他客户端域」归分组服务器（承载排除网关客户端与音视频播放客户端以外的其他客户端，`program_type_id=2003`）。
+网关域不显示在分组服务器工程下。
