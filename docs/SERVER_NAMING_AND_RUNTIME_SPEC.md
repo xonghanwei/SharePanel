@@ -21,17 +21,17 @@
 
 ## 2. 启动与鉴权规则
 
-1. **统一由守护进程启动**：`sharepanel-supervisor` 按 `config/sharepanel-supervisor.json` 拉起接入服务器与全部功能服务器，并负责健康探针、日志轮转与故障重启；守护进程自身由 systemd 单元托管开机自启。各服务器不再各自独立配置 systemd 常驻单元。
+1. **统一由守护进程启动**：`sharepanel-supervisor` 按 `config/sharepanel-supervisor.json` 拉起接入服务器与全部功能服务器，并负责健康探针、日志轮转与故障重启；守护进程自身由 systemd 单元托管开机自启。各服务器不再各自独立配置 systemd 常驻单元。**守护进程是守护服务器程序，只用于服务器进程管理；客户端不进入守护进程，不向守护进程登录或连接业务流量。**
 2. **单机部署**：所有服务器监听在同一主机，进程间通过本机地址 `127.0.0.1` 交互；对外客户端接入统一使用服务器主机局域网 IP `192.168.1.13`。
 3. **鉴权职责集中在接入服务器**：
    - 所有客户端的账号密码、角色、分组归属与分配令牌（`dispatchToken`）由**接入服务器**统一鉴权并下发。
    - **功能服务器统一不做客户端账号密码鉴权**；仅校验接入服务器签发的分组分配令牌，防止绕过接入服务器直接加入分组。
    - 功能服务器自身不参与客户端身份判定，也不改写上层 `group_servers` 绑定。
 4. **独立监听接口**：每个服务器有独立的监听端口，端口清单见第 3 节，互不复用。
-5. **Web 接口为必备能力，且必须与服务器同进程**：每个服务器必须自带 HTTP Web 接口（Web 页面），由服务器进程自身监听并启动，**不允许把 Web 拆成单独的进程**；可观察当前运行状态、运行日志及各自业务功能。私网/本机访问控制由各服务器 Web 基类统一处理。
+5. **Web 接口为必备能力，且必须与服务器同进程**：每个服务器必须自带 HTTP Web 接口（Web 页面），由服务器进程自身监听并启动，**不允许把 Web 拆成单独的进程**；可观察当前运行状态及各自业务功能，**不再在服务器 Web 页面上显示日志信息**。私网/本机访问控制由各服务器 Web 基类统一处理。
    - 接入服务器 Web `18080` 已内嵌进 `sharepanel-node`（`--web-port 18080`），原独立进程 `access-server-web` / `sharepanel-admin-web` 不再由守护进程托管。
    - 其余功能服务器的 Web 均在各自主进程内启动：网关管理 `19622`、音视频管理 `19610`、表演 `18081`、分组通讯转接 `19612`、文件 `19606`、日志 `19630`，以及守护进程 `19620`。
-6. **日志集中管理**：全部服务器与守护进程统一按 `unified-log-v1`（见第 8 节）把日志报送日志服务器 `19630`，由日志服务器集中存储与检索；不再需要逐台服务器目录翻找日志。
+6. **日志集中管理**：全部服务器与守护进程统一按 `unified-log-v1`（见第 8 节）把日志报送日志服务器 `19630`，由日志服务器集中存储与检索；守护进程自身 stdout/stderr 日志同样报送。所有服务器 Web 页面不再显示日志，日志统一在日志服务器 Web `19630` 查看，并支持按日期筛选某一天的全部日志。
 
 ## 3. 监听端口与 Web 接口清单
 
@@ -43,9 +43,9 @@
 | 表演服务器 | `lightshow-server` | `18081/tcp` Web + 控制 | `18081` | `/api/status`、`/api/state`、`/api/queues`、`/api/logs`、`/api/control` |
 | 分组通讯转接服务器 | `sharepanel-group-server` | `19621/tcp` 成员接入 | `19612`（WS `19613`） | `/api/state`、`/api/groups`、`/api/config`、`/api/logs`、`/ws/monitor` |
 | 文件服务器 | `FileServer` | `19605/tcp` 文件传输 | `19606` | `/api/state`、`/api/nodes`、`/api/tree`、`/api/transfers`、`/api/logs`、`/api/transfer` |
-| 日志服务器 | `sharepanel-log-server` | `19630/tcp` Web + 日志接收 | `19630`（同进程） | `/api/state`、`/api/logs`、`/api/servers`、`/api/ingest`、`/api/health` |
+| 日志服务器 | `sharepanel-log-server` | `19630/tcp` Web + 日志接收 | `19630`（同进程） | `/api/state`、`/api/logs?date=YYYY-MM-DD&limit=0`、`/api/dates`、`/api/servers`、`/api/ingest`、`/api/health` |
 
-> 统一契约：七台服务器均提供 `GET /`（状态/日志/业务页面）、`GET /api/state`（运行状态）与 `GET /api/logs?limit=N`（运行日志），且 Web 与服务器同进程，由回归用例 `CM-09`、`CM-10`、`CM-11` 强制校验。接入服务器页面与 API 需超级管理员登录，其余功能服务器 Web 无登录门槛且仅限本机/私网访问。守护进程 Web `19620` 与任务托盘 UI 的进程表展示每进程 `webUrl`（可点击直达）；**接入服务器 Web 不再重复嵌入其他服务器的 Web 链接**（`AC-04` 校验）。
+> 统一契约：七台服务器均提供 `GET /`（状态/业务页面，**不显示日志**）、`GET /api/state`（运行状态）与 `GET /api/logs?limit=N`（日志 API 保留兼容，页面不渲染），且 Web 与服务器同进程，由回归用例 `CM-09`、`CM-10`、`CM-11` 强制校验。接入服务器页面与 API 需超级管理员登录，其余功能服务器 Web 无登录门槛且仅限本机/私网访问。守护进程 Web `19620` 与任务托盘 UI 的进程表展示每进程 `webUrl`（可点击直达）；**接入服务器 Web 不再重复嵌入其他服务器的 Web 链接**（`AC-04` 校验）。
 >
 > 播放器终端（主播 / 分播）不是服务器，由守护进程一并托管，作为客户端连接音视频管理服务器 `19604`。
 
@@ -121,15 +121,15 @@ Web 接口：196xx+1 或 18xxx/tcp，**内嵌于本服务器进程**，必须提
 | `type` | 消息类型 | `INFO` / `WARN` / `ERROR` / `DEBUG` / `AUDIT` |
 | `message` | 消息内容 | 具体日志文本 |
 
-守护进程 Web `19620` 与任务托盘 UI 的日志区按 `[timestamp] [server] [object] [event] [type] message` 展示；守护进程 `/api/logs` 与接入服务器 `/api/logs` 另返回 `format="unified-log-v1"`。回归用例 `SW-03`、`CM-09` 强制校验统一字段。
+守护进程 `/api/logs` 与接入服务器 `/api/logs` 返回 `format="unified-log-v1"`；日志服务器 Web `19630` 按 `[timestamp] [server] [object] [event] [type] message` 展示统一格式。回归用例 `SW-03`、`CM-09`、`CM-11` 强制校验统一字段。
 
 ## 9. 日志服务器与日志集中管理
 
-- 统一由 `sharepanel-log-server`（日志服务器，Web `19630`）接收、存储与检索全部服务器及守护进程的 `unified-log-v1` 日志。
+- 统一由 `sharepanel-log-server`（日志服务器，Web `19630`）接收、存储与检索全部服务器及守护进程的 `unified-log-v1` 日志。**所有服务器（含守护进程）Web 页面不再显示日志信息**，统一跳转/查看日志服务器页面。
 - 所有进程通过公共头 `SharePanel/Logging/LogForwarder.h` 批量异步上报 `POST /api/ingest`；上报地址由环境变量 `SHAREPANEL_LOG_SERVER_URL` 覆盖，默认 `http://127.0.0.1:19630/api/ingest`（设为 `0/off/none` 可关闭）。发送失败时本地缓存重试，不丢日志。
-- 日志服务器按来源中文名称分目录落盘 `<storageDir>/<server>/YYYY-MM-DD.jsonl`，同时维护内存环形缓冲；Web `19630` 提供按服务器、消息类型、事件、关键字过滤与自动刷新，`/api/state`、`/api/logs`、`/api/servers` 均返回统一格式。
-- 接入来源合并点：守护进程事件 `jsonl` 与托管进程 stdout/stderr 尾读、分组类基类 `GroupServerLogBase::append()`、接入服务器聚合上下线事件、表演服务器 `WebServer::logMessage`、文件服务器 `Log::appendRingLocked`。
-- 回归用例 `CM-11` 校验日志服务器集中收录 ≥5 类服务器的统一格式日志；各服务器本地仍保留日志文件作为兜底，日常查询统一在日志服务器完成。
+- 日志服务器按来源中文名称分目录落盘 `<storageDir>/<server>/YYYY-MM-DD.jsonl`，同时维护内存环形缓冲；Web `19630` 提供**日期选择（今天 / 全部日期 / 指定日期）**、服务器、消息类型、事件、关键字过滤与自动刷新；`/api/logs?date=YYYY-MM-DD&limit=0` 直接从磁盘读取该日期所有服务器的全量日志，不受内存环形缓冲上限影响；`/api/dates` 返回可用日期列表，`/api/state`、`/api/logs`、`/api/servers` 均返回统一格式。
+- 接入来源合并点：守护进程事件 `jsonl`、托管进程 stdout/stderr 尾读、**守护进程自身 systemd stdout/stderr（`supervisor-daemon.log`，`object=supervisor-daemon`）**、分组类基类 `GroupServerLogBase::append()`、接入服务器聚合上下线事件、表演服务器 `WebServer::logMessage`、文件服务器 `Log::appendRingLocked`。
+- 回归用例 `CM-11` 校验日志服务器集中收录 ≥5 类服务器的统一格式日志、按日期筛选全量日志与守护进程自身日志上报；`CM-09` / `CM-10` / `SW-13` 校验各服务器 Web 页面不含日志面板。各服务器本地仍保留日志文件作为兜底，日常查询统一在日志服务器完成。
 
 ## 10. 软件看门狗（全服务器强制）
 

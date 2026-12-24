@@ -142,18 +142,16 @@ button{background:var(--panel2);color:var(--text);border:1px solid var(--line);b
 <header><h1>SharePanel 网关管理服务器 <span class="badge" id="identity">gateway-management</span></h1>
 <div style="display:flex;gap:6px;align-items:center"><span class="badge" id="ready">loading</span><button onclick="refresh()">刷新</button></div></header>
 <div class="layout"><div class="panel"><h2>运行状态</h2><div class="scroll"><table id="detail"></table></div></div>
-<div class="panel"><h2>运行日志 <span class="badge" id="logCount">0</span></h2><div class="scroll log" id="logs"></div></div></div>
+<div class="panel"><h2>日志查看</h2><div class="scroll"><p style="padding:8px;color:var(--muted)">全部日志统一由日志服务器（19630）集中管理与按日期查询。</p></div></div></div>
 <script>
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 async function refresh(){try{
- const [s,l]=await Promise.all([fetch('/api/state',{cache:'no-store'}).then(r=>r.json()),fetch('/api/logs?limit=200',{cache:'no-store'}).then(r=>r.json())]);
+ const s=await fetch('/api/state',{cache:'no-store'}).then(r=>r.json());
  document.getElementById('ready').textContent=s.ready?'READY':'STOPPED';
  document.getElementById('ready').className='badge '+(s.ready?'ok':'err');
  const st=s.stats||{};
  const rows=[['服务器名称','网关管理服务器（功能服务器）'],['身份标识',s.identity],['分组 ID',s.groupId],['成员接入端口',s.clientPort],['Web 接口',s.webPort],['上联状态',st.uplinkConnected?'已连接':'未连接'],['在线连接 / 成员',(st.clientCount||0)+' / '+(st.memberCount||0)],['组内投递 / 失败',(st.groupDeliveries||0)+' / '+(st.groupDeliveryFailures||0)],['启动时间',s.startedAtUs?new Date(s.startedAtUs/1000).toLocaleString():'-']];
  document.getElementById('detail').innerHTML=rows.map(r=>'<tr><th>'+r[0]+'</th><td>'+r[1]+'</td></tr>').join('');
- const e=l.entries||[];document.getElementById('logCount').textContent=e.length;
- document.getElementById('logs').innerHTML=e.map(x=>'<div class="'+esc(x.level)+'">['+esc(x.time)+'] ['+esc(x.source)+'] '+esc(x.message)+'</div>').join('');
 }catch(err){document.getElementById('ready').textContent='API 错误: '+err.message}}
 refresh();setInterval(refresh,3000);
 </script></body></html>)HTML";

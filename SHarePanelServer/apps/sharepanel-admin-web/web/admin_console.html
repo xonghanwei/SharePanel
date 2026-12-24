@@ -77,13 +77,12 @@ textarea:focus{border-color:#3b82f6}
 <div id="toast"></div>
 <main>
   <section>
-    <h2>运行状态与日志</h2>
+    <h2>运行状态</h2>
     <div id="serverState" class="status-grid"><span class="muted">加载中...</span></div>
     <div class="toolbar">
-      <button id="refreshStatus" class="ghost" type="button">刷新状态与日志</button>
-      <span class="muted">自动每 5 秒刷新；日志来自守护进程托管的接入服务器输出。</span>
+      <button id="refreshStatus" class="ghost" type="button">刷新状态</button>
+      <span class="muted">自动每 5 秒刷新；全部日志统一在日志服务器 Web 页面查看与按日期筛选。</span>
     </div>
-    <div id="serverLogs" class="log-box">暂无日志</div>
   </section>
 
   <section>
@@ -701,17 +700,6 @@ textarea:focus{border-color:#3b82f6}
     return procs;
   }
 
-  async function loadServerLogs(){
-    var json = await api('/api/logs?limit=80');
-    var logs = json.logs || [];
-    var box = document.getElementById('serverLogs');
-    if(!logs.length){ box.textContent = '暂无日志'; return; }
-    box.innerHTML = logs.map(function(entry){
-      return '<div class="log-line"><span class="log-src">[' + escHtml(entry.source) + ']</span> ' + escHtml(entry.line) + '</div>';
-    }).join('');
-    box.scrollTop = box.scrollHeight;
-  }
-
   async function loadOnlineClients(){
     var json = await api('/api/clients');
     var clients = json.clients || [];
@@ -786,7 +774,7 @@ textarea:focus{border-color:#3b82f6}
 
   function refreshStatus(){
     return loadServerState().then(function(){
-      return Promise.all([loadServerLogs(), loadOnlineClients(), loadEvents(), loadProcesses()]);
+      return Promise.all([loadOnlineClients(), loadEvents(), loadProcesses()]);
     }).catch(handleError);
   }
 

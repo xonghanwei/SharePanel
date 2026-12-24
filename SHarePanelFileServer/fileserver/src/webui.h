@@ -6,7 +6,7 @@ static const char kPageHtml[] = R"HTML(<!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FileServer 控制台</title>
+<title>SharePanel 文件服务器控制台</title>
 <style>
 :root{color-scheme:dark;--bg:#0f141a;--panel:#161d25;--line:#232c37;--text:#dde3e8;--muted:#7a8894;--accent:#3b82f6;--ok:#4cd964;--bad:#ff6b6b}
 *{box-sizing:border-box}
@@ -137,25 +137,6 @@ td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
 .field .hint{font-size:11px;color:var(--muted);margin-top:3px}
 .dialog .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
 .err{color:var(--bad);font-size:12px;margin-top:6px;word-break:break-all}
-/* 日志停靠区：独立分区，不遮挡主操作区 */
-.logdock{flex:none;height:200px;display:flex;flex-direction:column;background:var(--panel);border-top:1px solid var(--line)}
-.logdock.collapsed{height:38px}
-.logdock.collapsed .logbody{display:none}
-.loghead{display:flex;align-items:center;gap:8px;padding:5px 12px;border-bottom:1px solid var(--line);flex:none}
-.loghead button,.loghead select,.loghead input{padding:3px 8px;font-size:12px}
-.loghead input[type=text]{background:#0d1319;border:1px solid #334152;border-radius:6px;color:var(--text)}
-.logbody{flex:1;overflow:auto;padding:4px 12px 8px;font:12px/1.55 ui-monospace,Consolas,monospace}
-.logline{display:flex;gap:8px;white-space:pre-wrap;word-break:break-all;padding:1px 0}
-.logline .t{color:#5d6b78;flex:none}
-.logline .lv{flex:none;width:44px;text-transform:uppercase}
-.logline.info .lv{color:#6ea8fe}
-.logline.warn .lv{color:#e0b64a}
-.logline.error .lv{color:#ff7b72}
-.logline.debug .lv{color:#7a8894}
-.logline.warn{background:rgba(224,182,74,.06)}
-.logline.error{background:rgba(255,123,114,.08)}
-.logline em{color:#5d6b78;font-style:normal;flex:none}
-.logline mark{background:#3a4a2a;color:#e8f5c8}
 /* 任务抽屉：随时查看传输详情 */
 .drawer{position:fixed;top:52px;right:0;bottom:0;width:360px;max-width:92vw;background:var(--panel);border-left:1px solid var(--line);box-shadow:-8px 0 24px rgba(0,0,0,.45);display:flex;flex-direction:column;transform:translateX(102%);transition:transform .18s ease;z-index:30}
 .drawer.open{transform:translateX(0)}
@@ -164,8 +145,7 @@ td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
 .drawerhead button{padding:1px 8px}
 .drawerbody{flex:1;overflow:auto;padding:10px 12px}
 /* 浮动消息：传输进度/结果 */
-.toasts{position:fixed;right:14px;bottom:calc(200px + 12px);display:flex;flex-direction:column;gap:8px;z-index:40;width:320px;max-width:calc(100vw - 28px)}
-.logdock.collapsed ~ .toasts{bottom:calc(38px + 12px)}
+.toasts{position:fixed;right:14px;bottom:12px;display:flex;flex-direction:column;gap:8px;z-index:40;width:320px;max-width:calc(100vw - 28px)}
 .toast{background:#18212b;border:1px solid #2b3a4a;border-left:3px solid var(--accent);border-radius:8px;padding:8px 10px;box-shadow:0 8px 20px rgba(0,0,0,.45);font-size:12px;animation:toastIn .16s ease}
 .toast.ok{border-left-color:var(--ok)}
 .toast.bad{border-left-color:var(--bad)}
@@ -185,12 +165,10 @@ td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
   .col.left{border-right:0;border-bottom:1px solid var(--line)}
   header .self input{width:110px}
   header #nodeInfo{display:none}
-  .logdock{height:150px}
-  .toasts{bottom:calc(150px + 12px)}
 }
 </style></head><body>
 <header>
-  <h1>FileServer 控制台</h1>
+  <h1>SharePanel 文件服务器控制台</h1>
   <div class="self">
     <code id="selfSn" title="节点唯一标识 SN（不可修改）">—</code>
     <button id="btnCopySn" title="复制 SN">复制</button>
@@ -203,8 +181,8 @@ td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
   </div>
   <span class="grow"></span>
   <button id="btnTasks" data-tip="查看全部传输任务与进度">任务 <span class="badge" id="taskBadge">0</span></button>
-  <button id="btnLogs" data-tip="展开/收起底部运行日志面板">日志 <span class="badge" id="logBadge">0</span></button>
-  <button id="btnRefresh" data-tip="重新加载节点状态、任务与日志">刷新</button>
+  <a class="meta" href="http://127.0.0.1:19630/" target="_blank" rel="noopener" data-tip="全部日志统一在日志服务器 Web 页面查看与按日期筛选">日志服务器</a>
+  <button id="btnRefresh" data-tip="重新加载节点状态与任务">刷新</button>
   <span class="meta" id="clock"></span>
 </header>
 <div class="wrap">
@@ -315,23 +293,6 @@ td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
     <div id="uploads"></div>
   </div>
 </div>
-<section class="logdock" id="logDock">
-  <div class="loghead">
-    <button id="btnLogToggle" title="展开/收起日志">▾ 运行日志</button>
-    <select id="logLevel" title="日志级别筛选" style="width:auto">
-      <option value="all">全部级别</option>
-      <option value="info">INFO 及以上</option>
-      <option value="warn">WARN 及以上</option>
-      <option value="error">仅 ERROR</option>
-    </select>
-    <input type="text" id="logSearch" placeholder="搜索关键词…" style="width:180px">
-    <label class="meta" style="display:flex;gap:5px;align-items:center"><input type="checkbox" id="logAuto" checked>自动滚动</label>
-    <span class="meta" id="logStat">0 条</span>
-    <span class="grow"></span>
-    <button id="btnLogClear" title="清空当前视图">清空</button>
-  </div>
-  <div class="logbody" id="logList"></div>
-</section>
 <aside class="drawer" id="taskDrawer">
   <div class="drawerhead">
     <strong>传输任务</strong>
@@ -382,7 +343,7 @@ td.ops button{padding:2px 7px;font-size:12px;margin-left:4px}
 </div>
 
 <script>
-var S={state:null,node:null,root:-1,cwd:'',entries:[],peers:[],seeds:[],transfers:[],preview:null,auto:true,busy:false,pending:[],tree:{},picked:{},pullJobs:{},anchor:null,logs:[],logSeq:null,logUnread:0};
+var S={state:null,node:null,root:-1,cwd:'',entries:[],peers:[],seeds:[],transfers:[],preview:null,auto:true,busy:false,pending:[],tree:{},picked:{},pullJobs:{},anchor:null};
 var $=function(id){return document.getElementById(id);};
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function fmt(n){n=Number(n)||0;if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB';}
@@ -1250,84 +1211,8 @@ $('btnSeedAuto').onclick=function(){
   }).catch(function(e){flash('种子检查失败：'+e.message,true);})
    .then(function(){b.disabled=false;});
 };
-$('btnRefresh').onclick=function(){loadState();refreshNow();pollTransfers();fetchLogs();};
+$('btnRefresh').onclick=function(){loadState();refreshNow();pollTransfers();};
 $('autoRefresh').onchange=function(){S.auto=this.checked;};
-
-/* ---------- 运行日志面板（独立分区） ---------- */
-var LOG_MAX=600;
-var LOG_RANK={debug:0,info:1,warn:2,error:3};
-function logAllowed(level){
-  var sel=$('logLevel').value;
-  if(sel==='all')return true;
-  return (LOG_RANK[level]||1)>=(LOG_RANK[sel]||0);
-}
-function logKeyword(){return ($('logSearch').value||'').trim();}
-function highlight(text,kw){
-  var safe=esc(text);
-  if(!kw)return safe;
-  var re=new RegExp('('+kw.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','gi');
-  return safe.replace(re,'<mark>$1</mark>');
-}
-function renderLogs(){
-  var box=$('logList');
-  var kw=logKeyword();
-  var items=(S.logs||[]).filter(function(e){
-    if(!logAllowed(e.level))return false;
-    if(!kw)return true;
-    return ((e.msg||'')+' '+(e.scope||'')+' '+e.level).toLowerCase().indexOf(kw.toLowerCase())>=0;
-  });
-  var html='';
-  items.forEach(function(e){
-    html+='<div class="logline '+e.level+'"><span class="t">'+esc(e.ts)+'</span>'
-      +'<span class="lv">'+e.level+'</span>'
-      +(e.scope?'<em>['+esc(e.scope)+']</em>':'')
-      +'<span class="m">'+highlight(e.msg||'',kw)+'</span></div>';
-  });
-  box.innerHTML=html||'<div class="meta" style="padding:6px 0">暂无日志</div>';
-  $('logStat').textContent=items.length+' 条'+(items.length!==(S.logs||[]).length?('（共 '+(S.logs||[]).length+'）'):'');
-  if($('logAuto').checked)box.scrollTop=box.scrollHeight;
-}
-function updateLogBadge(){
-  var b=$('logBadge');
-  var n=S.logUnread||0;
-  b.textContent=n;
-  b.className='badge'+(n>0?' hot':'');
-}
-function fetchLogs(){
-  var since=(S.logSeq===null||S.logSeq===undefined)?-1:S.logSeq;
-  api('/api/logs?since='+since+'&limit=300').then(function(d){
-    var list=d.entries||[];
-    if(list.length){
-      (S.logs=S.logs||[]).push.apply(S.logs,list);
-      if(S.logs.length>LOG_MAX)S.logs=S.logs.slice(-LOG_MAX);
-      if($('logDock').classList.contains('collapsed')){
-        var unread=0;
-        list.forEach(function(e){if(e.level==='warn'||e.level==='error')unread++;});
-        S.logUnread=(S.logUnread||0)+unread;
-        updateLogBadge();
-      }
-      renderLogs();
-    }
-    S.logSeq=d.last;
-  }).catch(function(){});
-}
-function setLogsOpen(open){
-  var dock=$('logDock');
-  dock.classList.toggle('collapsed',!open);
-  $('btnLogToggle').textContent=(open?'▾ 运行日志':'▸ 运行日志');
-  if(open){S.logUnread=0;updateLogBadge();renderLogs();}
-}
-$('btnLogToggle').onclick=function(){setLogsOpen($('logDock').classList.contains('collapsed'));};
-$('btnLogs').onclick=$('btnLogToggle').onclick;
-$('logLevel').onchange=renderLogs;
-$('logSearch').oninput=renderLogs;
-$('logAuto').onchange=function(){if(this.checked){var b=$('logList');b.scrollTop=b.scrollHeight;}};
-$('btnLogClear').onclick=function(){S.logs=[];renderLogs();};
-$('logList').onscroll=function(){
-  var b=this;
-  var atBottom=b.scrollHeight-b.scrollTop-b.clientHeight<24;
-  if($('logAuto').checked!==atBottom)$('logAuto').checked=atBottom;
-};
 
 /* ---------- 任务抽屉 / 浮动提示 ---------- */
 function setDrawer(open){$('taskDrawer').classList.toggle('open',open);}
@@ -1402,12 +1287,10 @@ function tick(){
 loadPending();renderPending();
 loadPicked();
 openDir('');
-loadState();pollTransfers();fetchLogs();loadAutostart();loadCloud();loadDist();
-setLogsOpen(window.innerWidth>1000);
+loadState();pollTransfers();loadAutostart();loadCloud();loadDist();
 setInterval(function(){loadState();pollTransfers();},2500);
 setInterval(loadCloud,5000);
 setInterval(loadDist,2500);
 setInterval(function(){if(S.auto&&!document.hidden&&!S.busy)openDir(S.cwd);},4000);
 setInterval(function(){$('clock').textContent=new Date().toLocaleTimeString();},1000);
-setInterval(fetchLogs,1500);
 </script></body></html>)HTML";

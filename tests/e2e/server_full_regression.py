@@ -609,7 +609,7 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
             ok_list = []
             for name, port, ck in spec:
                 try:
-                    p_code, _, _ = self.http_json(port, "/", cookie=ck)
+                    p_code, p_body, _ = self.http_json(port, "/", cookie=ck)
                     s_code, s_body, _ = self.http_json(port, "/api/state", cookie=ck)
                     l_code, l_body, _ = self.http_json(port, "/api/logs?limit=3", cookie=ck)
                     s_json = json.loads(s_body)
@@ -621,16 +621,18 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                         e.get("timestamp") and e.get("server") == name and
                         e.get("event") and e.get("type") and "message" in e
                         for e in entries)
+                    no_log_panel = "运行日志" not in p_body
                     if (p_code == 200 and s_code == 200 and l_code == 200 and
-                            s_json.get("displayName") == name and unified):
+                            s_json.get("displayName") == name and unified and no_log_panel):
                         ok_list.append(name)
                     else:
                         bad.append((name, p_code, s_code, l_code,
-                                    s_json.get("displayName"), "unified=%s" % unified))
+                                    s_json.get("displayName"), "unified=%s" % unified,
+                                    "no_log_panel=%s" % no_log_panel))
                 except Exception as exc:  # noqa: BLE001
                     bad.append((name, type(exc).__name__, str(exc)[:80]))
             return (not bad and len(ok_list) == 6,
-                    "6/6 Web+/api/state+/api/logs+displayName+unified-log OK" if not bad else bad)
+                    "6/6 Web+/api/state+displayName+unified-log+无日志面板 OK" if not bad else bad)
         self.check("CM-09", "CM", "六台服务器 Web 状态、中文名称与统一日志格式", cm_web_state_logs)
 
         def cm_supervisor_web():
@@ -650,6 +652,7 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                   len(named) == len(procs) and
                   lcode == 200 and json.loads(lbody).get("ok") is True and
                   page_code == 200 and "/api/ui/visibility" in page_body and
+                  "运行日志" not in page_body and
                   "<th>中文名称</th>" in page_body and
                   "<th>Web 地址</th>" in page_body and
                   all(procs[n].get("webUrl") for n in MANAGED_SERVERS
@@ -662,26 +665,46 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
         self.check("CM-10", "CM", "守护进程 Web 状态、Web 地址与日志接口", cm_supervisor_web)
 
         def cm_log_server():
+            import datetime
             code, body, _ = self.http_json(19630, "/api/state")
             data = json.loads(body)
             lcode, lbody, _ = self.http_json(19630, "/api/logs?limit=500")
             logs = json.loads(lbody)
             pcode, pbody, _ = self.http_json(19630, "/")
+            dcode, dbody, _ = self.http_json(19630, "/api/dates")
+            dates = json.loads(dbody)
+            today = datetime.datetime.now().strftime("%Y-%m-%d")
+            tcode, tbody, _ = self.http_json(19630, "/api/logs?date=%s&limit=0" % today)
+            today_logs = json.loads(tbody)
+            srvcode, srvbody, _ = self.http_json(
+                19630, "/api/logs?server=%E5%AE%88%E6%8A%A4%E8%BF%9B%E7%A8%8B&limit=500")
+            srv_logs = json.loads(srvbody)
             entries = logs.get("entries", [])
             origins = {e.get("server") for e in entries}
             expected = {"接入服务器", "网关管理服务器", "音视频管理服务器",
                         "表演服务器", "分组通讯转接服务器", "文件服务器", "守护进程"}
             unified = all(e.get("timestamp") and e.get("server") and e.get("event") and
                           e.get("type") and "message" in e for e in entries)
+            today_entries = today_logs.get("entries", [])
+            today_ok = (tcode == 200 and today_logs.get("date") == today and
+                        all(e.get("timestamp", "").startswith(today) for e in today_entries))
+            daemon_forwarded = any(
+                e.get("object") == "supervisor-daemon" for e in srv_logs.get("entries", []))
             ok = (code == 200 and data.get("displayName") == "日志服务器" and
                   data.get("serverCount", 0) >= 5 and
                   lcode == 200 and logs.get("format") == "unified-log-v1" and
                   unified and len(expected & origins) >= 5 and
-                  pcode == 200 and "SharePanel 日志服务器" in pbody)
+                  pcode == 200 and "SharePanel 日志服务器" in pbody and
+                  'id="dateFilter"' in pbody and 'id="todayBtn"' in pbody and
+                  dcode == 200 and today in dates.get("dates", []) and
+                  today_ok and daemon_forwarded)
             return ok, {"serverCount": data.get("serverCount"),
                         "logCount": data.get("logCount"),
+                        "dates": dates.get("dates", [])[:3],
+                        "todayEntries": len(today_entries),
+                        "daemonForwarded": daemon_forwarded,
                         "origins": sorted(expected & origins)}
-        self.check("CM-11", "CM", "日志服务器集中管理统一格式日志", cm_log_server)
+        self.check("CM-11", "CM", "日志服务器集中管理、日期筛选与守护进程日志上报", cm_log_server)
 
         def cm_watchdog():
             code, out, _ = self.shell(

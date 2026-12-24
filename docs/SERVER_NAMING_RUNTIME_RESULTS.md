@@ -65,3 +65,11 @@
 ## 5. 鉴权边界
 
 客户端账号密码、角色、分组归属与分配令牌由接入服务器统一鉴权下发；功能服务器不做客户端账号密码鉴权，仅校验接入服务器签发的 `dispatchToken`，防止绕过接入服务器直接加入分组。跨身份令牌（如向 1003 使用 `gateway-gs-token`）被拒绝（GS-09）。
+
+## 6. 日志集中日期筛选、守护进程自身日志上报与 Web 日志面板移除（2026-12-24）
+
+- **守护进程自身日志上报**：`SHarePanelSupervisor/src/main.cpp` 新增 `--daemon-log` 与 `SHAREPANEL_SUPERVISOR_DAEMON_LOG`，自动探测 systemd `StandardOutput=append:/home/xong/logs/supervisor-daemon.log`，每秒增量尾读并调用 `LogForwarder::enqueue(normalizeLogLine(..., "守护进程", "supervisor-daemon"))` 报送日志服务器，形成 `object=supervisor-daemon` / `event=process.output` 的统一格式日志。
+- **日志服务器日期筛选**：`SHarePanelLogServer/src/main.cpp` 新增日期选择器（今天 / 全部日期 / 指定日期）、`/api/dates` 与 `/api/logs?date=YYYY-MM-DD&limit=0`；按日期直接从 `<storageDir>/<server>/YYYY-MM-DD.jsonl` 读取该日所有服务器日志，不受内存环形缓冲上限影响，并支持与服务器/类型/事件/关键字叠加筛选。修复 `stateJson()` 持锁调用 `availableDates()` 的潜在死锁。
+- **所有服务器 Web 页面移除日志显示**：接入服务器 `admin_console.html`、守护进程 `webconsole_html.h`、网关管理服务器 `sharepanel-intermediate/main.cpp`、分组通讯转接服务器 `GroupManagementWeb.cpp`、音视频管理服务器 `MonitorWeb.cpp`、表演服务器 `web/www/index.html`+`app.js`、文件服务器 `fileserver/src/webui.h` 均删除日志面板与轮询；仅保留日志 API 兼容与「日志服务器 19630」入口。桌面 UI（托盘）与 Web 进程表仍展示中文名称、进程名、Web 地址、在线状态、启动时间等管理字段。
+- **守护进程定位明确**：守护进程是守护服务器程序，仅管理服务器进程；客户端不进入守护进程，不向守护进程登录或连接业务流量（已写入 `SERVER_NAMING_AND_RUNTIME_SPEC.md` §2）。
+- **仅 192.168.1.13 编译与验证**：7 个工程全部 0 error / 0 warning；守护进程 E2E **13/13 PASS**（`SW-13` 校验无日志面板与日志服务器入口）、接入控制台 E2E **12/12 PASS**、软件看门狗 E2E **3/3 PASS**、生产全模块回归 **46/46 PASS**（`CM-11` 校验日期筛选全量日志与 `object=supervisor-daemon` 上报，`CM-09`/`CM-10` 校验 Web 无日志面板）。

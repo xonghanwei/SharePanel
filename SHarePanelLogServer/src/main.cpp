@@ -14,6 +14,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QSet>
 #include <QSharedPointer>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -23,8 +24,10 @@
 
 #include <algorithm>
 #include <deque>
+#include <functional>
 #include <iostream>
 #include <mutex>
+#include <vector>
 
 namespace {
 
@@ -110,11 +113,14 @@ code{font:12px ui-monospace,monospace;color:#a8c4dc;word-break:break-all}
   <div class="cards" id="summary"></div>
   <div class="toolbar">
     <label class="muted">自动刷新 <input type="checkbox" id="autoRefresh" checked></label>
+    <label class="muted">日期 <select id="dateFilter"><option value="">全部日期</option></select></label>
+    <button id="todayBtn" class="ghost" type="button">今天</button>
+    <button id="allDatesBtn" class="ghost" type="button">全部日期</button>
     <select id="serverFilter"><option value="">全部服务器</option></select>
     <select id="typeFilter"><option value="">全部类型</option><option>INFO</option><option>WARN</option><option>ERROR</option><option>DEBUG</option><option>AUDIT</option></select>
     <input id="eventFilter" placeholder="事件筛选，如 start / client.online" style="width:240px">
     <input id="keyword" placeholder="消息内容关键字" style="width:260px">
-    <select id="limit"><option value="100">100 条</option><option value="300" selected>300 条</option><option value="1000">1000 条</option></select>
+    <select id="limit"><option value="100">100 条</option><option value="300" selected>300 条</option><option value="1000">1000 条</option><option value="0">全部</option></select>
     <span class="muted" id="updatedAt"></span>
   </div>
   <div style="overflow-x:auto"><table>
@@ -132,12 +138,14 @@ async function refresh(){
   var ev=document.getElementById('eventFilter').value.trim();
   var kw=document.getElementById('keyword').value.trim();
   var lim=document.getElementById('limit').value;
+  var day=document.getElementById('dateFilter').value;
   var p=new URLSearchParams({limit:lim});
+  if(day)p.set('date',day);
   if(srv)p.set('server',srv); if(typ)p.set('type',typ); if(ev)p.set('event',ev); if(kw)p.set('keyword',kw);
   try{
     var st=await q('/api/state');
     var data=await q('/api/logs?'+p.toString());
-    document.getElementById('endpoint').textContent='统一日志管理 · '+st.displayName+' · 存储 '+st.storageDir;
+    document.getElementById('endpoint').textContent='统一日志管理 · '+st.displayName+' · 存储 '+st.storageDir+' · 日期 '+(day||'全部');
     document.getElementById('summary').innerHTML=
       '<div class="card"><div class="k">日志总数</div><div class="v">'+st.logCount+'</div></div>'+
       '<div class="card"><div class="k">上报服务器</div><div class="v">'+st.serverCount+'</div></div>'+
@@ -146,6 +154,9 @@ async function refresh(){
     var sel=document.getElementById('serverFilter'), prev=sel.value;
     sel.innerHTML='<option value="">全部服务器</option>'+(st.servers||[]).map(x=>'<option value="'+esc(x.server)+'">'+esc(x.server)+' ('+x.count+')</option>').join('');
     sel.value=prev;
+    var dateSel=document.getElementById('dateFilter'), prevDate=dateSel.value;
+    dateSel.innerHTML='<option value="">全部日期</option>'+(st.dates||[]).map(d=>'<option value="'+esc(d)+'">'+esc(d)+'</option>').join('');
+    dateSel.value=prevDate;
     var list=data.entries||[];
     document.getElementById('rows').innerHTML=list.length?list.map(function(e){
       return '<tr><td><code>'+esc(e.timestamp)+'</code></td><td><b>'+esc(e.server)+'</b></td>'+
@@ -159,7 +170,10 @@ async function refresh(){
 }
 setInterval(function(){if(document.getElementById('autoRefresh').checked)refresh();},2000);
 document.getElementById('refreshBtn').onclick=refresh;
-['serverFilter','typeFilter','eventFilter','keyword','limit'].forEach(function(id){
+function todayString(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+document.getElementById('todayBtn').onclick=function(){document.getElementById('dateFilter').value=todayString();refresh();};
+document.getElementById('allDatesBtn').onclick=function(){document.getElementById('dateFilter').value='';refresh();};
+['dateFilter','serverFilter','typeFilter','eventFilter','keyword','limit'].forEach(function(id){
   document.getElementById(id).addEventListener('change',refresh);
 });
 refresh();
@@ -179,12 +193,15 @@ public:
     }
 
     QJsonObject stateJson() const {
+        const QStringList dates = availableDates();
         std::lock_guard<std::mutex> lock(mutex_);
         QJsonArray servers;
         for (auto it = counts_.constBegin(); it != counts_.constEnd(); ++it) {
             servers.append(QJsonObject{{QStringLiteral("server"), it.key()},
                                        {QStringLiteral("count"), static_cast<qint64>(it.value())}});
         }
+        QJsonArray dateArray;
+        for (const QString& date : dates) dateArray.append(date);
         return QJsonObject{{QStringLiteral("ok"), true},
                            {QStringLiteral("displayName"), QStringLiteral("日志服务器")},
                            {QStringLiteral("format"), QStringLiteral("unified-log-v1")},
@@ -192,6 +209,7 @@ public:
                            {QStringLiteral("storageDir"), storageDir_},
                            {QStringLiteral("logCount"), static_cast<qint64>(entries_.size())},
                            {QStringLiteral("serverCount"), counts_.size()},
+                           {QStringLiteral("dates"), dateArray},
                            {QStringLiteral("servers"), servers}};
     }
 
@@ -284,6 +302,12 @@ private:
                 sendJson(connection, 200, stateJson());
             } else if (path == QLatin1String("/api/servers")) {
                 sendJson(connection, 200, stateJson());
+            } else if (path == QLatin1String("/api/dates")) {
+                QJsonArray dates;
+                for (const QString& date : availableDates()) dates.append(date);
+                sendJson(connection, 200, QJsonObject{{QStringLiteral("ok"), true},
+                                                      {QStringLiteral("dates"), dates},
+                                                      {QStringLiteral("count"), dates.size()}});
             } else if (path == QLatin1String("/api/health")) {
                 sendJson(connection, 200, QJsonObject{{QStringLiteral("ok"), true},
                                                       {QStringLiteral("service"), QStringLiteral("sharepanel-log-server")},
@@ -318,6 +342,7 @@ private:
         }
         int accepted = 0;
         QHash<QString, QByteArray> fileBuffers;
+        std::size_t total = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             for (const QJsonValue& value : input) {
@@ -339,19 +364,21 @@ private:
             }
         }
         flushFiles(fileBuffers);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            total = entries_.size();
+        }
         sendJson(connection, 200, QJsonObject{{QStringLiteral("ok"), true},
                                               {QStringLiteral("accepted"), accepted},
-                                              {QStringLiteral("total"), static_cast<qint64>(entries_.size())}});
+                                              {QStringLiteral("total"), static_cast<qint64>(total)}});
     }
 
     void storeEntry(const QJsonObject& entry, QHash<QString, QByteArray>* fileBuffers) {
         const QString server = entry.value(QStringLiteral("server")).toString();
         const QString timestamp = entry.value(QStringLiteral("timestamp")).toString();
-        const QString day = timestamp.left(10).replace(QLatin1Char('-'), QLatin1Char('_'));
-        QDateTime date = QDateTime::fromString(timestamp.left(10), QStringLiteral("yyyy-MM-dd"));
+        const QDateTime date = QDateTime::fromString(timestamp.left(10), QStringLiteral("yyyy-MM-dd"));
         const QString datePart = date.isValid() ? date.toString(QStringLiteral("yyyy-MM-dd"))
                                                 : QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd"));
-        Q_UNUSED(day);
         const QString dir = QDir(storageDir_).filePath(safeDirName(server));
         QDir().mkpath(dir);
         const QString file = QDir(dir).filePath(QStringLiteral("%1.jsonl").arg(datePart));
@@ -372,35 +399,110 @@ private:
         }
     }
 
+    // 日期列表来自按服务器分目录落盘的 <date>.jsonl 文件与内存缓冲。
+    QStringList availableDates() const {
+        QSet<QString> dates;
+        const QDir root(storageDir_);
+        for (const QString& serverDir : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            const QDir dir(root.filePath(serverDir));
+            for (const QString& file : dir.entryList(QStringList() << QStringLiteral("*.jsonl"),
+                                                     QDir::Files)) {
+                const QString date = file.chopped(6);
+                const QDateTime parsed = QDateTime::fromString(date, QStringLiteral("yyyy-MM-dd"));
+                if (parsed.isValid() && parsed.toString(QStringLiteral("yyyy-MM-dd")) == date) {
+                    dates.insert(date);
+                }
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto& entry : entries_) {
+                const QString date = entry.value(QStringLiteral("timestamp")).toString().left(10);
+                const QDateTime parsed = QDateTime::fromString(date, QStringLiteral("yyyy-MM-dd"));
+                if (parsed.isValid()) dates.insert(date);
+            }
+        }
+        QStringList result = dates.values();
+        std::sort(result.begin(), result.end(), std::greater<QString>());
+        return result;
+    }
+
+    static bool matchesFilters(const QJsonObject& entry, const QString& server,
+                               const QString& type, const QString& event,
+                               const QString& keyword) {
+        if (!server.isEmpty() &&
+            entry.value(QStringLiteral("server")).toString() != server) return false;
+        if (!type.isEmpty() &&
+            entry.value(QStringLiteral("type")).toString().toUpper() != type) return false;
+        if (!event.isEmpty() &&
+            !entry.value(QStringLiteral("event")).toString().contains(event, Qt::CaseInsensitive)) return false;
+        if (!keyword.isEmpty() &&
+            !entry.value(QStringLiteral("message")).toString().contains(keyword, Qt::CaseInsensitive)) return false;
+        return true;
+    }
+
     QJsonObject queryLogs(const QUrlQuery& query) const {
+        const QString date = query.queryItemValue(QStringLiteral("date")).trimmed();
         const QString server = query.queryItemValue(QStringLiteral("server"));
         const QString type = query.queryItemValue(QStringLiteral("type")).trimmed().toUpper();
         const QString event = query.queryItemValue(QStringLiteral("event")).trimmed();
         const QString keyword = query.queryItemValue(QStringLiteral("keyword"));
         bool limitOk = false;
-        int limit = query.queryItemValue(QStringLiteral("limit")).toInt(&limitOk);
-        if (!limitOk || limit <= 0) limit = 300;
-        limit = std::min(limit, 5000);
+        const int rawLimit = query.queryItemValue(QStringLiteral("limit")).toInt(&limitOk);
+        // limit=0 表示不限制条数，便于查看某一天的全部日志。
+        const bool unlimited = limitOk && rawLimit == 0;
+        int limit = (!limitOk || rawLimit <= 0) ? 300 : std::min(rawLimit, 5000);
+
+        const QDateTime parsedDate = QDateTime::fromString(date, QStringLiteral("yyyy-MM-dd"));
+        const bool hasDate = parsedDate.isValid() &&
+                             parsedDate.toString(QStringLiteral("yyyy-MM-dd")) == date;
 
         QJsonArray result;
-        {
+        if (hasDate) {
+            // 按日期从磁盘读取所有服务器的当天日志，保证覆盖内存环形缓冲之外的历史记录。
+            struct DatedEntry {
+                QString timestamp;
+                QJsonObject entry;
+            };
+            std::vector<DatedEntry> rows;
+            const QDir root(storageDir_);
+            const QString targetDir = server.isEmpty() ? QString() : safeDirName(server);
+            for (const QString& serverDir : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                if (!targetDir.isEmpty() && serverDir != targetDir) continue;
+                QFile file(QDir(root.filePath(serverDir)).filePath(date + QStringLiteral(".jsonl")));
+                if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+                while (!file.atEnd()) {
+                    const QByteArray line = file.readLine().trimmed();
+                    if (line.isEmpty()) continue;
+                    QJsonParseError parseError;
+                    const QJsonDocument doc = QJsonDocument::fromJson(line, &parseError);
+                    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) continue;
+                    const QJsonObject entry = doc.object();
+                    const QString timestamp = entry.value(QStringLiteral("timestamp")).toString();
+                    if (!timestamp.startsWith(date)) continue;
+                    if (!matchesFilters(entry, server, type, event, keyword)) continue;
+                    rows.push_back({timestamp, entry});
+                }
+                file.close();
+            }
+            std::sort(rows.begin(), rows.end(),
+                      [](const DatedEntry& a, const DatedEntry& b) { return a.timestamp > b.timestamp; });
+            for (const auto& row : rows) {
+                result.append(row.entry);
+                if (!unlimited && result.size() >= limit) break;
+            }
+        } else {
             std::lock_guard<std::mutex> lock(mutex_);
             for (auto it = entries_.rbegin(); it != entries_.rend(); ++it) {
                 const QJsonObject entry = *it;
-                if (!server.isEmpty() &&
-                    entry.value(QStringLiteral("server")).toString() != server) continue;
-                if (!type.isEmpty() &&
-                    entry.value(QStringLiteral("type")).toString().toUpper() != type) continue;
-                if (!event.isEmpty() &&
-                    !entry.value(QStringLiteral("event")).toString().contains(event, Qt::CaseInsensitive)) continue;
-                if (!keyword.isEmpty() &&
-                    !entry.value(QStringLiteral("message")).toString().contains(keyword, Qt::CaseInsensitive)) continue;
+                if (!matchesFilters(entry, server, type, event, keyword)) continue;
                 result.append(entry);
-                if (result.size() >= limit) break;
+                if (!unlimited && result.size() >= limit) break;
             }
         }
         return QJsonObject{{QStringLiteral("ok"), true},
                            {QStringLiteral("format"), QStringLiteral("unified-log-v1")},
+                           {QStringLiteral("date"), date},
                            {QStringLiteral("entries"), result},
                            {QStringLiteral("count"), result.size()}};
     }

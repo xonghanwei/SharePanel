@@ -17,6 +17,8 @@
 #include <iostream>
 #include <string>
 
+#include "SharePanel/Logging/LogForwarder.h"
+#include "SharePanel/Logging/UnifiedLog.h"
 #include "SharePanel/Runtime/SoftwareWatchdog.h"
 #include "controlserver.h"
 #include "supervisormanager.h"
@@ -133,6 +135,9 @@ int main(int argc, char** argv) {
     parser.addOption({QStringLiteral("web-port"),
                       QStringLiteral("HTTP management console port (0 disables)"),
                       QStringLiteral("port")});
+    parser.addOption({QStringLiteral("daemon-log"),
+                      QStringLiteral("Path of the supervisor daemon stdout/stderr log to forward"),
+                      QStringLiteral("path")});
     // The single process quick start keeps the previous command line usable.
     parser.addOption({QStringLiteral("target"),
                       QStringLiteral("Executable of the single managed process"),
@@ -271,6 +276,54 @@ int main(int argc, char** argv) {
         manager.stopAll();
         QThread::msleep(200);
     });
+
+    // 守护进程自身（systemd stdout/stderr）的日志也统一提交日志服务器。
+    // 优先使用显式参数/环境变量；否则依次探测常见位置。
+    QStringList daemonLogCandidates;
+    if (parser.isSet(QStringLiteral("daemon-log"))) {
+        daemonLogCandidates << parser.value(QStringLiteral("daemon-log"));
+    }
+    if (qEnvironmentVariableIsSet("SHAREPANEL_SUPERVISOR_DAEMON_LOG")) {
+        daemonLogCandidates << qEnvironmentVariable("SHAREPANEL_SUPERVISOR_DAEMON_LOG");
+    }
+    daemonLogCandidates << QDir(QFileInfo(configuration.logPath).absolutePath())
+                               .filePath(QStringLiteral("supervisor-daemon.log"))
+                        << QDir(QDir::homePath()).filePath(
+                               QStringLiteral("logs/supervisor-daemon.log"));
+    QString daemonLogPath = daemonLogCandidates.last();
+    for (const QString& candidate : daemonLogCandidates) {
+        if (QFileInfo::exists(candidate)) {
+            daemonLogPath = candidate;
+            break;
+        }
+    }
+    std::cout << "forwarding daemon log: " << daemonLogPath.toStdString() << std::endl;
+    qint64 daemonLogOffset = 0;
+    {
+        QFile initial(daemonLogPath);
+        if (initial.open(QIODevice::ReadOnly)) {
+            daemonLogOffset = initial.size();
+        }
+    }
+    auto* daemonLogTimer = new QTimer(&app);
+    QObject::connect(daemonLogTimer, &QTimer::timeout, &app, [daemonLogPath, &daemonLogOffset]() {
+        QFile file(daemonLogPath);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+        if (file.size() < daemonLogOffset) daemonLogOffset = 0;
+        if (!file.seek(daemonLogOffset)) return;
+        const QByteArray data = file.readAll();
+        daemonLogOffset = file.pos();
+        file.close();
+        for (const QByteArray& raw : data.split('\n')) {
+            const QByteArray line = raw.trimmed();
+            if (line.isEmpty()) continue;
+            sc::logging::LogForwarder::enqueue(
+                sc::logging::normalizeLogLine(QString::fromUtf8(line),
+                                              QStringLiteral("守护进程"),
+                                              QStringLiteral("supervisor-daemon")));
+        }
+    });
+    daemonLogTimer->start(1000);
 
     manager.start();
     auto watchdog = sc::startSoftwareWatchdog(parser, QStringLiteral("守护进程"), &app);
