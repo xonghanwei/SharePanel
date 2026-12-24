@@ -624,6 +624,18 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                     "6/6 Web+/api/state+/api/logs OK" if not bad else bad)
         self.check("CM-09", "CM", "六台服务器 Web 状态与日志接口齐全", cm_web_state_logs)
 
+        def cm_supervisor_web():
+            code, body, _ = self.http_json(19620, "/api/state")
+            data = json.loads(body)
+            lcode, lbody, _ = self.http_json(19620, "/api/logs?name=access-server&limit=3")
+            ok = (code == 200 and data.get("ok") is True and
+                  data.get("processCount") == 10 and data.get("runningCount") == 10 and
+                  lcode == 200 and json.loads(lbody).get("ok") is True)
+            return ok, {"processCount": data.get("processCount"),
+                        "runningCount": data.get("runningCount"),
+                        "web": data.get("web")}
+        self.check("CM-10", "CM", "守护进程 Web 状态与日志接口", cm_supervisor_web)
+
     def write_reports(self, report_path, json_path):
         counts = {"PASS": 0, "FAIL": 0}
         for r in self.results:
