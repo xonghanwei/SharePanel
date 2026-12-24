@@ -119,3 +119,28 @@ cmake --build SHarePanelPlayerGroupServer/build-arm64 -j4
 >
 > 注：本次仅完成重编与二进制校验，未替换 RK3576 上仍在运行的旧客户端进程（`/root/sharepanel-client-13/build-arm64/apps/sharepanel-node/sharepanel-node`，PID 36297）；
 > 后续联调测试时按需切换到 `/root/rk3576-build/` 下的新二进制。
+
+## 7. RK3576 + 192.168.1.13 三角色联调实测（客户端 / 主播 / 网关）
+
+前置：`192.168.1.13` 的 8 个 systemd 服务全部 `active`，`lightshow-server`（18081）与 `FileServer`（19605/19606）运行中；
+5 个管理 HTTP 入口（18080、18081、19606、19610、19710）均返回 200。
+
+| 用例 | 角色 / 测试项 | 操作 | 结果 / 证据 | 状态 |
+|---|---|---|---|---|
+| RC-01 | 客户端连接上层服务器 | RK3576 启动新 `sharepanel-node --mode client --host 192.168.1.13 --tcp-port 19600 --group-id 1001 --client-account rk3576-client --client-password rk3576-secret --guid guid-rk3576-client` | `ss` ESTAB `192.168.1.29:35088 -> 192.168.1.13:19600`；日志 `group auth ok=true groupId=1001`、`group client list requested result=Ok`；上层 `peers` 中 `guid-rk3576-client online=1 tcp_connection_id=964` | **PASS** |
+| RC-02 | 网关终端分配与成员面加入 | 以 `guid-rk3576-client` 向上层 `19600` 鉴权，持 `gateway-gs-token` 向 `192.168.1.13:19601` 发 `group.join.req` | `group.auth.resp` 返回 `groupServerHost=192.168.1.13, groupServerPort=19601, dispatchToken=gateway-gs-token`；`group.join.resp ok=true roleId=3` | **PASS** |
+| RP-01 | 主播上线与分组分配 | 暂停 192.168.1.13 本地 `sharepanel-player-primary.service`，RK3576 启动 `sharepanel-player --config /root/rk3576-build/run/primary/player.json`（`player-primary / player-primary-secret / guid-primary-player`） | 日志 `STATE ready=1 group=1002 primary=1`、`DISPATCH host=192.168.1.13 port=19604 token=player-gs-token`、`FRAME first-frame-sent=1`；ESTAB `192.168.1.29:44486 -> 19600`、`192.168.1.29:34196 -> 19604`；上层 `peers` `guid-primary-player online=1 is_primary=1 tcp:966` | **PASS** |
+| RP-02 | 电视墙状态视图与设备地址 | 查询 `19610/api/rooms`、`/api/players` | `deviceAddress=1002/guid-primary-player`、`memberCount=3`、`replicaCount=2`、`frameCount=3`；主播成员 `primary=true hasFrame=true` | **PASS** |
+| RP-03 | 播放控制同步事件下发 | 控制口 `19602` 发 `player.command`（`schemaVersion=1, deviceAddress=1002/guid-primary-player, cardId=av.cmd.play, action=play`） | 返回 `group.command.ack ok=true card=av.cmd.play`；RK3576 主播日志 `EVENT seq=0 card=av.cmd.play action=play applied=1 unit=0 avEvent=3 avValue=1` | **PASS** |
+| RG-01 | RK3576 网关分组服务器提升注册 | 生产库新建测试分组 `1003`（`rk-gateway / guid-rk-gateway / rk-gateway-secret`、`rk-gw-client / guid-rk-gw-client / rk-gw-client-secret`，`group_servers(1003, rk-gateway, guid-rk-gateway)`）；RK3576 以 SQLite 本地目录启动 `sharepanel-group-server --group-id 1003 --client-port 19601 --dispatch-token rk-gateway-token --uplink true --center-host 192.168.1.13 --center-port 19600 --client-host 192.168.1.29 --management-promotion` | 日志 `group server ready group=1003 clientPort=19601`、`cross group uplink enabled center=192.168.1.13:19600`；RK3576 监听 `19601`；上层 `group_servers` 出现 `1003|rk-gateway|guid-rk-gateway`，`peers` 中 `guid-rk-gateway online=1` 管理端 | **PASS** |
+| RG-02 | 1003 终端经 RK3576 网关分配与加入 | 以 `rk-gw-client` 向上层 `19600` 鉴权并按分配结果向 `192.168.1.29:19601` 加入 | `group.auth.resp` 返回 `groupId=1003, groupServerHost=192.168.1.29, groupServerPort=19601, dispatchToken=rk-gateway-token`；`group.join.resp ok=true roleId=3` | **PASS** |
+
+**收尾状态**：测试完成后已恢复 `192.168.1.13` 的 `sharepanel-player-primary.service`（8 个 systemd 服务全部 active，1002 恢复 1 主 + 2 分播在线），
+并停止 RK3576 主播测试进程以避免 `guid-primary-player` 重复抢注；RK3576 上保留运行的进程为客户端（PID 27388）与 1003 网关分组服务器（PID 29602）。
+
+> RK3576 主播再次接管 1002 的切换步骤：先 `sudo systemctl stop sharepanel-player-primary.service`（192.168.1.13），
+> 再在 RK3576 启动 `/root/rk3576-build/SHarePanelPlayerGroupServer/build-arm64/sharepanel-player --config /root/rk3576-build/run/primary/player.json`；
+> 恢复生产侧时反向执行即可。
+
+> 1003 测试分组账号与 RK3576 SQLite 目录 `/root/rk3576-build/run/gateway/groups.sqlite3` 仅用于跨平台网关验证，
+> 不参与 1001/1002 的 42 项全模块回归。
