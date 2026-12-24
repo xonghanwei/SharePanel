@@ -23,6 +23,12 @@
 
 #include <cstdio>
 
+#if defined(SHAREPANEL_ENABLE_DROGON_WEB) && defined(__linux__)
+#define SHAREPANEL_GROUPWEB_DROGON 1
+#include "SharePanel/Web/DrogonQtBridge.h"
+#include <iostream>
+#endif
+
 namespace sc::groupserver {
 
 struct GroupServerHttpRequest {
@@ -88,10 +94,19 @@ public:
                 [this]() { broadcastTick(); });
         ticker_->start(1000);
         onStarted();
+#ifdef SHAREPANEL_GROUPWEB_DROGON
+        if (drogonUpgradePort_ != 0 && !startDrogonUpgrade(error)) {
+            stop();
+            return false;
+        }
+#endif
         return true;
     }
 
     void stop() {
+#ifdef SHAREPANEL_GROUPWEB_DROGON
+        sc::web::DrogonQtBridge::shutdownAll();
+#endif
         for (QWebSocket* client : wsClients_) {
             client->close();
         }
@@ -116,6 +131,14 @@ public:
     int requestCount() const noexcept { return requestCount_; }
     GroupServerIdentity identity() const noexcept { return identity_; }
     QString identityName() const { return sc::groupserver::identityName(identity_); }
+
+    // Optional Drogon parallel Web + WS endpoint (0 disables, full rollback).
+    void setDrogonUpgrade(quint16 port,
+                          const QString& host = QStringLiteral("0.0.0.0")) {
+        drogonUpgradePort_ = port;
+        drogonUpgradeHost_ = host;
+    }
+    quint16 drogonUpgradePort() const noexcept { return drogonUpgradePort_; }
 
     // Allow loopback and RFC1918 private peers, including IPv4-mapped IPv6
     // addresses produced by dual-stack listeners on Linux.
@@ -157,15 +180,28 @@ protected:
             for (QWebSocket* client : wsClients_) {
                 client->sendTextMessage(QStringLiteral("pong"));
             }
+#ifdef SHAREPANEL_GROUPWEB_DROGON
+            sc::web::DrogonQtBridge::broadcastText("pong");
+#endif
         }
     }
 
     void broadcastTick() {
-        if (wsClients_.isEmpty()) return;
         const QByteArray payload = tickMessage();
+#ifdef SHAREPANEL_GROUPWEB_DROGON
+        sc::web::DrogonQtBridge::broadcastText(
+            std::string(payload.constData(), payload.size()));
+#endif
+        if (wsClients_.isEmpty()) return;
         for (QWebSocket* client : wsClients_) {
             client->sendTextMessage(QString::fromUtf8(payload));
         }
+    }
+
+    static QByteArray corsHeaders() {
+        return "Access-Control-Allow-Origin: *\r\n"
+               "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+               "Access-Control-Allow-Headers: Content-Type\r\n";
     }
 
     void respond(QTcpSocket* socket, int status, const QByteArray& reason,
@@ -174,6 +210,7 @@ protected:
                           reason + "\r\n";
         head += "Content-Type: " + contentType + "\r\n";
         head += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+        head += corsHeaders();
         head += "Cache-Control: no-store\r\n";
         head += "Connection: close\r\n\r\n";
         socket->write(head + body);
@@ -278,6 +315,11 @@ private:
         request.body = buffer.mid(bodyStart, static_cast<int>(contentLength));
         buffer.clear();
         ++requestCount_;
+        if (request.method == "OPTIONS") {
+            respond(socket, 204, "No Content", "text/plain; charset=utf-8", "");
+            socket->disconnectFromHost();
+            return;
+        }
         sendResponse(socket, handleRequest(request));
     }
 
@@ -300,12 +342,65 @@ private:
         }
     }
 
+#ifdef SHAREPANEL_GROUPWEB_DROGON
+    bool startDrogonUpgrade(QString* error) {
+        sc::web::DrogonQtBridge::Options options;
+        options.host = drogonUpgradeHost_.toStdString();
+        options.port = drogonUpgradePort_;
+        options.serverName = serverName_.toStdString();
+        options.ws.path = "/ws/monitor";
+        options.ws.onText = [this](const std::string&, const std::string& text) {
+            QMetaObject::invokeMethod(
+                this,
+                [this, text]() { onWsTextMessage(QString::fromStdString(text)); },
+                Qt::QueuedConnection);
+        };
+        std::string bridgeError;
+        if (!sc::web::DrogonQtBridge::start(
+                options, this,
+                [this](const sc::web::WebRequest& request) {
+                    GroupServerHttpRequest legacy;
+                    legacy.method = QByteArray::fromStdString(request.method);
+                    const QByteArray rawTarget = QByteArray::fromStdString(
+                        request.path + request.query);
+                    const QUrl url = QUrl::fromEncoded(rawTarget);
+                    legacy.path = url.path();
+                    legacy.query = QUrlQuery(url);
+                    legacy.body = QByteArray::fromStdString(request.body);
+                    const GroupServerHttpResponse response =
+                        legacy.method == "OPTIONS"
+                            ? GroupServerHttpResponse{}
+                            : handleRequest(legacy);
+                    sc::web::WebResponse out{
+                        legacy.method == "OPTIONS" ? 204 : response.status,
+                        response.contentType.toStdString(),
+                        std::string(response.body.constData(), response.body.size())};
+                    out.headers.push_back({"access-control-allow-origin", "*"});
+                    out.headers.push_back({"access-control-allow-methods", "GET, POST, OPTIONS"});
+                    out.headers.push_back({"access-control-allow-headers", "Content-Type"});
+                    return out;
+                },
+                &bridgeError)) {
+            if (error) *error = QString::fromStdString(bridgeError);
+            return false;
+        }
+        std::cout << "DROGON_WEB_READY displayName="
+                  << identityName().toStdString()
+                  << " framework=drogon url=http://127.0.0.1:"
+                  << drogonUpgradePort_ << "/ legacyPort=" << port_
+                  << " wsPath=/ws/monitor" << std::endl;
+        return true;
+    }
+#endif
+
     GroupServerIdentity identity_;
     QString serverName_;
     QHostAddress host_;
     quint16 port_;
     quint16 wsPort_;
     qint64 maxRequestBody_;
+    quint16 drogonUpgradePort_ = 0;
+    QString drogonUpgradeHost_ = QStringLiteral("0.0.0.0");
     QTcpServer httpServer_;
     QWebSocketServer wsServer_;
     QTimer* ticker_ = nullptr;

@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SharePanel 文件服务器 · 房间分发控制台</title>
+<style>
+:root{
+  --bg:#0b1120; --panel:#121c2e; --panel2:#17243a; --line:#26374f;
+  --text:#e6eef8; --muted:#8aa0bd; --accent:#3ea6ff; --accent2:#2bd4b7;
+  --warn:#ffb84d; --danger:#ff6b7a; --ok:#4bd68a;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+  font:13px/1.5 "Microsoft YaHei",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+button,input,select{font:inherit;color:inherit}
+button{background:var(--panel2);border:1px solid var(--line);border-radius:6px;
+  padding:6px 11px;cursor:pointer;transition:.15s}
+button:hover:not(:disabled){border-color:var(--accent);background:#1e304c}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:#1766b8;border-color:#2c8ce6;color:#fff;font-weight:600}
+button.primary:hover:not(:disabled){background:#1d7ad6}
+button.ghost{background:transparent}
+button.mini{padding:3px 7px;font-size:11px}
+button.danger{color:var(--danger);border-color:#5a2c38}
+input[type=text],select{background:#0d1728;border:1px solid var(--line);
+  border-radius:6px;padding:6px 9px;outline:none}
+input[type=text]:focus,select:focus{border-color:var(--accent)}
+input[type=checkbox]{accent-color:var(--accent);cursor:pointer}
+.app{display:flex;flex-direction:column;height:100vh;min-height:640px}
+header{display:flex;align-items:center;gap:14px;padding:10px 16px;
+  background:linear-gradient(90deg,#13233c,#101a2b);border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{margin:0;font-size:16px;font-weight:700;letter-spacing:.3px;white-space:nowrap}
+header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6px}
+.spacer{flex:1}
+.status{display:flex;gap:10px;align-items:center;font-size:11px;color:var(--muted)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--danger);margin-right:4px}
+.dot.on{background:var(--ok);box-shadow:0 0 8px #4bd68a88}
+.dot.warn{background:var(--warn)}
+.roombar{display:flex;align-items:center;gap:8px;padding:8px 16px;
+  background:#0f1a2c;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.roombar label{color:var(--muted)}
+.roombar select{min-width:220px}
+.badge{display:inline-block;padding:1px 6px;border-radius:4px;font-size:10px;
+  border:1px solid var(--line);background:#1b2b44;color:var(--muted)}
+.badge.on{background:#16422f;border-color:#2a7d56;color:#8ef0bb}
+.badge.primary{background:#123d63;border-color:#2b7fc4;color:#9ad7ff}
+.badge.wait{background:#4a3413;border-color:#8a6424;color:#ffd591}
+.grid{display:grid;grid-template-columns:300px minmax(380px,1fr) 330px;
+  gap:10px;padding:10px;flex:1;min-height:0}
+@media(max-width:1180px){.grid{grid-template-columns:260px 1fr 290px}}
+@media(max-width:900px){.grid{grid-template-columns:1fr;overflow:auto}}
+.col{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+  display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.colhead{padding:9px 12px;border-bottom:1px solid var(--line);background:#152238;
+  display:flex;align-items:center;justify-content:space-between;gap:8px}
+.colhead h2{margin:0;font-size:13px;font-weight:700}
+.colhead .sub{font-size:11px;color:var(--muted)}
+.toolbar{display:flex;gap:6px;flex-wrap:wrap;padding:8px 10px;border-bottom:1px solid var(--line)}
+.scroll{overflow:auto;flex:1;padding:8px 10px;min-height:0}
+.item{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid transparent;
+  border-radius:7px;margin-bottom:5px;background:#0f1a2c;cursor:pointer;transition:.12s}
+.item:hover{border-color:#33527a}
+.item.sel{border-color:var(--accent);background:#16304d}
+.item .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .meta{font-size:10px;color:var(--muted)}
+.thumb{width:44px;height:30px;border-radius:4px;background:#0a1322;border:1px solid var(--line);
+  object-fit:cover;flex:none}
+.noframe{width:44px;height:30px;border-radius:4px;background:#0a1322;border:1px solid var(--line);
+  display:flex;align-items:center;justify-content:center;font-size:10px;color:#5c718e;flex:none}
+.tabs{display:flex;gap:4px;padding:8px 10px 0}
+.tab{padding:6px 12px;border-radius:6px 6px 0 0;background:#0f1a2c;border:1px solid var(--line);
+  border-bottom:none;cursor:pointer;color:var(--muted);font-size:12px}
+.tab.active{background:#1c3555;color:#fff;border-color:var(--accent);font-weight:600}
+.pathbar{padding:6px 10px;background:#0d1728;border-top:1px solid var(--line);
+  border-bottom:1px solid var(--line);font-size:11px;color:var(--muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.empty{padding:26px 10px;text-align:center;color:var(--muted);font-size:12px}
+.rightsec{padding:10px;border-bottom:1px solid var(--line)}
+.rightsec h3{margin:0 0 8px;font-size:12px;color:var(--muted);font-weight:600;
+  display:flex;justify-content:space-between;align-items:center}
+.chips{display:flex;flex-wrap:wrap;gap:5px;max-height:110px;overflow:auto}
+.chip{display:inline-flex;align-items:center;gap:5px;background:#1a2c47;border:1px solid #2d4a70;
+  border-radius:14px;padding:3px 8px;font-size:11px;max-width:100%}
+.chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}
+.chip b{cursor:pointer;color:var(--muted);font-weight:700}
+.chip b:hover{color:var(--danger)}
+.progress{height:6px;background:#0c1627;border-radius:4px;overflow:hidden;margin:8px 0 4px;display:none}
+.progress i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:.2s}
+.task{font-size:11px;padding:5px 8px;border-left:2px solid var(--line);margin-bottom:4px;background:#0f1a2c}
+.task.ok{border-color:var(--ok)} .task.err{border-color:var(--danger)} .task.info{border-color:var(--accent)}
+.task .t{color:var(--muted);margin-right:6px}
+.toast{position:fixed;right:18px;bottom:18px;z-index:50;background:#1b2f4d;
+  border:1px solid var(--accent);border-radius:8px;padding:10px 14px;max-width:420px;
+  box-shadow:0 8px 24px #0008;display:none}
+.modal{position:fixed;inset:0;background:#0009;display:none;align-items:center;
+  justify-content:center;z-index:60;padding:20px}
+.modal .box{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+  width:min(620px,100%);max-height:85vh;overflow:auto;padding:18px}
+.modal h2{margin:0 0 12px;font-size:15px}
+.field{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.field label{width:130px;color:var(--muted);flex:none}
+.field input{flex:1}
+.flow{border:1px solid var(--line);background:#0d1728;border-radius:8px;padding:12px;
+  font-size:12px;line-height:1.9;color:#c8d8ec}
+.flow b{color:var(--accent2)}
+.flow code{background:#172840;padding:1px 5px;border-radius:4px;color:#9ad7ff}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>SharePanel 文件分发控制台<small>房间隔离 · 多终端推送</small></h1>
+    <div class="status">
+      <span><i class="dot" id="dotFs"></i>文件服务器</span>
+      <span><i class="dot" id="dotAv"></i>音视频管理</span>
+      <span><i class="dot" id="dotWs"></i>实时推送</span>
+    </div>
+    <div class="spacer"></div>
+    <button id="btnFlow">数据流说明</button>
+    <button id="btnCfg">服务设置</button>
+    <button id="btnRefresh">全部刷新</button>
+  </header>
+
+  <div class="roombar">
+    <label>当前房间</label>
+    <select id="roomSelect"></select>
+    <span class="badge" id="roomInfo">-</span>
+    <span class="spacer"></span>
+    <span class="badge" id="fsRootInfo">文件服务器根目录 -</span>
+  </div>
+
+  <div class="grid">
+    <!-- 左栏：在线主播与分播 -->
+    <section class="col">
+      <div class="colhead"><h2>在线终端</h2><span class="sub" id="playerCount">0 在线</span></div>
+      <div class="toolbar">
+        <button class="mini" id="btnSelAll">全选</button>
+        <button class="mini" id="btnSelPrimary">仅主播</button>
+        <button class="mini" id="btnSelReplica">仅分播</button>
+        <button class="mini ghost" id="btnSelNone">清空</button>
+      </div>
+      <div class="scroll" id="playerList"></div>
+    </section>
+
+    <!-- 中栏：房间文件库 -->
+    <section class="col">
+      <div class="colhead"><h2>房间文件库</h2><span class="sub" id="fileCount">0 个文件</span></div>
+      <div class="tabs" id="sourceTabs">
+        <div class="tab active" data-source="fs">文件服务器房间目录</div>
+        <div class="tab" data-source="av">音视频房间媒体目录</div>
+      </div>
+      <div class="tabs" id="catTabs">
+        <div class="tab active" data-cat="音频">音频</div>
+        <div class="tab" data-cat="视频">视频</div>
+        <div class="tab" data-cat="灯光">灯光</div>
+      </div>
+      <div class="pathbar" id="pathBar">-</div>
+      <div class="toolbar">
+        <button class="primary" id="btnUpload">上传本地文件</button>
+        <button id="btnMkdir">初始化房间目录</button>
+        <button id="btnDel" class="danger">删除选中</button>
+        <button id="btnFileRefresh">刷新</button>
+        <input type="file" id="fileInput" multiple class="hide">
+      </div>
+      <div class="progress" id="upProgress"><i></i></div>
+      <div class="scroll" id="fileList"></div>
+    </section>
+
+    <!-- 右栏：分发控制台 -->
+    <section class="col">
+      <div class="colhead"><h2>分发控制台</h2><span class="sub" id="pushStat">待命</span></div>
+      <div class="rightsec">
+        <h3>已选文件 <span class="badge" id="selFileCount">0</span></h3>
+        <div class="chips" id="selFiles"></div>
+      </div>
+      <div class="rightsec">
+        <h3>推送目标 <span class="badge" id="selGuidCount">0</span></h3>
+        <div class="chips" id="selGuids"></div>
+      </div>
+      <div class="rightsec">
+        <button class="primary" id="btnPush" style="width:100%;padding:9px">推送选中文件到多终端</button>
+        <div class="progress" id="pushProgress"><i></i></div>
+        <div class="meta" id="pushHint" style="font-size:11px;color:var(--muted)">
+          文件服务器来源将先中转到音视频房间媒体目录，再逐个推送给已勾选终端。
+        </div>
+      </div>
+      <div class="rightsec">
+        <h3>文件服务器节点 <span class="badge" id="nodeCount">0</span></h3>
+        <div id="nodeList"></div>
+      </div>
+      <div class="rightsec" style="flex:1;min-height:120px;display:flex;flex-direction:column;border-bottom:none">
+        <h3>任务与事件</h3>
+        <div class="scroll" id="taskList" style="padding:0"></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<div class="modal" id="cfgModal">
+  <div class="box">
+    <h2>服务地址设置</h2>
+    <div class="field"><label>文件服务器</label><input type="text" id="cfgFs"></div>
+    <div class="field"><label>音视频管理服务器</label><input type="text" id="cfgAv"></div>
+    <div class="field"><label>音视频 WS 端口</label><input type="text" id="cfgWs"></div>
+    <p style="color:var(--muted);font-size:11px">默认按当前页面主机自动推导；修改后保存在浏览器 localStorage。</p>
+    <div style="text-align:right;margin-top:14px">
+      <button id="btnCfgCancel">取消</button>
+      <button class="primary" id="btnCfgSave">保存并刷新</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="flowModal">
+  <div class="box">
+    <h2>功能模块交互关系与数据流向</h2>
+    <div class="flow">
+      <b>① 终端状态流（左栏）</b><br>
+      主播/分播 → 音视频管理服务器（<code>/api/rooms</code> <code>/api/players</code> <code>/api/frame</code>）→ 左栏按房间展示；
+      WebSocket <code>/ws/monitor</code> 的 <code>monitor.tick</code> 触发自动刷新。<br><br>
+      <b>② 房间文件流（中栏）</b><br>
+      来源 A（默认）：本地文件 → <code>POST /upload?dir=room-&lt;roomId&gt;-&lt;groupId&gt;/&lt;分类&gt;&amp;name=</code> → 文件服务器 <code>store-dir</code> → <code>/api/tree</code> 列表；下载走 <code>/download?path=</code>，目录初始化走 <code>/api/fs/mkdir</code>。<br>
+      来源 B：本地文件 → <code>POST /api/upload?groupId=&amp;category=&amp;path=</code> → 音视频管理服务器房间媒体目录 → <code>/api/files</code> 列表（音视频管理服务器不提供房间文件下载接口，下载请切回来源 A）。<br><br>
+      <b>③ 多终端推送流（右栏）</b><br>
+      中栏选中文件 × 左栏勾选终端：<br>
+      若来源为 A，先 <code>GET /download</code> 取出文件并 <code>POST /api/upload</code> 中转至音视频房间媒体目录；<br>
+      随后对每个目标调用 <code>POST /api/file-command</code>（<code>op=push, targetGuid</code>）→ 主播 SDK 接收 → 房间内分播同步。<br><br>
+      <b>④ 房间隔离</b><br>
+      房间目录统一为 <code>room-&lt;roomId&gt;-&lt;groupId&gt;/音频|视频|灯光</code>，切换房间时同步重置文件列表与推送目标，避免跨房间误推。<br><br>
+      <b>⑤ 零侵入</b><br>
+      本页为独立静态文件，经文件服务器现有 <code>/raw?root=0&amp;path=.web/room-dispatch.html</code> 内联提供；文件服务器 C++ 代码与既有页面完全不变。
+    </div>
+    <div style="text-align:right;margin-top:14px"><button id="btnFlowClose">关闭</button></div>
+  </div>
+</div>
+
+<script>
+const STORE_KEY = 'sp_room_dispatch_cfg';
+const CATEGORIES = ['音频','视频','灯光'];
+const defaultCfg = () => ({
+  fsBase: location.origin,
+  avBase: location.protocol + '//' + location.hostname + ':19610',
+  wsPort: '19611'
+});
+let CFG = Object.assign(defaultCfg(), JSON.parse(localStorage.getItem(STORE_KEY) || '{}'));
+
+const S = {
+  rooms: [], players: [], fsState: null, fsNodes: [],
+  groupId: 0, source: 'fs', category: '音频',
+  fsFiles: [], avFiles: [],
+  selectedFiles: new Map(), selectedGuids: new Set(),
+  tasks: [], ws: null, fsOnline: false, avOnline: false, wsOnline: false
+};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const enc = s => encodeURIComponent(String(s));
+const fmt = n => !Number.isFinite(n) ? '-' : n < 1024 ? n+' B' : n < 1048576 ? (n/1024).toFixed(1)+' KB' : (n/1048576).toFixed(2)+' MB';
+const now = () => new Date().toLocaleTimeString('zh-CN', {hour12:false});
+const roomOf = r => 'room-' + r.roomId + '-' + r.groupId;
+const curRoom = () => S.rooms.find(r => Number(r.groupId) === S.groupId) || {};
+const curDir = () => (curRoom().roomId != null ? roomOf(curRoom()) : '') + '/' + S.category;
+const rootIndex = () => (S.fsState && S.fsState.roots && S.fsState.roots.length) ? S.fsState.roots[0].index : 0;
+
+function toast(msg){ const t=$('toast'); t.textContent=msg; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',3200); }
+function addTask(kind,text){ S.tasks.unshift({t:now(),kind,text}); if(S.tasks.length>80)S.tasks.pop(); renderTasks(); }
+function setDot(id,on,warn){ $(id).className = 'dot' + (on?' on':(warn?' warn':'')); }
+
+async function request(url, opts={}){
+  const ctrl = new AbortController();
+  const timer = setTimeout(()=>ctrl.abort(), opts.timeout || 30000);
+  try{
+    const r = await fetch(url, Object.assign({}, opts, {signal:ctrl.signal}));
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const ct = r.headers.get('content-type') || '';
+    return ct.indexOf('application/json') >= 0 ? r.json() : r;
+  } finally { clearTimeout(timer); }
+}
+const fsReq = (p,o) => request(CFG.fsBase.replace(/\/$/,'') + p, o);
+const avReq = (p,o) => request(CFG.avBase.replace(/\/$/,'') + p, o);
+
+function renderHeader(){
+  setDot('dotFs', S.fsOnline);
+  setDot('dotAv', S.avOnline);
+  setDot('dotWs', S.wsOnline, S.avOnline);
+  $('fsRootInfo').textContent = '文件服务器根目录 ' + (S.fsState ? S.fsState.storeDir : '-');
+  const r = curRoom();
+  $('roomInfo').textContent = r.roomId != null
+    ? ('房间 '+r.roomId+' / 分组 '+r.groupId+' · 主播'+(r.memberCount||0)+'人 · 设备 '+(r.deviceAddress||'-'))
+    : '未选择房间';
+}
+function renderRooms(){
+  const sel = $('roomSelect'), prev = String(S.groupId);
+  sel.innerHTML = S.rooms.map(r =>
+    '<option value="'+r.groupId+'">房间 '+r.roomId+' / 分组 '+r.groupId+'</option>').join('');
+  if(S.rooms.some(r=>String(r.groupId)===prev)) sel.value = prev;
+  else if(S.rooms.length) sel.value = String(S.rooms[0].groupId);
+  S.groupId = Number(sel.value) || 0;
+  if(S.groupId !== Number(prev)) S.selectedGuids.clear();
+  renderHeader();
+}
+function currentMembers(){
+  const view = S.players.find(p => Number(p.groupId) === S.groupId) || {};
+  return (view.members || []).slice().sort((a,b)=>(b.primary?1:0)-(a.primary?1:0));
+}
+function renderPlayers(){
+  const members = currentMembers();
+  $('playerCount').textContent = members.length + ' 在线';
+  for(const guid of [...S.selectedGuids]){
+    if(!members.some(m=>m.guid===guid)) S.selectedGuids.delete(guid);
+  }
+  $('playerList').innerHTML = members.map(m => {
+    const role = m.primary ? '<span class="badge primary">主播</span>' : '<span class="badge">分播</span>';
+    const state = m.playing ? '<span class="badge on">播放</span>' : '<span class="badge">待机</span>';
+    const wait = m.waitingNewPrimary ? '<span class="badge wait">等待新主播</span>' : '';
+    const frame = m.hasFrame
+      ? '<img class="thumb" src="'+esc(CFG.avBase)+'/api/frame?groupId='+S.groupId+'&guid='+enc(m.guid)+'&t='+Date.now()+'" alt="">'
+      : '<div class="noframe">无画面</div>';
+    return '<div class="item'+(S.selectedGuids.has(m.guid)?' sel':'')+'" data-guid="'+esc(m.guid)+'">'
+      + '<input type="checkbox" data-guid="'+esc(m.guid)+'"'+(S.selectedGuids.has(m.guid)?' checked':'')+'>'
+      + frame + '<div class="grow"><div class="name">'+esc(m.name||m.guid)+'</div>'
+      + '<div class="meta">'+esc(m.guid)+'</div>'
+      + '<div>'+role+' '+state+' '+wait+'</div></div></div>';
+  }).join('') || '<div class="empty">当前房间暂无在线主播/分播</div>';
+  $('playerList').querySelectorAll('input[type=checkbox]').forEach(cb=>{
+    cb.onchange = e => { e.stopPropagation(); toggleGuid(cb.dataset.guid, cb.checked); };
+  });
+  $('playerList').querySelectorAll('.item').forEach(el=>{
+    el.onclick = e => { if(e.target.tagName==='INPUT')return; toggleGuid(el.dataset.guid, !S.selectedGuids.has(el.dataset.guid)); };
+  });
+  renderDispatch();
+}
+function toggleGuid(guid, on){
+  if(on) S.selectedGuids.add(guid); else S.selectedGuids.delete(guid);
+  renderPlayers();
+}
+function currentFiles(){
+  return S.source === 'fs' ? S.fsFiles : S.avFiles;
+}
+function fileKey(f){ return f.source + '|' + f.path; }
+function renderFiles(){
+  const list = currentFiles();
+  $('fileCount').textContent = list.length + ' 个文件';
+  const dir = curDir();
+  $('pathBar').textContent = S.source === 'fs'
+    ? ((S.fsState?S.fsState.storeDir:'store-dir') + '/' + dir)
+    : ((curRoom().mediaRoot || '房间媒体目录') + '/' + S.category);
+  $('btnDel').disabled = S.source !== 'fs';
+  $('btnMkdir').disabled = S.source !== 'fs';
+  $('fileList').innerHTML = list.map(f => {
+    const key = fileKey(f), sel = S.selectedFiles.has(key);
+    return '<div class="item'+(sel?' sel':'')+'" data-key="'+esc(key)+'">'
+      + '<input type="checkbox" data-key="'+esc(key)+'"'+(sel?' checked':'')+'>'
+      + '<div class="grow"><div class="name">'+esc(f.name)+'</div>'
+      + '<div class="meta">'+esc(f.category)+' · '+fmt(f.size)+' · '+esc(f.source==='fs'?'文件服务器':'房间媒体')+'</div></div>'
+      + '<button class="mini ghost" data-dl="'+esc(key)+'">下载</button></div>';
+  }).join('') || '<div class="empty">'+(S.groupId?'当前房间/分类暂无文件':'请先选择房间')+'</div>';
+  $('fileList').querySelectorAll('input[type=checkbox]').forEach(cb=>{
+    cb.onchange = e => { e.stopPropagation(); toggleFile(cb.dataset.key, cb.checked); };
+  });
+  $('fileList').querySelectorAll('.item').forEach(el=>{
+    el.onclick = e => { if(e.target.tagName==='INPUT'||e.target.dataset.dl)return; toggleFile(el.dataset.key, !S.selectedFiles.has(el.dataset.key)); };
+  });
+  $('fileList').querySelectorAll('button[data-dl]').forEach(b=>{
+    b.onclick = async e => { e.stopPropagation(); const f = S.selectedFiles.get(b.dataset.dl); if(f) await downloadOne(f); };
+  });
+  renderDispatch();
+}
+function toggleFile(key,on){
+  const f = currentFiles().find(x=>fileKey(x)===key);
+  if(on && f) S.selectedFiles.set(key,f); else S.selectedFiles.delete(key);
+  renderFiles();
+}
+function renderDispatch(){
+  $('selFileCount').textContent = S.selectedFiles.size;
+  $('selGuidCount').textContent = S.selectedGuids.size;
+  $('selFiles').innerHTML = [...S.selectedFiles.values()].map(f =>
+    '<div class="chip"><span>'+esc(f.source==='fs'?'[FS] ':'[AV] ')+esc(f.name)+'</span>'
+    +'<b data-rm="'+esc(fileKey(f))+'">×</b></div>').join('') || '<span style="color:var(--muted)">请在中间选择文件</span>';
+  $('selFiles').querySelectorAll('b[data-rm]').forEach(b=>{
+    b.onclick = ()=>{ S.selectedFiles.delete(b.dataset.rm); renderFiles(); };
+  });
+  const members = currentMembers();
+  $('selGuids').innerHTML = [...S.selectedGuids].map(g=>{
+    const m = members.find(x=>x.guid===g) || {};
+    return '<div class="chip"><span>'+(m.primary?'[主播] ':'[分播] ')+esc(m.name||g)+'</span><b data-rm="'+esc(g)+'">×</b></div>';
+  }).join('') || '<span style="color:var(--muted)">请在左侧勾选终端</span>';
+  $('selGuids').querySelectorAll('b[data-rm]').forEach(b=>{
+    b.onclick = ()=>{ S.selectedGuids.delete(b.dataset.rm); renderPlayers(); };
+  });
+  $('btnPush').disabled = !(S.groupId && S.selectedFiles.size && S.selectedGuids.size);
+}
+function renderNodes(){
+  $('nodeCount').textContent = S.fsNodes.length;
+  $('nodeList').innerHTML = S.fsNodes.map(n =>
+    '<div class="item" style="cursor:default"><div class="grow">'
+    + '<div class="name">'+esc(n.name||n.sn||n.id)+' '+(n.self?'<span class="badge on">本机</span>':'')+'</div>'
+    + '<div class="meta">'+esc(n.sn||'')+' · HTTP '+esc(n.httpPort||'-')+' · TCP '+esc(n.protoPort||'-')+'</div>'
+    + '</div><span class="badge '+(n.online?'on':'')+'">'+(n.online?'在线':'离线')+'</span></div>').join('')
+    || '<div class="empty">无节点信息</div>';
+}
+function renderTasks(){
+  $('taskList').innerHTML = S.tasks.map(t =>
+    '<div class="task '+esc(t.kind)+'"><span class="t">'+esc(t.t)+'</span>'+esc(t.text)+'</div>').join('')
+    || '<div class="empty">暂无任务</div>';
+}
+function progress(el, ratio){
+  const box = $(el); box.style.display = ratio >= 0 ? 'block' : 'none';
+  box.firstElementChild.style.width = Math.max(0,Math.min(100,ratio*100)).toFixed(1)+'%';
+}
+
+async function ensureFsDir(path){
+  const parts = String(path).split('/').filter(Boolean);
+  let cur = '';
+  for(const p of parts){
+    cur = cur ? cur + '/' + p : p;
+    await fsReq('/api/fs/mkdir', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({root:rootIndex(), path:cur})});
+  }
+}
+async function uploadToFs(file){
+  const dir = curDir();
+  await ensureFsDir(dir);
+  const chunk = 4 * 1024 * 1024;
+  const base = CFG.fsBase.replace(/\/$/,'') + '/upload?dir=' + enc(dir) + '&name=' + enc(file.name);
+  if(file.size <= chunk){
+    progress('upProgress', 0.4);
+    const r = await fsReq('/upload?dir='+enc(dir)+'&name='+enc(file.name),
+      {method:'POST', body:file, headers:{'Content-Type':'application/octet-stream'}, timeout:120000});
+    if(r && r.ok === false) throw new Error(r.error || '上传失败');
+    progress('upProgress', 1);
+    return;
+  }
+  let offset = 0;
+  while(offset < file.size){
+    const blob = file.slice(offset, Math.min(file.size, offset + chunk));
+    const url = base + '&offset=' + offset + '&total=' + file.size;
+    const resp = await fetch(url, {method:'POST', body:blob,
+      headers:{'Content-Type':'application/octet-stream'}});
+    if(resp.status === 409){
+      const j = await resp.json(); offset = Number(j.offset)||0; continue;
+    }
+    if(!resp.ok) throw new Error('HTTP ' + resp.status);
+    offset += blob.size;
+    progress('upProgress', offset / file.size);
+  }
+}
+async function uploadLocal(){
+  const input = $('fileInput');
+  const files = [...input.files];
+  if(!files.length || !S.groupId){ toast('请先选择房间与本地文件'); return; }
+  $('btnUpload').disabled = true;
+  let ok = 0;
+  try{
+    for(const f of files){
+      try{
+        if(S.source === 'fs') await uploadToFs(f);
+        else {
+          const r = await avReq('/api/upload?groupId='+S.groupId+'&category='+enc(S.category)+'&path='+enc(f.name),
+            {method:'POST', body:f, headers:{'Content-Type':'application/octet-stream'}, timeout:120000});
+          if(r && r.ok === false) throw new Error(r.error || '上传失败');
+        }
+        ok++; addTask('ok','上传成功 ['+S.category+'] '+f.name+' ('+fmt(f.size)+')');
+      }catch(e){ addTask('err','上传失败 '+f.name+'：'+e.message); }
+    }
+    toast('上传完成 '+ok+'/'+files.length);
+    await loadFiles();
+  } finally { input.value=''; progress('upProgress',-1); $('btnUpload').disabled=false; }
+}
+async function fetchBlob(url){
+  const r = await fetch(url);
+  if(!r.ok) throw new Error('HTTP ' + r.status);
+  return r.blob();
+}
+function saveBlob(blob, name){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 5000);
+}
+async function downloadOne(f){
+  try{
+    if(f.source !== 'fs'){
+      toast('音视频房间媒体目录不提供下载接口；请切换到「文件服务器房间目录」');
+      addTask('info','下载跳过 [AV] '+f.name+'：音视频管理服务器无房间文件下载接口');
+      return;
+    }
+    const blob = await fetchBlob(CFG.fsBase.replace(/\/$/,'') + '/download?path=' + enc(f.path));
+    saveBlob(blob, f.name);
+    addTask('ok','下载成功 '+f.name+' ('+fmt(blob.size)+')');
+  }catch(e){ addTask('err','下载失败 '+f.name+'：'+e.message); toast('下载失败：'+e.message); }
+}
+async function deleteSelected(){
+  const list = [...S.selectedFiles.values()].filter(f=>f.source==='fs');
+  if(!list.length){ toast('仅文件服务器来源支持删除'); return; }
+  if(!confirm('确认删除选中的 '+list.length+' 个文件？')) return;
+  let ok=0;
+  for(const f of list){
+    try{
+      const r = await fsReq('/api/fs/delete', {method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({root:rootIndex(), path:f.path})});
+      if(r && r.ok === false) throw new Error(r.error||'删除失败');
+      S.selectedFiles.delete(fileKey(f)); ok++;
+      addTask('ok','删除成功 '+f.name);
+    }catch(e){ addTask('err','删除失败 '+f.name+'：'+e.message); }
+  }
+  toast('删除完成 '+ok+'/'+list.length);
+  await loadFiles();
+}
+async function pushSelected(){
+  const files = [...S.selectedFiles.values()];
+  const guids = [...S.selectedGuids];
+  if(!S.groupId || !files.length || !guids.length){ toast('请选择房间、文件与终端'); return; }
+  $('btnPush').disabled = true;
+  const total = files.length * guids.length;
+  let done = 0, ok = 0;
+  progress('pushProgress', 0);
+  $('pushStat').textContent = '0/'+total;
+  try{
+    for(const f of files){
+      let path = f.path, category = f.category;
+      if(f.source === 'fs'){
+        // 中转：文件服务器 -> 音视频房间媒体目录
+        const blob = await fetchBlob(CFG.fsBase.replace(/\/$/,'') + '/download?path=' + enc(f.path));
+        const up = await avReq('/api/upload?groupId='+S.groupId+'&category='+enc(category)+'&path='+enc(f.name),
+          {method:'POST', body:blob, headers:{'Content-Type':'application/octet-stream'}, timeout:120000});
+        if(up && up.ok === false) throw new Error('中转上传失败：'+(up.error||'unknown'));
+        path = f.name;
+        addTask('info','已中转至房间媒体目录 '+category+'/'+path);
+      }
+      for(const guid of guids){
+        try{
+          const resp = await avReq('/api/file-command', {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({kind:'file.command', op:'push', groupId:S.groupId,
+              category, path, targetGuid:guid})});
+          if(resp && resp.ok === false) throw new Error(resp.error || '推送被拒绝');
+          ok++; addTask('ok','推送 '+path+' → '+guid+' 已发起');
+        }catch(e){ addTask('err','推送 '+path+' → '+guid+' 失败：'+e.message); }
+        done++; progress('pushProgress', done/total);
+        $('pushStat').textContent = done+'/'+total;
+      }
+    }
+    toast('推送完成 '+ok+'/'+total+' 个目标');
+    await loadFiles();
+  }catch(e){
+    addTask('err','推送中止：'+e.message);
+    toast('推送中止：'+e.message);
+  }finally{ progress('pushProgress',-1); renderDispatch(); }
+}
+
+async function loadFiles(){
+  const keep = new Map(S.selectedFiles);
+  S.fsFiles = []; S.avFiles = [];
+  if(!S.groupId){ renderFiles(); return; }
+  try{
+    if(S.source === 'fs'){
+      const d = await fsReq('/api/tree?root='+rootIndex()+'&path='+enc(curDir()));
+      S.fsFiles = (d.entries||[]).filter(e=>!e.dir).map(e=>({
+        source:'fs', name:e.name, path:curDir()+'/'+e.name, category:S.category, size:e.size,
+        groupId:S.groupId, roomId:curRoom().roomId
+      }));
+    } else {
+      const d = await avReq('/api/files?groupId='+S.groupId+'&category='+enc(S.category));
+      S.avFiles = (Array.isArray(d)?d:[]).map(e=>({
+        source:'av', name:e.path, path:e.path, category:e.category, size:e.size,
+        groupId:e.groupId, roomId:e.roomId
+      }));
+    }
+  }catch(e){ addTask('err','文件列表刷新失败：'+e.message); }
+  S.selectedFiles.clear();
+  for(const f of currentFiles()) if(keep.has(fileKey(f))) S.selectedFiles.set(fileKey(f), f);
+  renderFiles();
+}
+async function refreshAll(){
+  try{
+    const st = await fsReq('/api/state'); S.fsState = st; S.fsOnline = true;
+  }catch(e){ S.fsOnline = false; }
+  try{
+    const [r,p,n] = await Promise.all([
+      avReq('/api/rooms'), avReq('/api/players'), fsReq('/api/nodes')]);
+    S.rooms = Array.isArray(r)?r:[]; S.players = Array.isArray(p)?p:[]; S.fsNodes = n.nodes||[];
+    S.avOnline = true;
+  }catch(e){ S.avOnline = false; }
+  renderRooms(); renderPlayers(); renderNodes(); renderHeader(); await loadFiles();
+}
+function connectWs(){
+  try{
+    if(S.ws) S.ws.close();
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(proto + '//' + location.hostname + ':' + CFG.wsPort + '/ws/monitor');
+    S.ws = ws;
+    ws.onopen = ()=>{ S.wsOnline=true; renderHeader(); };
+    ws.onclose = ()=>{ S.wsOnline=false; renderHeader(); setTimeout(connectWs,3000); };
+    ws.onerror = ()=>{ S.wsOnline=false; renderHeader(); };
+    ws.onmessage = e => {
+      try{ const d=JSON.parse(e.data); if(d.kind==='monitor.tick') refreshAll(); }catch(_){}
+    };
+  }catch(_){ S.wsOnline=false; renderHeader(); }
+}
+
+function bind(){
+  $('roomSelect').onchange = e => { S.groupId = Number(e.target.value)||0; S.selectedGuids.clear(); refreshAll(); };
+  $('btnRefresh').onclick = ()=>{ refreshAll(); toast('已刷新'); };
+  $('btnFileRefresh').onclick = loadFiles;
+  $('sourceTabs').onclick = e => {
+    const t = e.target.closest('.tab'); if(!t)return;
+    S.source = t.dataset.source;
+    $('sourceTabs').querySelectorAll('.tab').forEach(x=>x.classList.toggle('active', x===t));
+    loadFiles();
+  };
+  $('catTabs').onclick = e => {
+    const t = e.target.closest('.tab'); if(!t)return;
+    S.category = t.dataset.cat;
+    $('catTabs').querySelectorAll('.tab').forEach(x=>x.classList.toggle('active', x===t));
+    loadFiles();
+  };
+  $('btnSelAll').onclick = ()=>{ currentMembers().forEach(m=>S.selectedGuids.add(m.guid)); renderPlayers(); };
+  $('btnSelPrimary').onclick = ()=>{ S.selectedGuids.clear(); currentMembers().filter(m=>m.primary).forEach(m=>S.selectedGuids.add(m.guid)); renderPlayers(); };
+  $('btnSelReplica').onclick = ()=>{ S.selectedGuids.clear(); currentMembers().filter(m=>!m.primary).forEach(m=>S.selectedGuids.add(m.guid)); renderPlayers(); };
+  $('btnSelNone').onclick = ()=>{ S.selectedGuids.clear(); renderPlayers(); };
+  $('btnUpload').onclick = ()=>{ if(!S.groupId){toast('请先选择房间');return;} $('fileInput').click(); };
+  $('fileInput').onchange = uploadLocal;
+  $('btnMkdir').onclick = async ()=>{
+    if(!S.groupId){ toast('请先选择房间'); return; }
+    try{
+      const dir = roomOf(curRoom());
+      await ensureFsDir(dir);
+      for(const c of CATEGORIES) await ensureFsDir(dir+'/'+c);
+      addTask('ok','已初始化房间目录 '+dir+'/音频|视频|灯光');
+      toast('房间目录已就绪'); await loadFiles();
+    }catch(e){ addTask('err','初始化目录失败：'+e.message); toast('初始化失败：'+e.message); }
+  };
+  $('btnDel').onclick = deleteSelected;
+  $('btnPush').onclick = pushSelected;
+  $('btnCfg').onclick = ()=>{
+    $('cfgFs').value = CFG.fsBase; $('cfgAv').value = CFG.avBase; $('cfgWs').value = CFG.wsPort;
+    $('cfgModal').style.display='flex';
+  };
+  $('btnCfgCancel').onclick = ()=>$('cfgModal').style.display='none';
+  $('btnCfgSave').onclick = ()=>{
+    CFG = {fsBase:$('cfgFs').value.trim()||location.origin,
+           avBase:$('cfgAv').value.trim()||defaultCfg().avBase,
+           wsPort:$('cfgWs').value.trim()||'19611'};
+    localStorage.setItem(STORE_KEY, JSON.stringify(CFG));
+    $('cfgModal').style.display='none';
+    connectWs(); refreshAll(); toast('服务设置已保存');
+  };
+  $('btnFlow').onclick = ()=>$('flowModal').style.display='flex';
+  $('btnFlowClose').onclick = ()=>$('flowModal').style.display='none';
+}
+
+bind(); renderTasks(); refreshAll(); connectWs(); setInterval(refreshAll, 5000);
+</script>
+</body>
+</html>
