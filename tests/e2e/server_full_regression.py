@@ -61,14 +61,25 @@ PLAYER_ACCOUNTS = (
     ("player-replica-1", "player-replica-1-secret", "guid-replica-1", 3, False, 1002),
     ("player-replica-2", "player-replica-2-secret", "guid-replica-2", 3, False, 1002),
 )
-SERVICES = (
-    "sharepanel-node",
-    "sharepanel-admin-web",
-    "sharepanel-group-server",
-    "sharepanel-intermediate",
-    "sharepanel-player-group-server",
-    "lightshow-server",
-    "fileserver",
+SUPERVISOR_CONFIG = "/home/xong/SHarePanelSupervisor/config/sharepanel-supervisor.json"
+SUPERVISOR_BIN = "/home/xong/SHarePanelSupervisor/build-linux/sharepanel-supervisor"
+MANAGED_SERVERS = (
+    "access-server",
+    "access-server-web",
+    "gateway-management-server",
+    "av-management-server",
+    "show-server",
+    "packet-relay-server",
+    "file-server",
+    "av-management-ui",
+)
+PLAYER_GUIDS = ("guid-primary-player", "guid-replica-1", "guid-replica-2")
+# 守护进程托管模式：主播与分播 1 由 supervisor 写 out.log，
+# 房间内托管分播副本由 LocalReplicaSupervisor 写 replica.log。
+PLAYER_LOG_FILES = (
+    "/home/xong/logs/supervisor/player-primary.out.log",
+    "/home/xong/logs/supervisor/player-replica-1.out.log",
+    "/home/xong/spgs-data/replica/room-1-1002/replica.log",
 )
 
 
@@ -101,6 +112,16 @@ class Runner:
             return code, out.read().decode("utf-8", errors="replace"), err.read().decode("utf-8", errors="replace")
         proc = subprocess.run(["bash", "-lc", command], capture_output=True, text=True, timeout=timeout)
         return proc.returncode, proc.stdout, proc.stderr
+
+    def last_player_lines(self, pattern):
+        """每个播放器 GUID 取其日志中最新一条匹配行（避开历史轮次残留）。"""
+        cmd = "for g in %s; do grep -hF \"%s\" %s 2>/dev/null | tail -n 1; done" % (
+            " ".join(PLAYER_GUIDS),
+            pattern.replace("{guid}", "$g"),
+            " ".join(PLAYER_LOG_FILES),
+        )
+        _, out, _ = self.shell(cmd)
+        return [line for line in out.splitlines() if line.strip()]
 
     def check(self, case_id, module, name, fn):
         try:
@@ -168,6 +189,20 @@ class Runner:
         with urllib.request.urlopen(url, timeout=5) as resp:
             return resp.status, len(resp.read())
 
+    def http_json(self, port, path, payload=None, cookie=None):
+        headers = {"Accept": "application/json"}
+        data = None
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if cookie:
+            headers["Cookie"] = cookie
+        req = urllib.request.Request(
+            "http://%s:%d%s" % (self.args.host, port, path),
+            data=data, headers=headers)
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace"), resp.headers.get("Set-Cookie")
+
     def tcp_open(self, port):
         with socket.create_connection((self.args.host, port), timeout=3):
             return True
@@ -207,26 +242,17 @@ class Runner:
         return code == 0 and int(out.strip() or "0") >= 3
 
     def start_players(self, force_restart=False):
+        # Player endpoints are supervised processes now; never pkill them or
+        # launch duplicate copies (which would cause GUID conflicts).
         if force_restart:
-            self.stop_players(True)
-        elif self.players_running():
-            return
-        script = """import subprocess
-root='/home/xong/SHarePanelPlayerGroupServer'
-for a in ('player-primary','player-replica-1','player-replica-2'):
-    cfg=root+'/config/'+a+'.local.json'
-    log=open('/home/xong/logs/'+a+'.test.log','wb')
-    p=subprocess.Popen([root+'/build-linux/sharepanel-player','--config',cfg],
-                       stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                       cwd=root, start_new_session=True)
-    print(p.pid)
-"""
-        self.shell("cat > /tmp/spgs_start_players.py <<'PYEOF'\n%s\nPYEOF\npython3 /tmp/spgs_start_players.py" % script)
+            for name in ("player-primary", "player-replica-1"):
+                self.shell("%s restart %s --config %s" %
+                           (SUPERVISOR_BIN, name, SUPERVISOR_CONFIG))
+            time.sleep(3.0)
         self.started_players = True
-        time.sleep(2.5)
 
     def stop_players(self, _):
-        self.shell("pkill -f 'sharepanel-player --config' || true")
+        return
 
     # ---- test cases ------------------------------------------------------
     def run_all(self):
@@ -392,10 +418,9 @@ for a in ('player-primary','player-replica-1','player-replica-2'):
                   guids == ["guid-primary-player", "guid-replica-1", "guid-replica-2"])
             detail = {"group_ack": group_ack}
             if ok:
-                code, out, _ = self.shell(
-                    "grep 'seq=601' /home/xong/logs/player-primary.test.log /home/xong/logs/player-replica-1.test.log /home/xong/logs/player-replica-2.test.log 2>/dev/null || true")
+                lines = self.last_player_lines("EVENT guid={guid} seq=601")
                 events = []
-                for line in out.splitlines():
+                for line in lines:
                     m = re.search(r"epoch=(\d+) playback=(\d+) rev=(\d+) startAt=(\d+)", line)
                     if m:
                         events.append(m.groups())
@@ -415,7 +440,8 @@ for a in ('player-primary','player-replica-1','player-replica-2'):
             # CommandAckCollector 在首个失败回执时立即结束汇总（fail-fast），
             # 因此 group-ack 为 ok=false 并附带 unitId 错误；其余 2 个 ack 在组服日志中核对。
             code, out, _ = self.shell(
-                "grep 'ack seq=%d' /home/xong/logs/sharepanel-player-group-server.service.log || true" % seq)
+                "grep -h 'ack seq=%d' /home/xong/logs/supervisor/av-management-server.out.log "
+                "/home/xong/logs/sharepanel-player-group-server.service.log 2>/dev/null || true" % seq)
             rejected = [g for g in ("guid-primary-player", "guid-replica-1", "guid-replica-2")
                         if ("ack seq=%d player=%s ok=0" % (seq, g)) in out]
             ok = (group_ack.get("ok") is False and
@@ -463,9 +489,7 @@ for a in ('player-primary','player-replica-1','player-replica-2'):
             self.start_players(force_restart=True)
             states = []
             for _ in range(8):
-                code, out, _ = self.shell(
-                    "grep -h 'STATE' /home/xong/logs/player-primary.test.log /home/xong/logs/player-replica-1.test.log /home/xong/logs/player-replica-2.test.log 2>/dev/null || true")
-                states = out.strip().splitlines()
+                states = self.last_player_lines("[player] STATE guid={guid}")
                 if len(states) >= 3 and sum(1 for s in states if "ready=1" in s and "failure=None" in s) >= 3:
                     break
                 time.sleep(0.5)
@@ -486,15 +510,27 @@ for a in ('player-primary','player-replica-1','player-replica-2'):
         self.check("TR-07", "TR", "账号与 GUID 不匹配拒绝", tr_guid_mismatch)
 
         # ============ D. 公共基础与关联服务 (CM) ============
-        self.check("CM-01", "CM", "上层服务器监听 19600", lambda: (
+        self.check("CM-01", "CM", "接入服务器监听 19600", lambda: (
             self.tcp_open(a.center_port), "port %d open" % a.center_port))
 
         def cm_services():
-            code, out, err = self.shell("systemctl is-active " + " ".join(SERVICES))
-            active = out.strip().splitlines()
-            return (code == 0 and len(active) == len(SERVICES) and all(x == "active" for x in active),
-                    dict(zip(SERVICES, active)) if len(active) == len(SERVICES) else out + err)
-        self.check("CM-02", "CM", "7 个 systemd 服务 active", cm_services)
+            code, out, err = self.shell("systemctl is-active sharepanel-supervisor")
+            if code != 0 or out.strip() != "active":
+                return False, out + err
+            code, out, err = self.shell(
+                "%s status --config %s" % (SUPERVISOR_BIN, SUPERVISOR_CONFIG))
+            try:
+                import json
+                data = json.loads(out)
+                by_name = {p["name"]: p for p in data.get("processes", [])}
+                bad = [n for n in MANAGED_SERVERS
+                       if by_name.get(n, {}).get("state") != "running" or
+                       (by_name[n].get("health") not in ("healthy", "unknown"))]
+                return (not bad and all(n in by_name for n in MANAGED_SERVERS),
+                        {"processCount": data.get("processCount"), "notRunningOrUnhealthy": bad})
+            except Exception as exc:
+                return False, "%s / %s" % (exc, out[:400] + err[:200])
+        self.check("CM-02", "CM", "守护进程统一托管全部服务器且健康检查正常", cm_services)
 
         def cm_db():
             cmd = ("PGPASSWORD='%s' psql -h 127.0.0.1 -U postgres -d sharepanel -A -t "
@@ -555,6 +591,38 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                 % " ".join(dirs), timeout=300)
             return (code == 0, (out + err).strip()[-600:])
         self.check("CM-08", "CM", "Linux 核心 CTest 通过（无界面排除 tst_ui）", cm_ctest)
+
+        def cm_web_state_logs():
+            # 接入服务器管理页需要超级管理员登录态；其余功能服务器 Web 无需登录。
+            _, _, set_cookie = self.http_json(
+                a.admin_port, "/api/login", {"account": "admin", "password": "admin"})
+            cookie = (set_cookie or "").split(";")[0]
+            spec = (
+                ("接入服务器", a.admin_port, cookie),
+                ("网关管理服务器", 19622, None),
+                ("音视频管理服务器", 19610, None),
+                ("表演服务器", a.lightshow_port, None),
+                ("分组通讯转接服务器", 19612, None),
+                ("文件服务器", a.fileserver_http_port, None),
+            )
+            bad = []
+            ok_list = []
+            for name, port, ck in spec:
+                try:
+                    p_code, _, _ = self.http_json(port, "/", cookie=ck)
+                    s_code, s_body, _ = self.http_json(port, "/api/state", cookie=ck)
+                    l_code, l_body, _ = self.http_json(port, "/api/logs?limit=3", cookie=ck)
+                    json.loads(s_body)
+                    json.loads(l_body)
+                    if p_code == 200 and s_code == 200 and l_code == 200:
+                        ok_list.append(name)
+                    else:
+                        bad.append((name, p_code, s_code, l_code))
+                except Exception as exc:  # noqa: BLE001
+                    bad.append((name, type(exc).__name__, str(exc)[:80]))
+            return (not bad and len(ok_list) == 6,
+                    "6/6 Web+/api/state+/api/logs OK" if not bad else bad)
+        self.check("CM-09", "CM", "六台服务器 Web 状态与日志接口齐全", cm_web_state_logs)
 
     def write_reports(self, report_path, json_path):
         counts = {"PASS": 0, "FAIL": 0}

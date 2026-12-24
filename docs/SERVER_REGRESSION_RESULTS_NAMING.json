@@ -1,0 +1,311 @@
+{
+  "host": "192.168.1.13",
+  "time": "2026-12-24 11:21:31",
+  "summary": {
+    "PASS": 43,
+    "FAIL": 0
+  },
+  "cases": [
+    {
+      "id": "GW-01",
+      "module": "GW",
+      "name": "网关管理平台内嵌分组服务器与端口就绪",
+      "status": "PASS",
+      "detail": "ports 19601/19601/18080 open"
+    },
+    {
+      "id": "GW-02",
+      "module": "GW",
+      "name": "网关管理端提升注册与分发表",
+      "status": "PASS",
+      "detail": "{'alias': 'Smoke', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'gateway-gs-token', 'error': '', 'groupId': 1001, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19601, 'guid': 'guid-smoke', 'kind': 'group.auth.resp', 'name': 'Smoke', 'ok': True, 'primary': False, 'requestId': 101}"
+    },
+    {
+      "id": "GW-03",
+      "module": "GW",
+      "name": "网关账号鉴权 web-gateway",
+      "status": "PASS",
+      "detail": "{'alias': 'SmokeWebProxy', 'clientRoleId': 2, 'clientRoleName': '管理端', 'dispatchToken': 'gateway-gs-token', 'error': '', 'groupId': 1001, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19601, 'guid': 'smoke-web-proxy', 'kind': 'group.auth.resp', 'name': 'SmokeWebProxy', 'ok': True, 'primary': False, 'requestId': 101}"
+    },
+    {
+      "id": "GW-04",
+      "module": "GW",
+      "name": "网关账号鉴权 smoke-client",
+      "status": "PASS",
+      "detail": "{'alias': 'Smoke', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'gateway-gs-token', 'error': '', 'groupId': 1001, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19601, 'guid': 'guid-smoke', 'kind': 'group.auth.resp', 'name': 'Smoke', 'ok': True, 'primary': False, 'requestId': 101}"
+    },
+    {
+      "id": "GW-05",
+      "module": "GW",
+      "name": "网关终端加入分组 group.join.req",
+      "status": "PASS",
+      "detail": "{'alias': 'Smoke', 'error': '', 'groupId': 1001, 'guid': 'guid-smoke', 'kind': 'group.join.resp', 'name': 'Smoke', 'ok': True, 'primary': False, 'requestId': 2, 'roleId': 3, 'roleName': '终端'}"
+    },
+    {
+      "id": "GW-06",
+      "module": "GW",
+      "name": "网关错误 dispatchToken 拒绝加入",
+      "status": "PASS",
+      "detail": "{'error': 'invalid dispatch token', 'kind': 'group.join.resp', 'ok': False, 'requestId': 2}"
+    },
+    {
+      "id": "GW-07",
+      "module": "GW",
+      "name": "网关错误密码拒绝鉴权",
+      "status": "PASS",
+      "detail": "{'error': 'invalid client account password', 'kind': 'group.auth.resp', 'ok': False, 'requestId': 101}"
+    },
+    {
+      "id": "GW-08",
+      "module": "GW",
+      "name": "网关未知账号拒绝鉴权",
+      "status": "PASS",
+      "detail": "{'error': 'client account not found or disabled', 'kind': 'group.auth.resp', 'ok': False, 'requestId': 101}"
+    },
+    {
+      "id": "GW-09",
+      "module": "GW",
+      "name": "网关 Web 管理端登录页",
+      "status": "PASS",
+      "detail": "HTTP 200 2330 bytes"
+    },
+    {
+      "id": "GW-10",
+      "module": "GW",
+      "name": "同 GUID 重鉴权触发会话替换通知",
+      "status": "PASS",
+      "detail": "{'groupId': 1001, 'guid': 'guid-smoke', 'kind': 'group.session.replaced'}"
+    },
+    {
+      "id": "AV-01",
+      "module": "AV",
+      "name": "播放器分组服务器进程与端口就绪",
+      "status": "PASS",
+      "detail": "ports 19604/19602 open"
+    },
+    {
+      "id": "AV-02",
+      "module": "AV",
+      "name": "播放器管理端提升注册与分发表",
+      "status": "PASS",
+      "detail": "{'alias': 'player-primary', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'player-gs-token', 'error': '', 'groupId': 1002, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19604, 'guid': 'guid-primary-player', 'kind': 'group.auth.resp', 'name': 'player-primary', 'ok': True, 'primary': True, 'requestId': 101}"
+    },
+    {
+      "id": "AV-03",
+      "module": "AV",
+      "name": "播放域账号鉴权 player-gs-mgmt",
+      "status": "PASS",
+      "detail": "{'alias': 'player-gs-mgmt', 'clientRoleId': 2, 'clientRoleName': '管理端', 'dispatchToken': 'player-gs-token', 'error': '', 'groupId': 1002, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19604, 'guid': 'guid-player-gs-mgmt', 'kind': 'group.auth.resp', 'name': 'player-gs-mgmt', 'ok': True, 'primary': False, 'requestId': 101}"
+    },
+    {
+      "id": "AV-04",
+      "module": "AV",
+      "name": "播放域账号鉴权 player-gs-term",
+      "status": "PASS",
+      "detail": "{'alias': 'player-gs-term', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'player-gs-token', 'error': '', 'groupId': 1002, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19604, 'guid': 'guid-player-gs-term', 'kind': 'group.auth.resp', 'name': 'player-gs-term', 'ok': True, 'primary': False, 'requestId': 101}"
+    },
+    {
+      "id": "AV-05",
+      "module": "AV",
+      "name": "播放域账号鉴权 player-primary",
+      "status": "PASS",
+      "detail": "{'alias': 'player-primary', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'player-gs-token', 'error': '', 'groupId': 1002, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19604, 'guid': 'guid-primary-player', 'kind': 'group.auth.resp', 'name': 'player-primary', 'ok': True, 'primary': True, 'requestId': 101}"
+    },
+    {
+      "id": "AV-06",
+      "module": "AV",
+      "name": "播放域账号鉴权 player-replica-1",
+      "status": "PASS",
+      "detail": "{'alias': 'player-replica-1', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'player-gs-token', 'error': '', 'groupId': 1002, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19604, 'guid': 'guid-replica-1', 'kind': 'group.auth.resp', 'name': 'player-replica-1', 'ok': True, 'primary': False, 'requestId': 101}"
+    },
+    {
+      "id": "AV-07",
+      "module": "AV",
+      "name": "播放域账号鉴权 player-replica-2",
+      "status": "PASS",
+      "detail": "{'alias': 'player-replica-2', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'player-gs-token', 'error': '', 'groupId': 1002, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19604, 'guid': 'guid-replica-2', 'kind': 'group.auth.resp', 'name': 'player-replica-2', 'ok': True, 'primary': False, 'requestId': 101}"
+    },
+    {
+      "id": "AV-08",
+      "module": "AV",
+      "name": "主播放器加入 1002 分组",
+      "status": "PASS",
+      "detail": "{'alias': 'player-primary', 'error': '', 'groupId': 1002, 'guid': 'guid-primary-player', 'kind': 'group.join.resp', 'name': 'player-primary', 'ok': True, 'primary': True, 'requestId': 2, 'roleId': 3, 'roleName': '终端'}"
+    },
+    {
+      "id": "AV-09",
+      "module": "AV",
+      "name": "分播放器加入 1002 分组",
+      "status": "PASS",
+      "detail": "{'alias': 'player-replica-1', 'error': '', 'groupId': 1002, 'guid': 'guid-replica-1', 'kind': 'group.join.resp', 'name': 'player-replica-1', 'ok': True, 'primary': False, 'requestId': 2, 'roleId': 3, 'roleName': '终端'}"
+    },
+    {
+      "id": "AV-10",
+      "module": "AV",
+      "name": "播放器错误 dispatchToken 拒绝加入",
+      "status": "PASS",
+      "detail": "{'error': 'invalid dispatch token', 'kind': 'group.join.resp', 'ok': False, 'requestId': 2}"
+    },
+    {
+      "id": "AV-11",
+      "module": "AV",
+      "name": "未上联鉴权成员拒绝加入",
+      "status": "PASS",
+      "detail": "{'error': 'member was not dispatched by the server', 'kind': 'group.join.resp', 'ok': False, 'requestId': 2}"
+    },
+    {
+      "id": "AV-12",
+      "module": "AV",
+      "name": "控制口合法命令仲裁",
+      "status": "PASS",
+      "detail": "{'cardId': 'av.cmd.play', 'error': '', 'groupId': 1002, 'kind': 'group.command.ack', 'ok': True, 'replies': [], 'schemaVersion': 1, 'seq': 401}"
+    },
+    {
+      "id": "AV-13",
+      "module": "AV",
+      "name": "控制口非法参数拒绝",
+      "status": "PASS",
+      "detail": "{'cardId': '', 'error': 'speed value must be within 0.5..3.0', 'groupId': 1002, 'kind': 'group.command.ack', 'ok': False, 'replies': [], 'schemaVersion': 1, 'seq': 0}"
+    },
+    {
+      "id": "AV-14",
+      "module": "AV",
+      "name": "跨组/非本组设备地址拒绝",
+      "status": "PASS",
+      "detail": "{'cardId': 'av.cmd.play', 'error': 'device address does not resolve to a primary player in this group', 'groupId': 1002, 'kind': 'group.command.ack', 'ok': False, 'replies': [], 'schemaVersion': 1, 'seq': 403}"
+    },
+    {
+      "id": "AV-15",
+      "module": "AV",
+      "name": "16 张 AV 卡片控制口全量映射",
+      "status": "PASS",
+      "detail": "16/16 ok"
+    },
+    {
+      "id": "AV-16",
+      "module": "AV",
+      "name": "1 主 + 2 分播同步执行与 3 份回执汇总",
+      "status": "PASS",
+      "detail": "{'group_ack': {'cardId': 'av.cmd.play', 'error': '', 'groupId': 1002, 'kind': 'group.command.ack', 'ok': True, 'replies': [{'error': '', 'ok': True, 'playerGuid': 'guid-primary-player'}, {'error': '', 'ok': True, 'playerGuid': 'guid-replica-2'}, {'error': '', 'ok': True, 'playerGuid': 'guid-replica-1'}], 'schemaVersion': 1, 'seq': 601}, 'events': [('14', '1', '134', '207706265406'), ('14', '1', '1"
+    },
+    {
+      "id": "AV-17",
+      "module": "AV",
+      "name": "unitId=3 与 1002 绑定不符被播放器拒绝",
+      "status": "PASS",
+      "detail": "{'group_ack': {'cardId': 'av.cmd.play', 'error': 'guid-replica-1: unitId does not match this group device address', 'groupId': 1002, 'kind': 'group.command.ack', 'ok': False, 'replies': [{'error': 'unitId does not match this group device address', 'ok': False, 'playerGuid': 'guid-replica-1'}], 'schemaVersion': 1, 'seq': 8456}, 'rejected': ['guid-primary-player', 'guid-replica-1', 'guid-replica-2']"
+    },
+    {
+      "id": "TR-01",
+      "module": "TR",
+      "name": "网关终端分配地址/令牌",
+      "status": "PASS",
+      "detail": "{'alias': 'Smoke', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'gateway-gs-token', 'error': '', 'groupId': 1001, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19601, 'guid': 'guid-smoke', 'kind': 'group.auth.resp', 'name': 'Smoke', 'ok': True, 'primary': False, 'requestId': 110}"
+    },
+    {
+      "id": "TR-02",
+      "module": "TR",
+      "name": "播放器终端分配地址/令牌",
+      "status": "PASS",
+      "detail": "{'alias': 'player-primary', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'player-gs-token', 'error': '', 'groupId': 1002, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19604, 'guid': 'guid-primary-player', 'kind': 'group.auth.resp', 'name': 'player-primary', 'ok': True, 'primary': True, 'requestId': 111}"
+    },
+    {
+      "id": "TR-03",
+      "module": "TR",
+      "name": "网关域与播放域分配隔离",
+      "status": "PASS",
+      "detail": "{'gateway': {'alias': 'Smoke', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'gateway-gs-token', 'error': '', 'groupId': 1001, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19601, 'guid': 'guid-smoke', 'kind': 'group.auth.resp', 'name': 'Smoke', 'ok': True, 'primary': False, 'requestId': 112}, 'player': {'alias': 'player-replica-2', 'clientRoleId': 3, 'clientRoleName': '终端', "
+    },
+    {
+      "id": "TR-04",
+      "module": "TR",
+      "name": "管理端/主播/分播角色与主键",
+      "status": "PASS",
+      "detail": "{'mgmt': 2, 'primary': True, 'replica': False}"
+    },
+    {
+      "id": "TR-05",
+      "module": "TR",
+      "name": "真实播放器进程上联与鉴权就绪",
+      "status": "PASS",
+      "detail": "['[player] STATE guid=guid-primary-player ready=1 group=1002 primary=1 failure=None error=', '[player] STATE guid=guid-replica-1 ready=1 group=1002 primary=0 failure=None error=', '[player] STATE guid=guid-replica-2 ready=1 group=1002 primary=0 failure=None error=']"
+    },
+    {
+      "id": "TR-06",
+      "module": "TR",
+      "name": "播放终端错误密码拒绝",
+      "status": "PASS",
+      "detail": "{'error': 'invalid client account password', 'kind': 'group.auth.resp', 'ok': False, 'requestId': 117}"
+    },
+    {
+      "id": "TR-07",
+      "module": "TR",
+      "name": "账号与 GUID 不匹配拒绝",
+      "status": "PASS",
+      "detail": "{'error': 'client account not found or disabled', 'kind': 'group.auth.resp', 'ok': False, 'requestId': 118}"
+    },
+    {
+      "id": "CM-01",
+      "module": "CM",
+      "name": "接入服务器监听 19600",
+      "status": "PASS",
+      "detail": "port 19600 open"
+    },
+    {
+      "id": "CM-02",
+      "module": "CM",
+      "name": "守护进程统一托管全部服务器且健康检查正常",
+      "status": "PASS",
+      "detail": "{'processCount': 10, 'notRunningOrUnhealthy': []}"
+    },
+    {
+      "id": "CM-03",
+      "module": "CM",
+      "name": "PostgreSQL sharepanel 8 张表在线",
+      "status": "PASS",
+      "detail": "8"
+    },
+    {
+      "id": "CM-04",
+      "module": "CM",
+      "name": "group_servers 1001/1002 绑定",
+      "status": "PASS",
+      "detail": "['1001|web-gateway|smoke-web-proxy', '1002|player-gs-mgmt|guid-player-gs-mgmt', '1003|group-gs-mgmt|guid-group-gs-mgmt']"
+    },
+    {
+      "id": "CM-05",
+      "module": "CM",
+      "name": "MQTT 账号 mqtttst 认证与错密拒绝",
+      "status": "PASS",
+      "detail": "0 5"
+    },
+    {
+      "id": "CM-06",
+      "module": "CM",
+      "name": "LightShowServer Web 控制台",
+      "status": "PASS",
+      "detail": "HTTP 200 8339 bytes"
+    },
+    {
+      "id": "CM-07",
+      "module": "CM",
+      "name": "FileServer HTTP/TCP 服务",
+      "status": "PASS",
+      "detail": "HTTP 200 71704 bytes + TCP 19605"
+    },
+    {
+      "id": "CM-08",
+      "module": "CM",
+      "name": "Linux 核心 CTest 通过（无界面排除 tst_ui）",
+      "status": "PASS",
+      "detail": "spgs_player_sync_e2e_tests 15/15 Test #15: spgs_player_sync_e2e_tests .......   Passed    0.05 sec  100% tests passed, 0 tests failed out of 15  Total Test time (real) =   0.16 sec Test project /home/xong/SHarePanelLightShowServer/build-linux     Start 1: tst_web 1/3 Test #1: tst_web ..........................   Passed    1.81 sec     Start 2: tst_core 2/3 Test #2: tst_core ......................."
+    },
+    {
+      "id": "CM-09",
+      "module": "CM",
+      "name": "六台服务器 Web 状态与日志接口齐全",
+      "status": "PASS",
+      "detail": "6/6 Web+/api/state+/api/logs OK"
+    }
+  ]
+}

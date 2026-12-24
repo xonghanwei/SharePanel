@@ -104,14 +104,15 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
-| CM-01 | 上层服务器监听 | `sharepanel-node` 运行 | 探测 `19600` | 可连接 | ✅ |
-| CM-02 | 7 个 systemd 服务 active | 服务已安装启用 | `systemctl is-active` 逐个检查 | 7/7 `active` | ✅ |
+| CM-01 | 接入服务器监听 | `sharepanel-node` 运行 | 探测 `19600` | 可连接 | ✅ |
+| CM-02 | 守护进程统一托管全部服务器 | `sharepanel-supervisor.service` active | `systemctl is-active sharepanel-supervisor` + `sharepanel-supervisor status` | 8 个托管服务器进程均 `running` 且健康 | ✅ |
 | CM-03 | PostgreSQL 8 表在线 | `postgres/123` | 查询 `information_schema.tables` | 8 张表 | ✅ |
-| CM-04 | `group_servers` 绑定 | 数据库已迁移 | 查询 `group_servers` | `1001|web-gateway|smoke-web-proxy`、`1002|player-gs-mgmt|guid-player-gs-mgmt` | ✅ |
+| CM-04 | `group_servers` 绑定 | 数据库已迁移 | 查询 `group_servers` | 包含 `1001`、`1002`、`1003` 三组绑定 | ✅ |
 | CM-05 | MQTT 账号认证 | Mosquitto `/etc/mosquitto/passwd` | `mqtttst/123` CONNECT；再用错密 CONNECT | CONNACK `0`；错密 `5` | ✅ |
-| CM-06 | LightShowServer Web | `18081` | `GET /` | HTTP 200 | ✅ |
-| CM-07 | FileServer HTTP/TCP | `19605`/`19606` | `GET /` + TCP 连接 | HTTP 200 + TCP 可连接 | ✅ |
+| CM-06 | 表演服务器 Web | `18081` | `GET /` | HTTP 200 | ✅ |
+| CM-07 | 文件服务器 HTTP/TCP | `19605`/`19606` | `GET /` + TCP 连接 | HTTP 200 + TCP 可连接 | ✅ |
 | CM-08 | Linux 核心 CTest | 远程已编译 | `ctest --output-on-failure -E tst_ui`（PlayerGroupServer + LightShowServer；无桌面环境排除 GUI `tst_ui`） | 全部通过 | ✅ |
+| CM-09 | 六台服务器 Web 状态与日志接口齐全 | 守护进程托管全部服务器 | 逐台 `GET /`、`GET /api/state`、`GET /api/logs?limit=3`（接入服务器先用 `admin/admin` 登录） | 6/6 均 HTTP 200 且返回合法 JSON | ✅ |
 
 ---
 
