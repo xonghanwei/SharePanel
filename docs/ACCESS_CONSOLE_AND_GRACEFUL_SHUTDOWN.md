@@ -17,25 +17,28 @@
 - **服务器 Web 地址**：由守护进程 Web 控制台的 `webUrl` 列统一提供，接入服务器不再维护独立链接表、`/api/links` 或端口探测。
 - **进程启停**：`/api/process/action` 通过 `sharepanel-supervisor <action> <name> --config ...` 调用守护进程控制 socket；动作白名单 `start / shutdown / stop / kill / restart`，进程名仅允许字母数字及 `_ . -`，非法请求返回 HTTP 400。
 
-### 2.2 接口表（均需超级管理员登录）
+### 2.2 接口表（按免登录 / 需登录分级）
 
-| 接口 | 说明 |
-|---|---|
-| `GET /api/clients` | 当前在线客户端列表与 `onlineCount` |
-| `GET /api/events?limit=&kind=` | 上下线事件（倒序，`kind` 支持 `all` / `client` / `server` 前缀过滤）与 `total` |
-| `GET /api/state` | 在原有分组/数据库/守护进程状态基础上增加 `onlineClients` |
-| `POST /api/process/action` | `{action, name}`，启动/优雅退出/重启/强杀托管进程 |
+| 接口 | 鉴权 | 说明 |
+|---|---|---|
+| `GET /`、`GET /api/clients` | **免登录** | 首个页面及当前在线客户端列表与 `onlineCount`（连接时间、IP、MAC、ID/GUID、账号等） |
+| `GET /api/session`、`GET /login`、`POST /api/login` | 免登录 | 会话状态与超级管理员登录页 / 登录接口 |
+| `GET /api/events?limit=&kind=` | 超级管理员登录 | 上下线事件（倒序，`kind` 支持 `all` / `client` / `server` 前缀过滤）与 `total` |
+| `GET /api/state` | 超级管理员登录 | 在原有分组/数据库/守护进程状态基础上增加 `onlineClients` |
+| `POST /api/process/action` | 超级管理员登录 | `{action, name}`，启动/优雅退出/重启/强杀托管进程 |
+
+> 前后次序规则：**接入服务器第一个页面（客户端连接监控）无需账号密码**；只有点击标题栏右侧「SharePanel 超级管理员控制台」进入 `/super/`（设置数据库、分组、账号、进程启停等）时才需要超级管理员账号密码（`admin/admin`）。未登录访问 `/super/` 显示登录页，登录后跳回 `/super/`；未登录访问管理 API 返回 HTTP 401。
 
 `--supervisor-bin / --supervisor-config / --log-dir` 自动探测 Linux 生产默认路径，Windows 下回退到同级目录，避免尝试执行不存在的 Linux 路径。
 
 ### 2.3 Web 页面（接入监控页 + 超级管理员控制台页）
 
-接入服务器 Web 拆分为两个同进程页面，共享超级管理员登录态与同一套 `/api/*`：
+接入服务器 Web 拆分为两个同进程页面：
 
-| 路径 | HTML 文件 | 内容 |
-|---|---|---|
-| `GET /` | `apps/sharepanel-admin-web/web/access_clients.html` | **客户端连接监控**：当前所有在线客户端的连接时间、IP、MAC、ID(GUID)、账号、名称/别名、分组、角色、主/从、传输/地址、在线时长、最近活跃；标题栏右侧嵌入「SharePanel 超级管理员控制台」入口（`href="/super/"`）与退出登录 |
-| `GET /super/` | `apps/sharepanel-admin-web/web/super_admin_console.html` | **SharePanel 超级管理员控制台**：运行状态、客户端与服务器上下线记录、守护进程托管与进程启停、分组管理、程序类型、分组角色、客户端账号管理；标题栏右侧提供返回「接入服务器客户端监控」入口 |
+| 路径 | 鉴权 | HTML 文件 | 内容 |
+|---|---|---|---|
+| `GET /` | **免登录** | `apps/sharepanel-admin-web/web/access_clients.html` | **客户端连接监控**：当前所有在线客户端的连接时间、IP、MAC、ID(GUID)、账号、名称/别名、分组、角色、主/从、传输/地址、在线时长、最近活跃；标题栏右侧嵌入「SharePanel 超级管理员控制台」入口（`href="/super/"`），已登录时显示退出登录 |
+| `GET /super/` | 需超级管理员登录 | `apps/sharepanel-admin-web/web/super_admin_console.html` | **SharePanel 超级管理员控制台**：运行状态、客户端与服务器上下线记录、守护进程托管与进程启停、分组管理、程序类型、分组角色、客户端账号管理；标题栏右侧提供返回「接入服务器客户端监控」入口 |
 
 - IP 来源于 TCP 会话 `route.host`（`TcpServerChannel::peerAddress/peerPort`）；MAC 由服务器 ARP 缓存（`/proc/net/arp`、`ip neigh show`、Windows `arp -a`）按 IP 反查，同局域网终端可显示真实 MAC，跨网段/本机回环显示 `-`；连接时间来源于 `GroupSharedState::GroupSessionRecord::connectedAtUs`。
 - 超级管理员控制台保留「守护进程托管与进程启停表」（启动 / 退出(指令) / 重启 / 强杀(kill)）；各服务器 Web 地址在守护进程 Web 控制台查看。
@@ -45,7 +48,8 @@
 
 `D:/CodeBudd/SHarePanelServer/apps/sharepanel-admin-ui` 新增 `AccessConsoleTab.h/.cpp`，在 `AdminConsoleWindow` 中作为首个「聚合监控」页签，与 Web 共用同一 `/api/*` 契约：
 
-- 三个子页签：在线客户端、上下线事件、进程启停。
+- 三个子页签：在线客户端（免登录显示）、上下线事件与进程启停（需超级管理员登录）。
+- 工具栏提供「打开客户端连接监控 Web」与「打开超级管理员控制台 Web」两个入口。
 - 服务器 Web 地址统一在守护进程 Web 控制台查看。
 - 进程启停按钮与 Web 一致，提供「启动 / 退出(指令) / 重启 / 强杀」。
 - 新增 `--console-url`（默认 `http://127.0.0.1:18080/`）与 `--self-test-ms`。

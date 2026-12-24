@@ -37,8 +37,13 @@ class Client:
                                      headers=headers, method=method)
         try:
             with self.opener.open(req, timeout=10) as resp:
-                raw = resp.read()
-                return resp.status, json.loads(raw.decode("utf-8")) if raw else {}
+                raw = resp.read().decode("utf-8", errors="replace")
+                if not raw:
+                    return resp.status, {}
+                try:
+                    return resp.status, json.loads(raw)
+                except ValueError:
+                    return resp.status, {"raw": raw}
         except urllib.error.HTTPError as exc:
             raw = exc.read()
             try:
@@ -70,7 +75,12 @@ def main():
     check("AC-01", code == 200 and session.get("authenticated") is False,
           "unauthenticated /api/session -> HTTP %s" % code)
     code, _ = c.request("GET", "/api/clients")
-    check("AC-01", code == 401, "/api/clients without login -> HTTP %s" % code)
+    check("AC-01", code == 200, "public /api/clients without login -> HTTP %s" % code)
+    code, _ = c.request("GET", "/api/state")
+    check("AC-01", code == 401, "management /api/state without login -> HTTP %s" % code)
+    code, login_page = c.request("GET", "/super/")
+    check("AC-01", code == 200 and "超级管理员登录" in login_page.get("raw", ""),
+          "unauthenticated /super/ shows login page -> HTTP %s" % code)
     code, login = c.request("POST", "/api/login",
                             {"account": args.account, "password": args.password})
     check("AC-01", code == 200 and login.get("authenticated") is True,

@@ -247,7 +247,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
-| AC-01 | 超级管理员鉴权 | 接入服务器 Web 运行 18080 | 未登录访问 `/api/clients`；`POST /api/login` | 未登录 401；正确账号密码 200 并下发会话 Cookie | ✅ |
+| AC-01 | 超级管理员鉴权（管理 API 与控制台） | 接入服务器 Web 运行 18080 | 未登录访问 `/api/clients`、`/api/state`、`/super/`；`POST /api/login` | 首个页面 `/` 与 `/api/clients` 免登录 200；`/api/state` 未登录 401；`/super/` 未登录显示登录页；正确账号密码 200 并下发会话 Cookie | ✅ |
 | AC-02 | 当前在线客户端 | 已登录 | `GET /api/clients` | 返回全部在线客户端（含分组管理端），`onlineCount == len(clients)`，字段含 `guid/groupName/roleName/primary/transport/transportAddress` | ✅ |
 | AC-03 | 客户端与服务器上下线记录 | 已登录 | `GET /api/events?limit=200`、`GET /api/events?kind=server&limit=50` | 含 `client.online/offline`、`server.online/offline`；按 `kind` 过滤准确；事件持久化到 `access-console-events.jsonl` | ✅ |
 | AC-04 | 接入服务器不重复嵌入其他服务器 Web 链接 | 已登录 | `GET /api/links` + `/` + 守护进程 `19620/api/state` | `/api/links` 返回 404，页面不含链接面板；守护进程 Web 提供 ≥6 个 `webUrl` | ✅ |
@@ -301,8 +301,8 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
-| AC-08 | 主页面聚焦在线客户端连接信息 | 已登录接入服务器 `18080` | `GET /` | 标题为「客户端连接监控」，表格含连接时间/IP/MAC/ID(GUID)/账号/名称/分组/角色/在线时长/最近活跃；不含分组管理、程序类型、运行日志板块 | ✅ |
-| AC-09 | 标题栏右侧超级管理员控制台入口 | 同上 | `GET /` | 标题栏右侧含 `SharePanel 超级管理员控制台` 链接且 `href="/super/"` | ✅ |
-| AC-10 | 超级管理员控制台独立页面 | 已登录 | `GET /super/` | 标题为「SharePanel 超级管理员控制台」，含分组管理/客户端账号管理/程序类型/角色/进程启停，含返回 `/` 入口，无日志面板 | ✅ |
-| AC-11 | `/api/clients` 字段完整 | 客户端在线 | `GET /api/clients` | 每客户端含 `guid/account/ip/mac/connectedAt/connectedAtUs/onlineSeconds/lastSeen` | ✅ |
+| AC-08 | 首个页面免登录聚焦在线客户端连接信息 | 接入服务器 `18080`，**未登录** | `GET /`、`GET /api/clients`、`GET /api/state` | `/` 200 且标题为「客户端连接监控」，表格含连接时间/IP/MAC/ID(GUID)/账号/名称/分组/角色/在线时长/最近活跃；`/api/clients` 200；`/api/state` 401；不含分组管理、程序类型、运行日志板块 | ✅ |
+| AC-09 | 标题栏右侧超级管理员控制台入口 | 同上（未登录） | `GET /` | 标题栏右侧含 `SharePanel 超级管理员控制台` 链接且 `href="/super/"` | ✅ |
+| AC-10 | 超级管理员控制台需登录进入 | 未登录 → `admin/admin` 登录 | `GET /super/` → `POST /api/login` → `GET /super/` | 未登录显示「超级管理员登录」页；登录后 200，标题为「SharePanel 超级管理员控制台」，含分组管理/客户端账号管理/程序类型/角色/进程启停，含返回 `/` 入口，无日志面板 | ✅ |
+| AC-11 | `/api/clients` 免登录字段完整 | 客户端在线 | 未登录 `GET /api/clients` | 每客户端含 `guid/account/ip/mac/connectedAt/connectedAtUs/onlineSeconds/lastSeen` | ✅ |
 | AC-12 | 局域网客户端真实 IP 与 ARP MAC | 客户端从局域网接入 | 从 Windows 局域网连接 `19600` 鉴权后查询 `/api/clients` | `ip` 为客户端真实 IP，`mac` 为服务器 ARP 表中的物理地址；本机回环 MAC 显示 `-` | ✅ |

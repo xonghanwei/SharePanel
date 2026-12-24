@@ -37,7 +37,7 @@
 
 | 服务器 | 进程/可执行 | 业务监听 | Web 接口 | 状态 API（不含日志查询） |
 |---|---|---|---|---|
-| 接入服务器 | `sharepanel-node` | `19600/tcp` 客户端接入 | `18080`（**内嵌于 `sharepanel-node`**，需超级管理员登录） | `/api/state`、`/api/session`、`/api/groups`、`/api/client-accounts`、`/api/roles`、`/api/program-types`、`/api/clients`、`/api/events`、`/api/process/action` |
+| 接入服务器 | `sharepanel-node` | `19600/tcp` 客户端接入 | `18080`（**内嵌于 `sharepanel-node`**；`/` 免登录，`/super/` 需超级管理员登录） | `/api/clients`、`/api/session`（免登录）；`/api/state`、`/api/groups`、`/api/client-accounts`、`/api/roles`、`/api/program-types`、`/api/events`、`/api/process/action`（需登录） |
 | 网关管理服务器 | `sharepanel-intermediate` | `19601/tcp` 成员接入 | `19622`（内嵌） | `/api/state`、`/api/status` |
 | 音视频管理服务器 | `sharepanel-player-group-server` | `19602/tcp` 控制口、`19604/tcp` 成员接入 | `19610`（WS `19611`） | `/api/rooms`、`/api/players`、`/api/frames`、`/api/files`、`/ws/monitor` |
 | 表演服务器 | `lightshow-server` | `18081/tcp` Web + 控制 | `18081` | `/api/status`、`/api/state`、`/api/queues`、`/api/control` |
@@ -45,9 +45,9 @@
 | 文件服务器 | `FileServer` | `19605/tcp` 文件传输 | `19606` | `/api/state`、`/api/nodes`、`/api/tree`、`/api/transfers`、`/api/transfer` |
 | 日志服务器 | `sharepanel-log-server` | `19630/tcp` Web + 日志接收 | `19630`（同进程） | `/api/state`、`/api/logs?date=YYYY-MM-DD&limit=0`、`/api/dates`、`/api/servers`、`/api/ingest`、`/api/health` |
 
-> 统一契约：七台服务器均提供 `GET /`（状态/业务页面，**不显示日志**）与 `GET /api/state`（运行状态），且 Web 与服务器同进程，由回归用例 `CM-09`、`CM-10`、`CM-11` 强制校验。**除日志服务器 `19630` 外，任何服务器（含守护进程 `19620`）均不提供 `/api/logs` 日志查询接口，访问返回 404；桌面 UI 与托盘 UI 同样不显示日志。** 接入服务器页面与 API 需超级管理员登录，其余功能服务器 Web 无登录门槛且仅限本机/私网访问。守护进程 Web `19620` 与任务托盘 UI 的进程表展示每进程 `webUrl`（可点击直达）；**接入服务器 Web 不再重复嵌入其他服务器的 Web 链接**（`AC-04` 校验）。
+> 统一契约：七台服务器均提供 `GET /`（状态/业务页面，**不显示日志**）与 `GET /api/state`（运行状态），且 Web 与服务器同进程，由回归用例 `CM-09`、`CM-10`、`CM-11` 强制校验。**除日志服务器 `19630` 外，任何服务器（含守护进程 `19620`）均不提供 `/api/logs` 日志查询接口，访问返回 404；桌面 UI 与托盘 UI 同样不显示日志。** 其余功能服务器 Web 无登录门槛且仅限本机/私网访问。守护进程 Web `19620` 与任务托盘 UI 的进程表展示每进程 `webUrl`（可点击直达）；**接入服务器 Web 不再重复嵌入其他服务器的 Web 链接**（`AC-04` 校验）。
 >
-> 接入服务器 `18080` 主页面 `/` 聚焦「当前在线客户端」连接信息（连接时间、IP、MAC、ID/GUID、账号等），标题栏右侧仅嵌入「SharePanel 超级管理员控制台」入口（`href="/super/"`）；超级管理员控制台独立位于 `/super/`，保留分组/程序类型/角色/账号/进程启停等管理功能（`AC-08`~`AC-10` 校验）。
+> 接入服务器 `18080` 首个页面 `/`（客户端连接监控）**免登录**，聚焦「当前在线客户端」连接信息（连接时间、IP、MAC、ID/GUID、账号等），标题栏右侧仅嵌入「SharePanel 超级管理员控制台」入口（`href="/super/"`）；只有进入超级管理员控制台 `/super/`（设置服务器数据库、分组/程序类型/角色/账号与进程启停）时才需要超级管理员账号密码（`admin/admin`），未登录访问 `/super/` 显示登录页、管理 API 返回 401（`AC-08`~`AC-10` 校验）。
 >
 > 主播 / 分播播放器是客户端，不运行在服务器主机上，也不进入守护进程；它们从客户端设备经接入服务器鉴权后连接音视频管理服务器 `19604`。音视频管理服务器的房间内本地分播副本 `localReplica` 已停用，服务器主机不再运行任何播放器客户端或桌面 UI 进程。
 

@@ -2,10 +2,10 @@
 """接入服务器客户端连接监控页与超级管理员控制台入口回归测试。
 
 验证：
-  AC-08 主页面聚焦在线客户端并展示连接时间/IP/MAC/ID(GUID)/账号
+  AC-08 首个页面无需登录即可查看在线客户端连接时间/IP/MAC/ID(GUID)/账号
   AC-09 标题栏右侧嵌入「SharePanel 超级管理员控制台」入口
-  AC-10 /super/ 提供超级管理员控制台并保留返回入口
-  AC-11 /api/clients 返回连接时间、IP、MAC、账号、GUID 等字段
+  AC-10 /super/ 未登录显示登录页，登录后提供超级管理员控制台并保留返回入口
+  AC-11 /api/clients 无需登录返回连接时间、IP、MAC、账号、GUID 等字段
   AC-12 局域网客户端真实 IP 与 ARP MAC 正确展示
 """
 import argparse
@@ -83,21 +83,29 @@ def main():
         results.append((case, bool(ok), detail))
         print("%s %-6s %s" % ("PASS" if ok else "FAIL", case, detail))
 
-    code, login = c.request("POST", "/api/login",
-                            {"account": args.account, "password": args.password})
-    check("AC-08", code == 200 and json.loads(login).get("ok") is True,
-          "super admin login -> HTTP %s" % code)
-
     code, main_page = c.request("GET", "/")
     columns = ["连接时间", "<th>IP</th>", "<th>MAC</th>", "ID (GUID)", "<th>账号</th>"]
     check("AC-08", code == 200 and "客户端连接监控" in main_page
           and all(col in main_page for col in columns)
           and "分组管理" not in main_page and "运行日志" not in main_page,
-          "client monitor columns=%s" % all(col in main_page for col in columns))
-    check("AC-09", code == 200 and "SharePanel 超级管理员控制台" in main_page
+          "public first page (no login) columns=%s" % all(col in main_page for col in columns))
+    code, public_clients = c.request("GET", "/api/clients")
+    check("AC-08", code == 200 and json.loads(public_clients).get("ok") is True,
+          "public /api/clients without login -> HTTP %s" % code)
+    code, protected_state = c.request("GET", "/api/state")
+    check("AC-08", code == 401, "management /api/state without login -> HTTP %s" % code)
+    check("AC-09", "SharePanel 超级管理员控制台" in main_page
           and 'href="/super/"' in main_page,
           "header right super admin console entry present")
 
+    code, login_page = c.request("GET", "/super/")
+    check("AC-10", code == 200 and "超级管理员登录" in login_page
+          and "分组管理" not in login_page,
+          "unauthenticated /super/ shows login page")
+    code, login = c.request("POST", "/api/login",
+                            {"account": args.account, "password": args.password})
+    check("AC-10", code == 200 and json.loads(login).get("ok") is True,
+          "super admin login -> HTTP %s" % code)
     code, super_page = c.request("GET", "/super/")
     check("AC-10", code == 200 and "SharePanel 超级管理员控制台" in super_page
           and "分组管理" in super_page and "客户端账号管理" in super_page
