@@ -1,7 +1,12 @@
-# 分组服务器 v2 单实例多线程多分组升级验证记录
+# 分组服务器 v2 进程内多线程多分组升级验证记录
 
-工程：`D:/CodeBudd/SHarePanelGroupServer`（v2.0.0）。
-升级目标：上层服务器下只部署一个分组服务器进程，进程内按配置运行多个分组（每分组一个线程 + `QEventLoop`），
+工程：`D:/CodeBudd/SHarePanelGroupServer`（v2.0.0，分组服务器身份）。
+
+> 拓扑口径：上层服务器下有三类不同类型的分组服务器，互相独立、不能合并——
+> 网关管理平台（分组服务器）、分组服务器（`SHarePanelGroupServer`）、音视频管理平台（分组服务器）。
+> 三者应共享同一基类（父类），仅身份与业务实现不同。本记录只针对其中的 `SHarePanelGroupServer`。
+
+升级目标：**本分组服务器进程内部**按 JSON 配置运行多个分组（每分组一个线程 + `QEventLoop`），
 Web 管理页必启，桌面 UI 通过 `--ui` 参数或 `ui.enabled=true` 启动，可与 Web 同时运行，全部配置集中在 JSON 文件。
 
 ## 1. 实现要点
@@ -33,7 +38,7 @@ Web 管理页必启，桌面 UI 通过 `--ui` 参数或 `ui.enabled=true` 启动
 | GS-03 | WebSocket 握手 | **PASS** | `101 Switching Protocols`（Windows 29643 与生产 19613） |
 | GS-04 | 桌面 UI 与 Web 同时可用 | **PASS** | Windows `UI_READY host=127.0.0.1 port=29642 requests=9 groups=2`；生产 X11 `_NET_WM_PID=204640` 对应 `group-management-ui`，Web 200 不受影响 |
 | GS-05 | 1001 / 1003 独立上联与成员加入 | **PASS** | `guid-smoke` → `192.168.1.13:19601` + `gateway-gs-token` + `join ok=true`；`guid-rk-gw-client` → `192.168.1.13:19621` + `rk-gateway-token` + `join ok=true`；上层 `peers` 两个管理端 `online=1` |
-| GS-06 | 生产单实例合并部署 | **PASS** | 原 RK3576 独立 `sharepanel-group-server`（1003）已停止；`sharepanel-group-server.service` 现以 `--config /home/xong/SHarePanelGroupServer/config/group-server.json --ui` 单进程承载 1001 + 1003 |
+| GS-06 | 分组服务器进程内多分组部署 | **PASS** | 同属「分组服务器」身份的 1001 与 1003 由 `sharepanel-group-server.service` 以 `--config /home/xong/SHarePanelGroupServer/config/group-server.json --ui` 单进程承载；网关管理平台与音视频管理平台两类分组服务器仍独立运行、未合并 |
 | GS-07 | 全模块回归 | **PASS** | `docs/SERVER_REGRESSION_RESULTS_GS_V2.md`，42/42 PASS（CM-04 改为检查 1001/1002 基线绑定为子集） |
 
 ## 4. 生产运行方式
@@ -47,5 +52,6 @@ Web 管理页必启，桌面 UI 通过 `--ui` 参数或 `ui.enabled=true` 启动
 http://192.168.1.13:19612/    # WebSocket 19613
 ```
 
-> 1003 分组已从 RK3576 迁移至 `192.168.1.13` 的同一分组服务器实例，客户端接入地址 `192.168.1.13:19621`；
-> 如需在 RK3576 上另起多分组实例，可使用 `/root/rk3576-build/SHarePanelGroupServer/build-arm64/sharepanel-group-server --config <json>`。
+> 1003 分组（同属「分组服务器」身份）已从 RK3576 迁移至 `192.168.1.13` 的本分组服务器进程，客户端接入地址 `192.168.1.13:19621`；
+> 网关管理平台与音视频管理平台两类分组服务器仍各自独立部署。
+> 如需在 RK3576 上另起本类型分组服务器实例，可使用 `/root/rk3576-build/SHarePanelGroupServer/build-arm64/sharepanel-group-server --config <json>`。

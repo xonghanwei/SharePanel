@@ -213,9 +213,10 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 ---
 
-## 11. 分组服务器 v2：单实例多线程多分组与 Web/UI 测试表（GS）
+## 11. 分组服务器（三类之一）：进程内多线程多分组与 Web/UI 测试表（GS）
 
-> 工程：`D:/CodeBudd/SHarePanelGroupServer`；配置：`config/group-server.json`；生产配置：`/home/xong/SHarePanelGroupServer/config/group-server.json`。
+> 仅适用于 `D:/CodeBudd/SHarePanelGroupServer` 这一类型；上层服务器下网关管理平台、分组服务器、音视频管理平台三类分组服务器互相独立、不能合并，应共享同一基类而身份与实现不同。
+> 配置：`config/group-server.json`；生产配置：`/home/xong/SHarePanelGroupServer/config/group-server.json`。
 > 结果记录：`docs/GROUP_SERVER_V2_RESULTS.md`。
 
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
