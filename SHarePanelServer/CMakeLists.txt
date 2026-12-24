@@ -122,6 +122,19 @@ add_library(SharePanelServerSdk STATIC
 
 add_library(SharePanel::SharePanelServerSdk ALIAS SharePanelServerSdk)
 
+# Header-only common base shared by the three group server identities
+# (gateway management, group, AV management). Exported alongside the SDK.
+add_library(SharePanelGroupServerBase INTERFACE)
+add_library(SharePanel::GroupServerBase ALIAS SharePanelGroupServerBase)
+set_target_properties(SharePanelGroupServerBase PROPERTIES EXPORT_NAME GroupServerBase)
+target_include_directories(SharePanelGroupServerBase INTERFACE
+    $<BUILD_INTERFACE:${SHAREPANEL_SERVER_PUBLIC_INCLUDE}>
+    $<INSTALL_INTERFACE:include>)
+target_link_libraries(SharePanelGroupServerBase INTERFACE
+    Qt${QT_VERSION_MAJOR}::Core
+    Qt${QT_VERSION_MAJOR}::Network
+    Qt${QT_VERSION_MAJOR}::WebSockets)
+
 target_include_directories(SharePanelServerSdk
     PUBLIC
         $<BUILD_INTERFACE:${SHAREPANEL_SERVER_PUBLIC_INCLUDE}>
@@ -177,7 +190,7 @@ if(SHAREPANEL_SERVER_BUILD_APPS)
     add_subdirectory(apps/sharepanel-admin-ui)
 endif()
 
-install(TARGETS SharePanelServerSdk
+install(TARGETS SharePanelServerSdk SharePanelGroupServerBase
     EXPORT SharePanelServerTargets
     ARCHIVE DESTINATION lib
     LIBRARY DESTINATION lib

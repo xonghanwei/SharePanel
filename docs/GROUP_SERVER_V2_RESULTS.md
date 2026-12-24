@@ -4,7 +4,7 @@
 
 > 拓扑口径：上层服务器下有三类不同类型的分组服务器，互相独立、不能合并——
 > 网关管理平台（分组服务器）、分组服务器（`SHarePanelGroupServer`）、音视频管理平台（分组服务器）。
-> 三者应共享同一基类（父类），仅身份与业务实现不同。本记录只针对其中的 `SHarePanelGroupServer`。
+> 三者共享同一基类 `SharePanel::GroupServerBase`，仅身份与业务实现不同。本记录只针对其中的 `SHarePanelGroupServer`。
 
 升级目标：**本分组服务器进程内部**按 JSON 配置运行多个分组（每分组一个线程 + `QEventLoop`），
 Web 管理页必启，桌面 UI 通过 `--ui` 参数或 `ui.enabled=true` 启动，可与 Web 同时运行，全部配置集中在 JSON 文件。
@@ -38,8 +38,10 @@ Web 管理页必启，桌面 UI 通过 `--ui` 参数或 `ui.enabled=true` 启动
 | GS-03 | WebSocket 握手 | **PASS** | `101 Switching Protocols`（Windows 29643 与生产 19613） |
 | GS-04 | 桌面 UI 与 Web 同时可用 | **PASS** | Windows `UI_READY host=127.0.0.1 port=29642 requests=9 groups=2`；生产 X11 `_NET_WM_PID=204640` 对应 `group-management-ui`，Web 200 不受影响 |
 | GS-05 | 1001 / 1003 独立上联与成员加入 | **PASS** | `guid-smoke` → `192.168.1.13:19601` + `gateway-gs-token` + `join ok=true`；`guid-rk-gw-client` → `192.168.1.13:19621` + `rk-gateway-token` + `join ok=true`；上层 `peers` 两个管理端 `online=1` |
-| GS-06 | 分组服务器进程内多分组部署 | **PASS** | 同属「分组服务器」身份的 1001 与 1003 由 `sharepanel-group-server.service` 以 `--config /home/xong/SHarePanelGroupServer/config/group-server.json --ui` 单进程承载；网关管理平台与音视频管理平台两类分组服务器仍独立运行、未合并 |
+| GS-06 | 分组服务器进程内多分组部署 | **PASS** | 同属「分组服务器」身份的多个分组由 `sharepanel-group-server.service` 以 `--config /home/xong/SHarePanelGroupServer/config/group-server.json --ui` 单进程承载；生产配置当前仅保留 1003，网关管理平台与音视频管理平台两类分组服务器仍独立运行、未合并 |
 | GS-07 | 全模块回归 | **PASS** | `docs/SERVER_REGRESSION_RESULTS_GS_V2.md`，42/42 PASS（CM-04 改为检查 1001/1002 基线绑定为子集） |
+| GS-08 | 公共基类与三类身份隔离 | **PASS** | `19612/api/state` `identity=group`、`19610` 心跳 `identity=av-management`、`sharepanel-intermediate` 启动日志 `identity=gateway-management`；1001→19601（网关管理平台）、1003→19621（分组服务器）、1002→19604（音视频管理平台） |
+| GS-09 | 基类改造后全量回归 | **PASS** | Windows/Linux CTest 15/15、音视频 E2E 24/24、Linux 多房间 E2E 7/7、生产 42/42，见 `docs/SERVER_REGRESSION_RESULTS_BASE_REFACTOR.md` |
 
 ## 4. 生产运行方式
 
@@ -52,6 +54,25 @@ Web 管理页必启，桌面 UI 通过 `--ui` 参数或 `ui.enabled=true` 启动
 http://192.168.1.13:19612/    # WebSocket 19613
 ```
 
-> 1003 分组（同属「分组服务器」身份）已从 RK3576 迁移至 `192.168.1.13` 的本分组服务器进程，客户端接入地址 `192.168.1.13:19621`；
-> 网关管理平台与音视频管理平台两类分组服务器仍各自独立部署。
+> 生产按三类身份严格隔离：`1001` 由网关管理平台内嵌分组服务器（`sharepanel-intermediate.service`，管理端提升）承载，接入 `192.168.1.13:19601`；
+> `1002` 由音视频管理平台（`sharepanel-player-group-server.service`）承载，接入 `192.168.1.13:19604`；
+> `1003` 由本类型分组服务器（`sharepanel-group-server.service`）承载，接入 `192.168.1.13:19621`。
 > 如需在 RK3576 上另起本类型分组服务器实例，可使用 `/root/rk3576-build/SHarePanelGroupServer/build-arm64/sharepanel-group-server --config <json>`。
+
+## 5. 三类分组服务器公共基类（`SharePanel::GroupServerBase`）
+
+| 基类 | 位置 | 职责 |
+|---|---|---|
+| `GroupServerIdentity` | `SharePanelServer/include/SharePanel/GroupServerBase/GroupServerIdentity.h` | 三类身份枚举 `GatewayManagement / Group / AvManagement` 与名称/显示名 |
+| `GroupServerUnit` | `GroupServerUnit.h` | 单分组/房间单元公共状态：身份、group ID、ready、error、启动时间、统计与 `status()` |
+| `GroupServerRegistryBase` | `GroupServerRegistryBase.h` | 分组注册表公共视图：身份、限额、就绪数、`statuses()`、`summary()` |
+| `GroupServerLogBase` | `GroupServerLogBase.h` | 按身份隔离的 1000 条进程内环形日志，Web 与桌面 UI 共享 |
+| `GroupServerWebBase` | `GroupServerWebBase.h` | HTTP + WebSocket 公共传输：私网白名单（含 IPv4-mapped IPv6）、请求体限额、响应封装、1 秒 `monitor.tick` 广播 |
+
+三类身份的继承与使用关系：
+
+- 网关管理平台：`SHarePanelServer/apps/sharepanel-intermediate/main.cpp` 的 `GatewayManagementGroupUnit : GroupServerUnit`，身份 `gateway-management`。
+- 分组服务器：`SHarePanelGroupServer` 的 `GroupWorker : GroupServerUnit`、`GroupServerRegistry : GroupServerRegistryBase`、`GroupManagementLog : GroupServerLogBase`、`GroupManagementWeb : GroupServerWebBase`，身份 `group`。
+- 音视频管理平台：`SHarePanelPlayerGroupServer` 的 `RoomManager : GroupServerUnit`、`RoomManagerRegistry : GroupServerRegistryBase`、`ManagementLog : GroupServerLogBase`、`MonitorWeb : GroupServerWebBase`，身份 `av-management`。
+
+CMake 以 `INTERFACE` 目标 `SharePanel::GroupServerBase` 随 `SharePanelServer` SDK 一起安装导出，不增加二进制链接负担。

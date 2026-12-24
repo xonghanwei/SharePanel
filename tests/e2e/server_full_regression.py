@@ -233,7 +233,7 @@ for a in ('player-primary','player-replica-1','player-replica-2'):
         a = self.args
 
         # ============ A. 网关服务器 (GW) ============
-        self.check("GW-01", "GW", "网关服务进程与端口就绪", lambda: (
+        self.check("GW-01", "GW", "网关管理平台内嵌分组服务器与端口就绪", lambda: (
             all(self.tcp_open(p) for p in (a.gateway_port, a.intermediate_port, a.admin_port)),
             "ports %d/%d/%d open" % (a.gateway_port, a.intermediate_port, a.admin_port)))
 
@@ -599,7 +599,7 @@ def main():
     ap.add_argument("--local-shell", action="store_true", help="run shell checks locally")
     ap.add_argument("--center-port", type=int, default=19600)
     ap.add_argument("--gateway-port", type=int, default=19601)
-    ap.add_argument("--intermediate-port", type=int, default=19607)
+    ap.add_argument("--intermediate-port", type=int, default=19601)
     ap.add_argument("--player-port", type=int, default=19604)
     ap.add_argument("--control-port", type=int, default=19602)
     ap.add_argument("--admin-port", type=int, default=18080)

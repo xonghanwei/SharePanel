@@ -49,7 +49,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
-| GW-01 | 服务进程与端口就绪 | 7 个 systemd 服务已启动 | 探测 `19601`、`19607`、`18080` TCP 监听 | 3 个端口全部可连接 | ✅ |
+| GW-01 | 网关管理平台内嵌分组服务器与端口就绪 | 7 个 systemd 服务已启动 | 探测 `19601`（网关管理平台内嵌分组服务器，`--gateway-port`/`--intermediate-port` 均为 19601）与 `18080` TCP 监听 | 全部可连接；`sharepanel-intermediate.service` active | ✅ |
 | GW-02 | 管理端提升注册与分发表 | `group_servers(1001, web-gateway, smoke-web-proxy)` 存在；上联开启 | 以 `smoke-client` 向上层 `19600` 发 `group.auth.req` | `ok=true`，`groupId=1001`，`groupServerHost=192.168.1.13`，`groupServerPort=19601`，`dispatchToken=gateway-gs-token` | ✅ |
 | GW-03 | 网关管理端鉴权 | 账号 `web-gateway` | 发 `group.auth.req` | `ok=true`，`clientRoleId=2`，角色「管理端」，`guid=smoke-web-proxy` | ✅ |
 | GW-04 | 网关终端鉴权 | 账号 `smoke-client` | 发 `group.auth.req` | `ok=true`，`clientRoleId=3`，角色「终端」，`groupId=1001` | ✅ |
@@ -215,7 +215,9 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 ## 11. 分组服务器（三类之一）：进程内多线程多分组与 Web/UI 测试表（GS）
 
-> 仅适用于 `D:/CodeBudd/SHarePanelGroupServer` 这一类型；上层服务器下网关管理平台、分组服务器、音视频管理平台三类分组服务器互相独立、不能合并，应共享同一基类而身份与实现不同。
+> 仅适用于 `D:/CodeBudd/SHarePanelGroupServer` 这一类型；上层服务器下网关管理平台、分组服务器、音视频管理平台三类分组服务器互相独立、不能合并，
+> 三者共同继承 `SharePanel::GroupServerBase`（`sc::groupserver`：`GroupServerIdentity` / `GroupServerUnit` /
+> `GroupServerRegistryBase` / `GroupServerLogBase` / `GroupServerWebBase`），仅身份与业务实现不同。
 > 配置：`config/group-server.json`；生产配置：`/home/xong/SHarePanelGroupServer/config/group-server.json`。
 > 结果记录：`docs/GROUP_SERVER_V2_RESULTS.md`。
 
@@ -228,6 +230,8 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | GS-05 | 两分组独立上联与成员接入 | `1001` 与 `1003` 各有管理账号与 `group_servers` 绑定 | 分别向 `19600` 鉴权并按分配结果向 `19601`/`19621` 发 `group.join.req` | 两组分别返回各自 `dispatchToken`；`join ok=true`；上层 `peers` 中两个管理端 `online=1` | ✅ |
 | GS-06 | 旧 CLI 单分组兼容 | 无配置文件 | 以 v1 `--group-id ... --uplink true ...` 启动 | 自动生成单分组配置，行为与 v1 一致；42 项回归全通过 | ✅ |
 | GS-07 | CM-04 绑定基线兼容 | 单实例挂载多分组，`group_servers` 多于 2 行 | 运行 `server_full_regression.py` | CM-04 检查 1001/1002 基线绑定为子集；42/42 PASS | ✅ |
+| GS-08 | 公共基类与三类身份隔离 | 三类分组服务器均链接 `SharePanel::GroupServerBase` | 1) 分别查询 `19612/api/state`、`19610/api/rooms`、`sharepanel-intermediate` 启动日志；2) 对 1001/1003 鉴权 | 身份分别为 `group` / `av-management` / `gateway-management`；1001→`192.168.1.13:19601`、1003→`192.168.1.13:19621`、1002→`192.168.1.13:19604`，互不混用 | ✅ |
+| GS-09 | 基类改造后全量回归 | Windows/Linux 构建通过 | 运行 CTest 15/15、音视频 E2E 24/24、多房间 E2E 7/7、全模块回归 42/42 | 全部 0 FAIL | ✅ |
 
 ---
 

@@ -14,6 +14,8 @@
 #include <thread>
 #include <utility>
 
+#include "SharePanel/GroupServerBase/GroupServerLogBase.h"
+#include "SharePanel/GroupServerBase/GroupServerUnit.h"
 #include "SharePanel/Runtime/ProcessWatchdog.h"
 #include "SharePanel/SDK/SharePanelServerSdk.h"
 
@@ -21,6 +23,33 @@ namespace {
 
 using namespace sc;
 using namespace sc::sdk;
+
+// Gateway management platform's embedded group server identity. Shares the
+// common GroupServerUnit base with the group and AV-management server types,
+// while remaining a separate process with its own identity and duties.
+class GatewayManagementGroupUnit final
+    : public sc::groupserver::GroupServerUnit {
+public:
+    explicit GatewayManagementGroupUnit(std::uint32_t groupId, quint16 clientPort)
+        : sc::groupserver::GroupServerUnit(
+              sc::groupserver::GroupServerIdentity::GatewayManagement, groupId,
+              QStringLiteral("gateway-management-%1").arg(groupId)),
+          clientPort_(clientPort) {}
+
+    void markReady() {
+        markStarted();
+        setReady(true);
+    }
+    void markStopped() { setReady(false); }
+    void markFailed(const QString& error) { setError(error); }
+
+private:
+    QJsonObject statusExtras() const override {
+        return {{QStringLiteral("clientPort"), clientPort_}};
+    }
+
+    quint16 clientPort_;
+};
 
 volatile sig_atomic_t g_stopRequested = 0;
 
@@ -525,15 +554,26 @@ int runIntermediateServer(QCoreApplication& app, QCommandLineParser& parser) {
         options.exchangeChannels.push_back(std::move(channel));
     }
 
+    GatewayManagementGroupUnit unit(groupId, clientPort);
     IntermediateServerHandle server;
     const auto result = SharePanelServerSdk::startIntermediateServer(options, &server);
     if (!result.ok()) {
+        unit.markFailed(QString::fromStdString(result.message));
         qCritical().noquote() << "start intermediate server failed:"
                               << QString::fromStdString(result.message);
+        sc::groupserver::GroupServerLogBase::forIdentity(unit.identity())
+            .append(QStringLiteral("ERROR"), QStringLiteral("GatewayManagement"),
+                    QString::fromStdString(result.message));
         return 3;
     }
+    unit.markReady();
+    sc::groupserver::GroupServerLogBase::forIdentity(unit.identity())
+        .append(QStringLiteral("INFO"), QStringLiteral("GatewayManagement"),
+                QStringLiteral("group=%1 clientPort=%2 ready identity=%3")
+                    .arg(groupId).arg(clientPort).arg(unit.identityName()));
 
-    qInfo().noquote() << "intermediate server ready group=" << groupId
+    qInfo().noquote() << "intermediate server ready identity=" << unit.identityName()
+                      << "group=" << groupId
                       << "clientPort=" << clientPort
                       << "db=" << dbPath;
     if (options.uplinkEnabled) {
@@ -592,8 +632,9 @@ int runIntermediateServer(QCoreApplication& app, QCommandLineParser& parser) {
     const int drainSelfTestMs = static_cast<int>(optionUInt(
         parser, "drain-self-test-ms", "SHAREPANEL_DRAIN_SELF_TEST_MS", 0));
     if (drainSelfTestMs > 0) {
-        QTimer::singleShot(drainSelfTestMs, &app, [&app, &server]() {
+        QTimer::singleShot(drainSelfTestMs, &app, [&app, &server, &unit]() {
             qInfo().noquote() << "drain self test: stopping the server on purpose";
+            unit.markStopped();
             drainAndStop(app, &server);
         });
     }
