@@ -804,6 +804,7 @@ void handleApiState(QTcpSocket &socket, const WebContext &ctx)
     ports.insert(QStringLiteral("discovery"), ctx.config->discoveryPort);
 
     QJsonObject object = okObject();
+    object.insert(QStringLiteral("displayName"), QStringLiteral("文件服务器"));
     object.insert(QStringLiteral("node"), node);
     object.insert(QStringLiteral("ports"), ports);
     object.insert(QStringLiteral("roots"), rootsJson(*ctx.node));

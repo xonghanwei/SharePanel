@@ -112,8 +112,8 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | CM-06 | 表演服务器 Web | `18081` | `GET /` | HTTP 200 | ✅ |
 | CM-07 | 文件服务器 HTTP/TCP | `19605`/`19606` | `GET /` + TCP 连接 | HTTP 200 + TCP 可连接 | ✅ |
 | CM-08 | Linux 核心 CTest | 远程已编译 | `ctest --output-on-failure -E tst_ui`（PlayerGroupServer + LightShowServer；无桌面环境排除 GUI `tst_ui`） | 全部通过 | ✅ |
-| CM-09 | 六台服务器 Web 状态与日志接口齐全 | 守护进程托管全部服务器 | 逐台 `GET /`、`GET /api/state`、`GET /api/logs?limit=3`（接入服务器先用 `admin/admin` 登录） | 6/6 均 HTTP 200 且返回合法 JSON | ✅ |
-| CM-10 | 守护进程 Web 状态与 UI 显隐入口 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3`、`GET /` | `processCount>=10`、`runningCount==processCount`、核心托管进程全 `running`、`uiCapable>=2`，状态、日志与页面均 HTTP 200 且含 `/api/ui/visibility` | ✅ |
+| CM-09 | 六台服务器 Web 状态与中文名称齐全 | 守护进程托管全部服务器 | 逐台 `GET /`、`GET /api/state`、`GET /api/logs?limit=3`（接入服务器先用 `admin/admin` 登录） | 6/6 均 HTTP 200 且返回合法 JSON，`/api/state.displayName` 与正式中文名称一致 | ✅ |
+| CM-10 | 守护进程 Web 状态、中文名称与 UI 显隐入口 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3`、`GET /` | `displayName="守护进程"`、`processCount>=10`、`runningCount==processCount`、每进程均有 `displayName`、核心托管进程全 `running`、`uiCapable>=2`，页面含「中文名称」列与 `/api/ui/visibility` | ✅ |
 
 ---
 
@@ -256,6 +256,6 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | SW-10 | 强制 kill 通道保留 | 同上 | `POST /api/process/kill`（或 `kill <name>`） | 子进程被 SIGKILL，事件记录 `event=kill`，作为退出指令超时的兜底保留 | ✅ |
 | SW-11 | UI 隐藏指令与回执 | 模拟子进程注册 `uiCapable: true`，守护进程 Web 19620 | `POST /api/ui/visibility {"name":"gamma","visible":false}` 并读取 `/api/state` | 子进程收到 `ui.visibility` 并回带 token 的 `ui.visibility.ack`，状态 `uiVisible=false, uiApplied=true` | ✅ |
 | SW-12 | 全局 UI 显隐指令与页面入口 | 同上 | `POST /api/ui/visibility {"visible":true}`，检查 `/` 页面 | 全局下发 `ui-show`；页面含「显示所有 UI」「隐藏所有 UI」、每进程「显示 UI」「隐藏 UI」按钮及 `/api/ui/visibility` | ✅ |
-| SW-13 | Web 页面显示进程名/PID/启动时间/在线状态 | 守护进程 Web 运行 | `GET /api/state`、`GET /` 与任务托盘 UI 自检 | `/api/state` 含 `name/pid/startedAtMs/state/health`，运行进程 `startedAtMs>0`；页面含「在线状态」「启动时间 / 运行时长」列与 `onlineBadge/formatStarted`；托盘 UI 列一致 | ✅ |
+| SW-13 | Web 页面显示中文名称/进程名/PID/启动时间/在线状态 | 守护进程 Web 运行 | `GET /api/state`、`GET /` 与任务托盘 UI 自检 | `/api/state` 顶层 `displayName="守护进程"`，每进程含 `displayName/name/pid/startedAtMs/state/health`；页面含「中文名称」「在线状态」「启动时间 / 运行时长」列与 `onlineBadge/formatStarted`；托盘 UI 列一致 | ✅ |
 
 ---

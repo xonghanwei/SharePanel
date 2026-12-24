@@ -14,12 +14,15 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QPair>
+#include <QProcess>
 #include <QSharedPointer>
 #include <QStringList>
 #include <QTcpServer>
@@ -29,7 +32,10 @@
 #include <QUuid>
 
 #include "SharePanel/Group/GroupTypes.h"
-#include "SharePanel/SDK/SharePanelSdk.h"
+#include "SharePanel/SDK/SharePanelServerSdk.h"
+#include "SharePanel/Supervisor/SupervisorControl.h"
+
+#include "accessconsolemonitor.h"
 
 namespace {
 
@@ -99,7 +105,17 @@ QJsonObject clientAccountJson(const ClientAccountInfo& account) {
         {QStringLiteral("displayName"), QString::fromStdString(account.displayName)},
         {QStringLiteral("enabled"), account.enabled},
         {QStringLiteral("programTypeId"), static_cast<qint64>(account.programTypeId)},
-        {QStringLiteral("primary"), account.primary}};
+        {QStringLiteral("primary"), account.primary},
+        {QStringLiteral("roleId"), static_cast<qint64>(account.roleId)},
+        {QStringLiteral("roleName"), QString::fromStdString(account.roleName)}};
+}
+
+QJsonObject roleJson(const GroupRoleInfo& info) {
+    return QJsonObject{
+        {QStringLiteral("groupId"), static_cast<qint64>(info.groupId)},
+        {QStringLiteral("roleId"), static_cast<qint64>(info.roleId)},
+        {QStringLiteral("name"), QString::fromStdString(info.name)},
+        {QStringLiteral("createdUs"), static_cast<qint64>(info.createdUs)}};
 }
 
 QJsonObject programTypeJson(const ProgramTypeInfo& info) {
@@ -112,10 +128,21 @@ QJsonObject programTypeJson(const ProgramTypeInfo& info) {
 
 class AdminWebServer final : public QTcpServer {
 public:
-    AdminWebServer(GroupAdminHandle admin, QString htmlPath, QObject* parent = nullptr)
+    struct Options {
+        QString htmlPath;
+        QString supervisorBin;
+        QString supervisorConfig;
+        QString logDir;
+        QString databaseDriver;
+        QString databasePath;
+        quint16 webPort = 0;
+        AccessConsoleMonitor* monitor = nullptr;
+    };
+
+    AdminWebServer(GroupAdminHandle admin, Options options, QObject* parent = nullptr)
         : QTcpServer(parent),
           admin_(std::move(admin)),
-          htmlPath_(std::move(htmlPath)) {}
+          options_(std::move(options)) {}
 
 protected:
     void incomingConnection(qintptr socketDescriptor) override {
@@ -311,6 +338,138 @@ private:
         sendError(state, status, message);
     }
 
+    static QStringList readTailLines(const QString& path, int maxLines) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            return {};
+        }
+        constexpr qint64 kMaxReadBytes = 4 * 1024 * 1024;
+        if (file.size() > kMaxReadBytes) {
+            file.seek(file.size() - kMaxReadBytes);
+        }
+        QStringList lines = QString::fromUtf8(file.readAll())
+                                .split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        if (lines.size() > maxLines) {
+            lines = lines.mid(lines.size() - maxLines);
+        }
+        return lines;
+    }
+
+    QJsonObject supervisorState() const {
+        QJsonObject empty{{QStringLiteral("available"), false}};
+        if (options_.supervisorBin.isEmpty() || options_.supervisorConfig.isEmpty()) {
+            return empty;
+        }
+        QProcess process;
+        process.setProgram(options_.supervisorBin);
+        process.setArguments({QStringLiteral("status"),
+                              QStringLiteral("--config"), options_.supervisorConfig});
+        process.start();
+        if (!process.waitForFinished(2500)) {
+            process.kill();
+            process.waitForFinished(500);
+            return empty;
+        }
+        const QByteArray output = process.readAllStandardOutput().trimmed();
+        QJsonParseError parseError;
+        const QJsonDocument doc = QJsonDocument::fromJson(output, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+            empty.insert(QStringLiteral("error"), QString::fromUtf8(output.left(200)));
+            return empty;
+        }
+        QJsonObject result = doc.object();
+        result.insert(QStringLiteral("available"), true);
+        return result;
+    }
+
+    QPair<std::string, std::string> sessionCredentials(const ConnectionPtr& state) const {
+        const QString token = sessionToken(state);
+        if (token.isEmpty()) {
+            return {};
+        }
+        std::lock_guard<std::mutex> lock(sessionsMutex_);
+        const auto it = sessions_.constFind(token);
+        if (it == sessions_.constEnd() ||
+            it->expiresMs <= QDateTime::currentMSecsSinceEpoch()) {
+            return {};
+        }
+        return {it->superAccount, it->superPassword};
+    }
+
+    QJsonObject processAction(const QString& action, const QString& name) const {
+        static const QStringList kAllowedActions = {
+            QStringLiteral("start"), QStringLiteral("shutdown"),
+            QStringLiteral("stop"), QStringLiteral("kill"),
+            QStringLiteral("restart")};
+        if (!kAllowedActions.contains(action)) {
+            return QJsonObject{{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("不支持的操作")}};
+        }
+        if (name.isEmpty() || name.size() > 96) {
+            return QJsonObject{{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("进程名无效")}};
+        }
+        for (const QChar ch : name) {
+            if (!ch.isLetterOrNumber() && ch != QLatin1Char('_') &&
+                ch != QLatin1Char('.') && ch != QLatin1Char('-')) {
+                return QJsonObject{{QStringLiteral("ok"), false},
+                                   {QStringLiteral("error"), QStringLiteral("进程名无效")}};
+            }
+        }
+        if (options_.supervisorBin.isEmpty()) {
+            return QJsonObject{{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("未配置守护进程")}};
+        }
+        QProcess process;
+        process.setProgram(options_.supervisorBin);
+        QStringList args{action, name};
+        if (!options_.supervisorConfig.isEmpty()) {
+            args << QStringLiteral("--config") << options_.supervisorConfig;
+        }
+        process.setArguments(args);
+        process.start();
+        if (!process.waitForFinished(4000)) {
+            process.kill();
+            process.waitForFinished(300);
+            return QJsonObject{{QStringLiteral("ok"), false},
+                               {QStringLiteral("error"), QStringLiteral("守护进程响应超时")}};
+        }
+        const QByteArray output = process.readAllStandardOutput().trimmed();
+        const QByteArray errorOutput = process.readAllStandardError().trimmed();
+        QJsonParseError parseError;
+        const QJsonDocument doc = QJsonDocument::fromJson(output, &parseError);
+        const bool ok = parseError.error == QJsonParseError::NoError &&
+                        doc.isObject() && doc.object().value(QStringLiteral("ok")).toBool();
+        QString message = QString::fromUtf8(errorOutput);
+        if (message.isEmpty() && doc.isObject()) {
+            message = doc.object().value(QStringLiteral("error")).toString();
+        }
+        if (message.isEmpty()) {
+            message = QString::fromUtf8(output);
+        }
+        return QJsonObject{{QStringLiteral("ok"), ok},
+                           {QStringLiteral("action"), action},
+                           {QStringLiteral("process"), name},
+                           {QStringLiteral("message"), message.left(300)}};
+    }
+
+    QJsonArray recentLogs(int limit) const {
+        QJsonArray logs;
+        const QStringList sources = {
+            QStringLiteral("access-server.out.log"),
+            QStringLiteral("access-server.err.log"),
+            QStringLiteral("access-server-web.out.log"),
+            QStringLiteral("access-server-web.err.log"),
+        };
+        for (const QString& name : sources) {
+            for (const QString& line : readTailLines(QDir(options_.logDir).filePath(name), limit)) {
+                logs.append(QJsonObject{{QStringLiteral("source"), name},
+                                        {QStringLiteral("line"), line.trimmed()}});
+            }
+        }
+        return logs;
+    }
+
     void handleRequest(const ConnectionPtr& state) {
         const QUrl url(state->target);
         const QString path = url.path();
@@ -357,6 +516,101 @@ private:
             return;
         }
 
+        if (method == QLatin1String("GET") && path == QLatin1String("/api/state")) {
+            std::vector<GroupInfo> groups;
+            const Result result = admin_.listGroups(&groups);
+            if (!result.ok()) {
+                sendResultError(state, result, 500);
+                return;
+            }
+            QJsonArray groupArray;
+            for (const auto& group : groups) {
+                groupArray.append(groupJson(group));
+            }
+            sendJson(state, QJsonObject{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("displayName"), QStringLiteral("接入服务器")},
+                {QStringLiteral("server"), QStringLiteral("接入服务器")},
+                {QStringLiteral("identity"), QStringLiteral("access-server")},
+                {QStringLiteral("webPort"), options_.webPort},
+                {QStringLiteral("databaseDriver"), options_.databaseDriver},
+                {QStringLiteral("databasePath"), options_.databasePath},
+                {QStringLiteral("groupCount"), static_cast<int>(groups.size())},
+                {QStringLiteral("groups"), groupArray},
+                {QStringLiteral("onlineClients"),
+                 options_.monitor ? options_.monitor->clientsJson()
+                                        .value(QStringLiteral("onlineCount")).toInt() : 0},
+                {QStringLiteral("supervisor"), supervisorState()},
+            });
+            return;
+        }
+        if (method == QLatin1String("GET") && path == QLatin1String("/api/logs")) {
+            bool limitOk = false;
+            int limit = query.queryItemValue(QStringLiteral("limit")).toInt(&limitOk);
+            if (!limitOk || limit <= 0) {
+                limit = 100;
+            }
+            if (limit > 500) {
+                limit = 500;
+            }
+            sendJson(state, QJsonObject{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("logDir"), options_.logDir},
+                {QStringLiteral("logs"), recentLogs(limit)},
+            });
+            return;
+        }
+        if (method == QLatin1String("GET") && path == QLatin1String("/api/clients")) {
+            sendJson(state, options_.monitor
+                                ? options_.monitor->clientsJson()
+                                : QJsonObject{{QStringLiteral("ok"), true},
+                                              {QStringLiteral("clients"), QJsonArray()},
+                                              {QStringLiteral("onlineCount"), 0}});
+            return;
+        }
+        if (method == QLatin1String("GET") && path == QLatin1String("/api/events")) {
+            bool limitOk = false;
+            int limit = query.queryItemValue(QStringLiteral("limit")).toInt(&limitOk);
+            if (!limitOk || limit <= 0) {
+                limit = 100;
+            }
+            if (limit > 500) {
+                limit = 500;
+            }
+            const QString kind = query.queryItemValue(QStringLiteral("kind"));
+            sendJson(state, options_.monitor
+                                ? options_.monitor->eventsJson(limit, kind.isEmpty()
+                                                                          ? QStringLiteral("all")
+                                                                          : kind)
+                                : QJsonObject{{QStringLiteral("ok"), true},
+                                              {QStringLiteral("events"), QJsonArray()},
+                                              {QStringLiteral("total"), 0}});
+            return;
+        }
+        if (method == QLatin1String("GET") && path == QLatin1String("/api/links")) {
+            const auto credentials = sessionCredentials(state);
+            sendJson(state, options_.monitor
+                                ? options_.monitor->linksJson(
+                                      state->headers.value(QStringLiteral("host")),
+                                      QString::fromStdString(credentials.first),
+                                      QString::fromStdString(credentials.second))
+                                : QJsonObject{{QStringLiteral("ok"), true},
+                                              {QStringLiteral("servers"), QJsonArray()}});
+            return;
+        }
+        if (method == QLatin1String("POST") && path == QLatin1String("/api/process/action")) {
+            QString error;
+            const QJsonObject body = parseBody(state, &error);
+            if (!error.isEmpty()) {
+                sendError(state, 400, error);
+                return;
+            }
+            const QJsonObject reply = processAction(
+                body.value(QStringLiteral("action")).toString(),
+                body.value(QStringLiteral("name")).toString());
+            sendJson(state, reply, reply.value(QStringLiteral("ok")).toBool() ? 200 : 400);
+            return;
+        }
         if (method == QLatin1String("GET") &&
             (path == QLatin1String("/") || path == QLatin1String("/index.html"))) {
             sendHtmlPage(state);
@@ -490,6 +744,91 @@ private:
             }
             const Result result = admin_.deleteAdministrator(
                 superAccount, superPassword, account.toStdString());
+            if (!result.ok()) {
+                sendResultError(state, result, 400);
+                return;
+            }
+            sendJson(state, QJsonObject{{QStringLiteral("ok"), true}});
+            return;
+        }
+        if (method == QLatin1String("GET") &&
+            path == QLatin1String("/api/roles")) {
+            const std::uint32_t groupId = static_cast<std::uint32_t>(
+                query.queryItemValue(QStringLiteral("groupId"), QUrl::FullyDecoded).toUInt());
+            std::string superAccount;
+            std::string superPassword;
+            if (!credentialsFor(state, &superAccount, &superPassword)) {
+                sendError(state, 401, QStringLiteral("请先登录"));
+                return;
+            }
+            std::vector<GroupRoleInfo> roles;
+            const Result result = admin_.listRoles(
+                superAccount, superPassword, groupId, &roles);
+            if (!result.ok()) {
+                sendResultError(state, result, 400);
+                return;
+            }
+            QJsonArray items;
+            for (const auto& role : roles) {
+                items.append(roleJson(role));
+            }
+            sendJson(state, QJsonObject{{QStringLiteral("ok"), true},
+                                        {QStringLiteral("roles"), items}});
+            return;
+        }
+        if (method == QLatin1String("POST") &&
+            path == QLatin1String("/api/roles")) {
+            QString error;
+            const QJsonObject body = parseBody(state, &error);
+            if (!error.isEmpty()) {
+                sendError(state, 400, error);
+                return;
+            }
+            const int requestedGroupId = body.value(QStringLiteral("groupId")).toInt();
+            const int requestedRoleId = body.value(QStringLiteral("roleId")).toInt();
+            const QString name = body.value(QStringLiteral("name")).toString().trimmed();
+            if (requestedGroupId <= 0 || requestedRoleId <= 0 || name.isEmpty()) {
+                sendError(state, 400, QStringLiteral("分组、角色 ID 和角色名称不能为空"));
+                return;
+            }
+            std::string superAccount;
+            std::string superPassword;
+            if (!credentialsFor(state, &superAccount, &superPassword)) {
+                sendError(state, 401, QStringLiteral("请先登录"));
+                return;
+            }
+            GroupRoleInfo created;
+            const Result result = admin_.createRole(
+                superAccount, superPassword,
+                static_cast<std::uint32_t>(requestedGroupId),
+                static_cast<std::uint32_t>(requestedRoleId),
+                name.toStdString(), &created);
+            if (!result.ok()) {
+                sendResultError(state, result, 400);
+                return;
+            }
+            sendJson(state, QJsonObject{{QStringLiteral("ok"), true},
+                                        {QStringLiteral("role"), roleJson(created)}});
+            return;
+        }
+        if (method == QLatin1String("DELETE") &&
+            path == QLatin1String("/api/roles")) {
+            const std::uint32_t groupId = static_cast<std::uint32_t>(
+                query.queryItemValue(QStringLiteral("groupId"), QUrl::FullyDecoded).toUInt());
+            const std::uint32_t roleId = static_cast<std::uint32_t>(
+                query.queryItemValue(QStringLiteral("roleId"), QUrl::FullyDecoded).toUInt());
+            if (groupId == 0 || roleId == 0) {
+                sendError(state, 400, QStringLiteral("缺少 groupId 或 roleId 参数"));
+                return;
+            }
+            std::string superAccount;
+            std::string superPassword;
+            if (!credentialsFor(state, &superAccount, &superPassword)) {
+                sendError(state, 401, QStringLiteral("请先登录"));
+                return;
+            }
+            const Result result = admin_.deleteRole(
+                superAccount, superPassword, groupId, roleId);
             if (!result.ok()) {
                 sendResultError(state, result, 400);
                 return;
@@ -637,6 +976,10 @@ private:
                     ? static_cast<std::uint32_t>(requestedProgramTypeId)
                     : 0;
             const bool primary = body.value(QStringLiteral("primary")).toBool(false);
+            const int requestedRoleId = body.value(QStringLiteral("roleId")).toInt();
+            const std::uint32_t roleId = requestedRoleId > 0
+                                             ? static_cast<std::uint32_t>(requestedRoleId)
+                                             : 0;
             if (account.isEmpty() || guid.isEmpty() || password.isEmpty() || groupId == 0) {
                 sendError(state, 400, QStringLiteral("账号、guid、密码和所属分组不能为空"));
                 return;
@@ -651,7 +994,7 @@ private:
             const Result result = admin_.createClientAccount(
                 superAccount, superPassword, account.toStdString(), guid.toStdString(),
                 groupId, password.toStdString(), displayName.toStdString(), &created,
-                programTypeId, primary);
+                programTypeId, primary, roleId);
             if (!result.ok()) {
                 sendResultError(state, result, 400, {password});
                 return;
@@ -721,12 +1064,12 @@ document.getElementById('form').addEventListener('submit',function(ev){
     }
 
     void sendHtmlPage(const ConnectionPtr& state) const {
-        QFile file(htmlPath_);
+        QFile file(options_.htmlPath);
         QByteArray html;
         if (!file.open(QIODevice::ReadOnly) || (html = file.readAll()).isEmpty()) {
             html = "<!doctype html><meta charset=\"utf-8\"><title>SharePanel</title>"
                    "<h1>管理页面不存在</h1><p>Expected file: " +
-                   htmlPath_.toUtf8() + "</p>";
+                   options_.htmlPath.toUtf8() + "</p>";
         }
         sendBytes(state, 200, QStringLiteral("text/html; charset=utf-8"), html);
     }
@@ -778,7 +1121,7 @@ document.getElementById('form').addEventListener('submit',function(ev){
     }
 
     GroupAdminHandle admin_;
-    QString htmlPath_;
+    Options options_;
     QHash<QTcpSocket*, ConnectionPtr> connections_;
     mutable QHash<QString, Session> sessions_;
     mutable std::mutex sessionsMutex_;
@@ -838,6 +1181,31 @@ int main(int argc, char** argv) {
         QStringLiteral("html"), QStringLiteral("Console HTML path"), QStringLiteral("path"),
         envString("SHAREPANEL_ADMIN_HTML",
                   QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("admin_console.html"))));
+    const QString defaultSupervisorBin =
+        QFileInfo::exists(QStringLiteral("/home/xong/SHarePanelSupervisor/build-linux/sharepanel-supervisor"))
+            ? QStringLiteral("/home/xong/SHarePanelSupervisor/build-linux/sharepanel-supervisor")
+            : QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("sharepanel-supervisor"));
+    const QString defaultSupervisorConfig =
+        QFileInfo::exists(QStringLiteral("/home/xong/SHarePanelSupervisor/config/sharepanel-supervisor.json"))
+            ? QStringLiteral("/home/xong/SHarePanelSupervisor/config/sharepanel-supervisor.json")
+            : QDir(QDir::homePath()).filePath(QStringLiteral("logs/supervisor/config.json"));
+    const QCommandLineOption supervisorBinOption(
+        QStringLiteral("supervisor-bin"), QStringLiteral("Supervisor executable path"),
+        QStringLiteral("path"), envString("SHAREPANEL_SUPERVISOR_BIN", defaultSupervisorBin));
+    const QCommandLineOption supervisorConfigOption(
+        QStringLiteral("supervisor-config"), QStringLiteral("Supervisor config path"),
+        QStringLiteral("path"), envString("SHAREPANEL_SUPERVISOR_CONFIG", defaultSupervisorConfig));
+    const QCommandLineOption logDirOption(
+        QStringLiteral("log-dir"), QStringLiteral("Supervisor log directory"),
+        QStringLiteral("path"),
+        envString("SHAREPANEL_SUPERVISOR_LOG_DIR",
+                  QDir(QDir::homePath()).filePath(QStringLiteral("logs/supervisor"))));
+    const QCommandLineOption linksOption(
+        QStringLiteral("links"), QStringLiteral("Server links JSON override path"),
+        QStringLiteral("path"), envString("SHAREPANEL_ACCESS_LINKS", QString()));
+    const QCommandLineOption linkHostOption(
+        QStringLiteral("link-host"), QStringLiteral("Host used in generated server links"),
+        QStringLiteral("host"), envString("SHAREPANEL_ACCESS_LINK_HOST", QString()));
     parser.addOption(dbOption);
     parser.addOption(dbDriverOption);
     parser.addOption(pgHostOption);
@@ -850,6 +1218,11 @@ int main(int argc, char** argv) {
     parser.addOption(hostOption);
     parser.addOption(portOption);
     parser.addOption(htmlOption);
+    parser.addOption(supervisorBinOption);
+    parser.addOption(supervisorConfigOption);
+    parser.addOption(logDirOption);
+    parser.addOption(linksOption);
+    parser.addOption(linkHostOption);
     parser.process(app);
 
     const QString databasePath = parser.value(dbOption);
@@ -895,13 +1268,40 @@ int main(int argc, char** argv) {
     }
 
     GroupAdminHandle admin;
-    sdk::Result result = SharePanelSdk::openGroupDatabase(groupOptions, &admin);
+    sdk::Result result = SharePanelServerSdk::openGroupDatabase(groupOptions, &admin);
     if (!result.ok()) {
         std::cerr << "open group database failed: " << result.message << std::endl;
         return 2;
     }
 
-    AdminWebServer server(admin, htmlPath);
+    AdminWebServer::Options webOptions;
+    webOptions.htmlPath = htmlPath;
+    webOptions.supervisorBin = parser.value(supervisorBinOption);
+    webOptions.supervisorConfig = parser.value(supervisorConfigOption);
+    webOptions.logDir = parser.value(logDirOption);
+    webOptions.databaseDriver = groupOptions.databaseDriver.c_str();
+    webOptions.databasePath =
+        (webOptions.databaseDriver == QLatin1String("postgres") ||
+         webOptions.databaseDriver == QLatin1String("postgresql") ||
+         webOptions.databaseDriver == QLatin1String("pgsql") ||
+         webOptions.databaseDriver == QLatin1String("psql") ||
+         webOptions.databaseDriver == QLatin1String("qpsql"))
+            ? QStringLiteral("%1:%2/%3").arg(pg.host.c_str())
+                  .arg(pg.port).arg(pg.databaseName.c_str())
+            : databasePath;
+    webOptions.webPort = port;
+
+    AccessConsoleMonitor::Options monitorOptions;
+    monitorOptions.logDir = webOptions.logDir;
+    monitorOptions.linksPath = parser.value(linksOption);
+    monitorOptions.supervisorBin = webOptions.supervisorBin;
+    monitorOptions.supervisorConfig = webOptions.supervisorConfig;
+    monitorOptions.linkHost = parser.value(linkHostOption);
+    AccessConsoleMonitor monitor(admin, monitorOptions);
+    monitor.start();
+    webOptions.monitor = &monitor;
+
+    AdminWebServer server(admin, webOptions);
     if (!server.listen(QHostAddress(host), port)) {
         std::cerr << "start admin web server failed" << std::endl;
         return 3;
@@ -926,5 +1326,6 @@ int main(int argc, char** argv) {
     }
     std::cout << std::endl;
 
+    sc::supervisor::SupervisorControl::attach(app);
     return app.exec();
 }

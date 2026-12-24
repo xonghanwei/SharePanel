@@ -612,17 +612,19 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                     p_code, _, _ = self.http_json(port, "/", cookie=ck)
                     s_code, s_body, _ = self.http_json(port, "/api/state", cookie=ck)
                     l_code, l_body, _ = self.http_json(port, "/api/logs?limit=3", cookie=ck)
-                    json.loads(s_body)
+                    s_json = json.loads(s_body)
                     json.loads(l_body)
-                    if p_code == 200 and s_code == 200 and l_code == 200:
+                    if (p_code == 200 and s_code == 200 and l_code == 200 and
+                            s_json.get("displayName") == name):
                         ok_list.append(name)
                     else:
-                        bad.append((name, p_code, s_code, l_code))
+                        bad.append((name, p_code, s_code, l_code,
+                                    s_json.get("displayName")))
                 except Exception as exc:  # noqa: BLE001
                     bad.append((name, type(exc).__name__, str(exc)[:80]))
             return (not bad and len(ok_list) == 6,
-                    "6/6 Web+/api/state+/api/logs OK" if not bad else bad)
-        self.check("CM-09", "CM", "六台服务器 Web 状态与日志接口齐全", cm_web_state_logs)
+                    "6/6 Web+/api/state+/api/logs+displayName OK" if not bad else bad)
+        self.check("CM-09", "CM", "六台服务器 Web 状态与中文名称齐全", cm_web_state_logs)
 
         def cm_supervisor_web():
             code, body, _ = self.http_json(19620, "/api/state")
@@ -632,14 +634,20 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
             procs = {p["name"]: p for p in data.get("processes", [])}
             missing = [n for n in MANAGED_SERVERS if procs.get(n, {}).get("state") != "running"]
             ui_capable = [n for n, p in procs.items() if p.get("uiCapable")]
+            named = [p.get("displayName") for p in procs.values() if p.get("displayName")]
             ok = (code == 200 and data.get("ok") is True and
+                  data.get("displayName") == "守护进程" and
                   data.get("processCount", 0) >= 10 and
                   data.get("runningCount") == data.get("processCount") and
                   not missing and len(ui_capable) >= 2 and
+                  len(named) == len(procs) and
                   lcode == 200 and json.loads(lbody).get("ok") is True and
-                  page_code == 200 and "/api/ui/visibility" in page_body)
+                  page_code == 200 and "/api/ui/visibility" in page_body and
+                  "<th>中文名称</th>" in page_body)
             return ok, {"processCount": data.get("processCount"),
                         "runningCount": data.get("runningCount"),
+                        "displayName": data.get("displayName"),
+                        "namedProcesses": len(named),
                         "uiCapable": ui_capable, "web": data.get("web")}
         self.check("CM-10", "CM", "守护进程 Web 状态与日志接口", cm_supervisor_web)
 

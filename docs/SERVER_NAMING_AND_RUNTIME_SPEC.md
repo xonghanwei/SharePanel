@@ -76,3 +76,27 @@ Web 接口：196xx+1 或 18xxx/tcp，必须提供 /api/state、/api/logs 与页�
 | 分组服务器 | 分组通讯转接服务器 |
 | 表演 / LightShowServer | 表演服务器 |
 | 文件服务器 | 文件服务器 |
+
+## 7. 中文名称登记与展示
+
+所有服务器（含守护进程及其托管的 Web/UI、播放器进程）均须在守护进程配置中填写 `displayName`（中文名称），并按第 1 节正式名称保持一致；控制指令与进程标识仍使用英文 `name`。
+
+| 守护进程 `name` | `displayName`（中文名称） | 归类 |
+|---|---|---|
+| `sharepanel-supervisor` | 守护进程 | 进程管理 |
+| `access-server` | 接入服务器 | 入口服务器 |
+| `access-server-web` | 接入服务器 Web 控制台 | 接入服务器 Web |
+| `access-server-ui` | 接入服务器聚合监控界面 | 接入服务器桌面 UI |
+| `gateway-management-server` | 网关管理服务器 | 功能服务器 |
+| `av-management-server` | 音视频管理服务器 | 功能服务器 |
+| `av-management-ui` | 音视频管理服务器桌面界面 | 配套桌面 UI |
+| `packet-relay-server` | 分组通讯转接服务器 | 功能服务器 |
+| `show-server` | 表演服务器 | 功能服务器 |
+| `file-server` | 文件服务器 | 功能服务器 |
+| `player-primary` | 主播播放器 | 播放器终端 |
+| `player-replica-1` | 分播播放器 | 播放器终端 |
+
+统一契约：
+- 守护进程 Web `19620` 与任务托盘 UI 的进程表展示「中文名称 / 进程名 / 在线状态 / 状态 / 健康 / PID / 启动时间·运行时长 / 重启 / 退出码 / 探针与自启动 / 命令 / 操作」。
+- 守护进程 `/api/state` 顶层含 `displayName="守护进程"`，`processes[]` 每项含 `displayName`、`startedAtMs`、`pid`、`state`、`health`。
+- 六台服务器的 `/api/state` 均含 `displayName`，与上表正式名称一致（回归用例 `CM-09`、`CM-10` 强制校验）。

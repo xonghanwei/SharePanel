@@ -529,6 +529,7 @@ private:
             }
             sendJson(state, QJsonObject{
                 {QStringLiteral("ok"), true},
+                {QStringLiteral("displayName"), QStringLiteral("接入服务器")},
                 {QStringLiteral("server"), QStringLiteral("接入服务器")},
                 {QStringLiteral("identity"), QStringLiteral("access-server")},
                 {QStringLiteral("webPort"), options_.webPort},

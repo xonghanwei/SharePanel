@@ -117,7 +117,7 @@ SHAREPANEL_SUPERVISOR_TOKEN=<random hex token>
 
 - `POST /api/ui/visibility`：`{"visible":false}` 全局操作；`{"name":"av-management-ui","visible":false}` 单进程操作；进程名与参数白名单校验。
 - Web 与任务托盘 UI 顶部增加「显示所有 UI」「隐藏所有 UI」，进程表增加每进程「显示 UI」「隐藏 UI」与 UI 显隐徽标、汇总卡片「UI 可见 X / Y」。
-- 进程表统一展示：进程名、在线状态（在线/离线/异常）、状态、健康、PID、启动时间/运行时长（来自 `startedAtMs`）、重启次数、退出码、探针/自启动与退出指令通道、命令、操作；Web 每 2 秒自动刷新，托盘 UI 同步列结构。
+- 进程表统一展示：中文名称（配置 `displayName`，按 `SERVER_NAMING_AND_RUNTIME_SPEC.md` 第 7 节登记）、进程名、在线状态（在线/离线/异常）、状态、健康、PID、启动时间/运行时长（来自 `startedAtMs`）、重启次数、退出码、探针/自启动与退出指令通道、命令、操作；Web 每 2 秒自动刷新，托盘 UI 同步列结构。
 - 公共组件 `SupervisorControl::attach(app, onShutdown, onUiVisibility, uiCapable)` 已在 `player-management-ui`、`group-management-ui`、`sharepanel-admin-ui` 中接入，收到指令后调用 `setVisible(visible)` 并回 `ui.visibility.ack`。
 
 ## 6. 验证结果

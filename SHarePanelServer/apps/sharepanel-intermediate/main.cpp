@@ -95,6 +95,7 @@ private:
             (path == QLatin1String("/api/state") ||
              path == QLatin1String("/api/status"))) {
             QJsonObject state = unit_.status();
+            state.insert(QStringLiteral("displayName"), QStringLiteral("网关管理服务器"));
             state.insert(QStringLiteral("webPort"), port());
             return Response{200, "OK", "application/json; charset=utf-8",
                             QJsonDocument(state).toJson(QJsonDocument::Compact)};
