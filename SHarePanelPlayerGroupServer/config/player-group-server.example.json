@@ -1,0 +1,17 @@
+{
+  "groupId": 1002,
+  "groupIdBase": 1000,
+  "clientPort": 19122,
+  "controlPort": 19201,
+  "expectedPlayers": 0,
+  "dispatchToken": "player-gs-token",
+  "db": "D:/CodeBudd/SHarePanelPlayerGroupServer/build/e2e/test_groups.sqlite3",
+  "dataRoot": "D:/CodeBudd/SHarePanelPlayerGroupServer/build/e2e/data",
+  "centerHost": "127.0.0.1",
+  "centerPort": 19562,
+  "account": "player-gs-mgmt",
+  "password": "player-gs-secret",
+  "guid": "guid-player-gs-mgmt",
+  "centerClientHost": "127.0.0.1",
+  "watchdogTimeoutMs": 30000
+}

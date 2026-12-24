@@ -1,0 +1,9 @@
+{
+  "centerHost": "127.0.0.1",
+  "centerPort": 19562,
+  "account": "player-primary",
+  "password": "player-primary-secret",
+  "guid": "guid-primary-player",
+  "name": "guid-primary-player",
+  "groupIdBase": 1000
+}

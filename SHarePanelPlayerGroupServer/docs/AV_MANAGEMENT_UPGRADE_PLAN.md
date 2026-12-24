@@ -1,0 +1,102 @@
+# 播放器分组服务器：音视频管理文件面与监控电视墙升级方案
+
+> 版本：v1.0（2026-12-23）
+> 用户确认口径：
+> 1. 目标工程为 `SHarePanelPlayerGroupServer / sharepanel-player-group-server`（所有主播与分播均连接到本服务器）。
+> 2. 文件推送/拉取采用内嵌 `SharePanelClientSdk::FileTransferService`。
+> 3. 电视墙视频来源采用**主播端上报真实视频帧**。
+> 4. 服务端专门文件夹 + 房间隔离，每个房间一个文件夹，下设 `音频 / 视频 / 灯光` 三个子文件夹。
+> 5. 服务本地创建一个分播副本。
+
+---
+
+## 1. 目录与房间隔离
+
+```text
+<dataRoot>/media/
+  room-1-1002/                 # roomId=1, groupId=1002
+    音频/
+    视频/
+    灯光/
+    incoming/
+  room-2-1003/                 # roomId=2, groupId=1003
+    音频/
+    视频/
+    灯光/
+    incoming/
+```
+
+- 由 `RoomManager::start()` 按房间自动创建；`FileTransferService` 的 `localRoot` 严格限定在本房间目录内。
+- `file.command` 强制校验 `category ∈ {音频,视频,灯光}`，路径拒绝 `..`、绝对路径与越界符号；跨房间/跨类别文件不可互访。
+- 在线播放器与房间通过 `statusMonitor_` 的 `guid ↔ clientId` 映射绑定，文件帧走既有成员面 `groupServer_.sendTo(clientId, frame)`，不另开端口。
+
+## 2. 步骤 13：内嵌文件推送/拉取
+
+| 项 | 设计 |
+|---|---|
+| 服务端 | `RoomManager` 内嵌 `sc::filetransfer::FileTransferService`，`sendHandler` 按 `peerGuid → clientId` 单播；`isFileTransferMessage()` 在 `handleBusinessPayload` 最前分流 |
+| 播放器端 | `PlayerEndpoint` 内嵌 `FileTransferService`，`sendHandler` 走 `session_->sendBytes()`；`onData` 最前分流文件帧 |
+| 控制口 | `file.command`：`push` / `pull` / `list` / `list-local` / `mkdir` / `delete`，返回 `file.command.resp` |
+| 测试 | 单元测试目录隔离与路径校验；实启 1 主 + 2 分播 push/pull 并做 SHA256 校验；跨房间拒绝 |
+
+## 3. 步骤 14：主播真实视频帧上报 + 分播副本
+
+| 项 | 设计 |
+|---|---|
+| 主播帧源 | `IPlaybackFrameSource` + `ScreenCaptureFrameSource`（Windows GDI / Linux X11 / Qt `QScreen::grabWindow`），无显示环境自动降级 `StatusCardFrameSource`；`--preview [screen|status-card|none]`、`--preview-fps`、`--preview-width/height` |
+| 帧协议 | JPEG 编码后分片 ≤ 64KB，`player.frame.offer{frameId,width,height,size,sha256,guid,groupId,roomId}` + `player.frame.chunk{frameId,index,total,data}` 经 `BusinessPayload(Json)` 上报 |
+| 房间中继 | `FrameRelay` 按 `frameId` 重组并缓存每播放器最新一帧（LRU），供电视墙 HTTP `/api/frame` 与 WebSocket 推送 |
+| 本地分播副本 | `LocalReplicaSupervisor` 按房间启动一个本地 `sharepanel-player` 分播副本（独立配置与日志），随房间启停并自动拉起，使用 `--preview screen` 为服务器本地提供同步画面 |
+
+## 4. 步骤 15：监控电视墙 Web 控制台
+
+- `MonitorWeb`（HTTP + WebSocket，`--monitor-web-port` 默认 `19610`）：
+  - `/` 电视墙网格布局：逐房间列出在线主播，每格显示实时视频帧 `<img>` + 工作状态（播放/暂停/素材/时间码/epoch/controlRev/applied/rejected/告警）。
+  - `/api/rooms`、`/api/players`、`/api/frame?groupId=&guid=`、`/api/files?roomId=&category=`、`/api/file-command`（文件推送/拉取/列表）。
+  - `/ws/monitor` 1s 推送 `player.status.view` 与新帧通知。
+- 沿用现有 Web 安全约束：仅本机/管理网段访问，路径不越界，接收文件无执行权限。
+
+## 5. 回归与验收
+
+- 单元测试 + 15/15 CTest + 42/42 全模块回归 + 7/7 多房间隔离回归 + 14/14 音视频管理实启 E2E。
+- 新增 FM-01~FM-07（文件推拉与房间隔离）、FV-01~FV-04（真实帧上报与电视墙）、LR-01~LR-03（本地分播副本）用例并保存到 `docs/SERVER_REGRESSION_MATRIX.md`。
+
+---
+
+## 6. 实施记录（步骤 13–15 完成）
+
+### 6.1 关键实现文件
+
+| 文件 | 作用 |
+|---|---|
+| `src/control/RoomMediaLayout.h/.cpp` | 房间目录 `room-<roomId>-<groupId>/{音频,视频,灯光,incoming}` 创建、类别归一化、路径穿越拒绝 |
+| `src/control/RoomFileBridge.h/.cpp` | 隔离客户端 SDK 与服务端 SDK 的 `sc::sdk` 头文件重定义，内嵌 `FileTransferService` |
+| `src/control/RoomManager.h/.cpp` | 每房间文件面、文件帧分流、`file.command` 控制口、真实帧中继接入、本地分播副本监管接入；异步组回执只回发给发起命令的连接 |
+| `src/control/PlayerFrameModel.h/.cpp` | `player.frame.offer` / `player.frame.chunk` JSON 编解码（≤32KB 分片） |
+| `src/control/FrameRelay.h/.cpp` | 按 `frameId` 重组、SHA256 校验、每播放器最新帧缓存与元数据 |
+| `src/control/MonitorWeb.h/.cpp` | HTTP + WebSocket 监控电视墙（`/`、`/api/rooms`、`/api/players`、`/api/frame`、`/api/frames`、`/api/files`、`/api/file-command`、`/ws/monitor`），仅允许本机/私网访问 |
+| `src/control/LocalReplicaSupervisor.h/.cpp` | 每房间启动并监管一个本地 `sharepanel-player` 分播副本，独立配置/日志与自动拉起 |
+| `src/player/PlayerEndpoint.h/.cpp` | 播放器端内嵌 `FileTransferService`，文件帧优先分流 |
+| `src/player/PlaybackFrameSource.h/.cpp` | 主播端真实画面采集（Windows GDI 抓屏 / 无显示环境降级状态卡）+ JPEG 分片上报；纯 `QImage` 像素渲染，无 `QGuiApplication` 依赖 |
+| `tests/unit/control/av_management_tests.cpp` | 目录隔离、路径穿越、帧编解码与重组单元测试 |
+| `tests/e2e/av_management_e2e.py` | 14 项实启 E2E（FM/FV/LR） |
+
+### 6.2 运行参数与配置
+
+- 房间服务器新增：`--monitor-web-port`（默认 `19610`，`0` 禁用）、`--monitor-web-ws-port`（默认 HTTP+1）、`--local-replica*`、`localReplica` 房间配置对象。
+- 播放器新增：`--media-root`、`--no-file-transfer`、`--preview [screen|status-card|none]`、`--preview-fps`、`--preview-width/height`、`--preview-all-players`。
+- 控制口 `file.command`：`push / pull / list / list-local / mkdir / delete`，参数 `category ∈ {音频,视频,灯光}`、`path`、`targetGuid`、`requestId`。
+- 生产电视墙访问：`http://192.168.1.13:19610/`，WebSocket `ws://192.168.1.13:19611/ws/monitor`。
+
+### 6.3 验收结果
+
+| 环境 | 测试 | 结果 |
+|---|---|---|
+| Windows 本机 | CTest | 15/15 PASS |
+| Windows 本机 | `av_management_e2e.py` | 14/14 PASS，报告 `docs/AV_MANAGEMENT_E2E_RESULTS.md` |
+| 192.168.1.13 Linux | CTest | 15/15 PASS |
+| 192.168.1.13 Linux | `multiroom_e2e.py` | 7/7 PASS |
+| 192.168.1.13 Linux | `av_management_e2e.py` | 14/14 PASS，报告 `docs/AV_MANAGEMENT_E2E_RESULTS_LINUX.md` |
+| 192.168.1.13 Linux | `server_full_regression.py` | 42/42 PASS，报告 `docs/SERVER_REGRESSION_RESULTS_AV_UPGRADE.md` |
+
+生产 `sharepanel-player-group-server` 已重启加载新二进制，电视墙 19610/19611 监听正常，1 主 + 2 分播已恢复在线。

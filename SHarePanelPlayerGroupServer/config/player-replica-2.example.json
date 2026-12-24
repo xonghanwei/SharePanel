@@ -1,0 +1,9 @@
+{
+  "centerHost": "127.0.0.1",
+  "centerPort": 19562,
+  "account": "player-replica-2",
+  "password": "player-replica-2-secret",
+  "guid": "guid-replica-2",
+  "name": "guid-replica-2",
+  "groupIdBase": 1000
+}
