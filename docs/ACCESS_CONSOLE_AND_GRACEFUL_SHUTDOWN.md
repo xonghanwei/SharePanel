@@ -4,6 +4,7 @@
 
 1. **接入服务器聚合控制台**：把当前全部在线接入客户端、客户端/服务器上下线记录、各服务器 Web/UI 入口统一呈现在一个 Web 页面和一个桌面 UI 中，避免记忆大量端口；桌面 UI 同时提供其他服务器桌面 UI 的启动入口。
 2. **守护进程优雅退出通讯接口**：除 `kill` 外，约定本机带 token 的通讯协议，由守护进程向被托管服务器发送 `shutdown` 指令，服务器收到后自行完成收尾并退出；`kill` 通道保留作为兜底。
+3. **守护进程 UI 显隐控制指令**：复用同一控制通道下发 `ui.visibility`，由守护进程管理页面/任务托盘 UI 统一显示或隐藏各服务器桌面 UI（支持全局与单进程），并接收 `ui.visibility.ack` 回执。
 
 ## 2. 接入服务器聚合 Web
 
@@ -59,10 +60,10 @@ SHAREPANEL_SUPERVISOR_PROCESS=<process name>
 SHAREPANEL_SUPERVISOR_TOKEN=<random hex token>
 ```
 
-子进程连接 `127.0.0.1:<port>` 并注册：
+子进程连接 `127.0.0.1:<port>` 并注册（支持桌面 UI 子进程与服务器进程同时注册同一 `<process>/<token>`）：
 
 ```json
-{"kind":"register","process":"<name>","token":"<token>"}
+{"kind":"register","process":"<name>","token":"<token>","uiCapable":true}
 ```
 
 守护进程回复 `{"kind":"registered","process":"<name>"}`。要求退出时发送：
@@ -71,7 +72,7 @@ SHAREPANEL_SUPERVISOR_TOKEN=<random hex token>
 {"kind":"shutdown","process":"<name>","reason":"<text>","token":"<token>"}
 ```
 
-子进程回复 `{"kind":"shutdown.ack","process":"<name>"}` 并自行退出；超时或未注册时回退 `terminate -> kill`，`kill` 通道保留。仅允许 `QHostAddress::LocalHost` 连接，注册严格校验 `process` 与 `token`。
+子进程回复 `{"kind":"shutdown.ack","process":"<name>","token":"<token>"}` 并自行退出；超时或未注册时回退 `terminate -> kill`，`kill` 通道保留。仅允许 `QHostAddress::LocalHost` 连接，注册与所有入站指令均严格校验 `process` 与 `token`。
 
 ### 4.2 实现文件
 
@@ -97,24 +98,45 @@ SHAREPANEL_SUPERVISOR_TOKEN=<random hex token>
 | 表演服务器 | `SHarePanelLightShowServer/app/main.cpp` | `app.quit()`（触发 `aboutToQuit` 自动保存项目） |
 | 分组通讯转接服务器 | `SHarePanelGroupServer/apps/sharepanel-group-server/main.cpp` | `shutdown()`（停止 Web/分组/子进程） |
 | 文件服务器 | `SHarePanelFileServer/fileserver/src/main.cpp` | `g_stopRequested = 1`（排空传输任务） |
+| 接入服务器桌面 UI | `SHarePanelServer/apps/sharepanel-admin-ui/main.cpp` | 响应 UI 显隐 `window.setVisible(visible)`（`uiCapable=true`） |
 
-## 5. 验证结果
+## 5. 守护进程 UI 显隐控制指令
+
+### 5.1 协议与状态
+
+`ProcessControlChannel` 由单 socket 扩展为多连接广播，允许同一进程的服务器主体与独立桌面 UI 子进程同时 attach 同一 channel；`register` 增加 `uiCapable` 字段，`/api/state` 每进程增加 `uiCapable / uiVisible / uiApplied`。
+
+```json
+{"kind":"ui.visibility","process":"<name>","token":"<token>","visible":false}
+{"kind":"ui.visibility.ack","process":"<name>","token":"<token>","visible":false,"applied":true}
+```
+
+`ProcessSupervisor::setUiVisible(bool)` 保持 `desiredUiVisible_`，当连接尚未注册时先记录期望状态，注册信号触发后自动补发（进程重启后仍保持隐藏/显示状态）。`SupervisorManager` 提供 `setAllUiVisible(bool)` / `setUiVisible(name, visible)`，`ControlServer` 提供 `ui-show [name]` / `ui-hide [name]`。
+
+### 5.2 Web / 托盘 UI 入口
+
+- `POST /api/ui/visibility`：`{"visible":false}` 全局操作；`{"name":"av-management-ui","visible":false}` 单进程操作；进程名与参数白名单校验。
+- Web 与任务托盘 UI 顶部增加「显示所有 UI」「隐藏所有 UI」，进程表增加每进程「显示 UI」「隐藏 UI」与 UI 显隐徽标、汇总卡片「UI 可见 X / Y」。
+- 公共组件 `SupervisorControl::attach(app, onShutdown, onUiVisibility, uiCapable)` 已在 `player-management-ui`、`group-management-ui`、`sharepanel-admin-ui` 中接入，收到指令后调用 `setVisible(visible)` 并回 `ui.visibility.ack`。
+
+## 6. 验证结果
 
 | 场景 | 结果 |
 |---|---|
-| Windows 守护进程 Web/UI E2E（SW-01~SW-10） | 10/10 PASS |
-| Linux 守护进程 Web/UI E2E（SW-01~SW-10） | 10/10 PASS |
-| 接入服务器聚合监控 E2E（AC-01~AC-06，Windows → 生产 18080） | 13/13 PASS（140 条真实上下线事件、5 在线客户端、7 服务器入口） |
+| Windows 守护进程 Web/UI E2E（SW-01~SW-12） | 12/12 PASS |
+| Linux 守护进程 Web/UI E2E（SW-01~SW-12） | 12/12 PASS |
+| 接入服务器聚合监控 E2E（AC-01~AC-07，Windows → 生产 18080） | 13/13 PASS（真实上下线事件、在线客户端、7 服务器入口） |
 | 接入服务器聚合监控 E2E（Linux 本机 18080） | 13/13 PASS |
 | 桌面 UI 自检（Windows / Linux） | `UI_READY ...` 均 PASS |
 | 生产真实进程优雅退出（`access-server-web`） | `shutdown_command` → `exitCode=0 status=normal`，随后 `start` 恢复 HTTP 200 |
-| 生产 10 个托管进程退出通道 | 10/10 `shutdownCapable=true`、`controlChannel=registered` |
+| 生产 11 个托管进程退出通道 | 11/11 `shutdownCapable=true`、`controlChannel=registered` |
+| 生产 UI 显隐指令（全局隐藏/显示） | `commandCount=11`，3 个 `uiCapable` 进程 `uiVisible=false/true, uiApplied=true`；X11 窗口数 5 → 2 → 5 |
 | 生产全模块回归 `server_full_regression.py` | 44/44 PASS |
 | Linux 音视频管理 E2E | 24/24 PASS |
 
-## 6. 生产部署要点
+## 7. 生产部署要点
 
-- 守护进程 Web 监听 `19620`；接入服务器 Web `18080` 与桌面 UI 均纳入守护进程托管。
+- 守护进程 Web 监听 `19620`；接入服务器 Web `18080`、接入服务器桌面 UI `access-server-ui` 与音视频管理 UI `av-management-ui` 均纳入守护进程托管，共 11 个进程。
 - systemd 单元 `/etc/systemd/system/sharepanel-supervisor.service` 增加 `TimeoutStopSec=25`，配合自管道 SIGTERM 处理，重启不再卡在 90 秒。
 - 表演服务器可执行文件路径 `/home/xong/SHarePanelLightShowServer/bin/linux-x86-64/lightshow-server` 需以原子 `cp + mv` 方式更新（运行中不可直接覆盖）。
-- 全部聚合 API 要求超级管理员会话；进程名与动作白名单校验防止任意命令执行。
+- 全部聚合 API 要求超级管理员会话；进程名与动作白名单校验防止任意命令执行；守护进程控制通道仅允许本机连接并校验随机 token。

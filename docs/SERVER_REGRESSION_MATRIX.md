@@ -105,7 +105,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
 | CM-01 | 接入服务器监听 | `sharepanel-node` 运行 | 探测 `19600` | 可连接 | ✅ |
-| CM-02 | 守护进程统一托管全部服务器 | `sharepanel-supervisor.service` active | `systemctl is-active sharepanel-supervisor` + `sharepanel-supervisor status` | 8 个托管服务器进程均 `running` 且健康 | ✅ |
+| CM-02 | 守护进程统一托管全部服务器 | `sharepanel-supervisor.service` active | `systemctl is-active sharepanel-supervisor` + `sharepanel-supervisor status` | 11 个托管服务器/UI 进程均 `running` 且带探针进程健康 | ✅ |
 | CM-03 | PostgreSQL 8 表在线 | `postgres/123` | 查询 `information_schema.tables` | 8 张表 | ✅ |
 | CM-04 | `group_servers` 绑定 | 数据库已迁移 | 查询 `group_servers` | 包含 `1001`、`1002`、`1003` 三组绑定 | ✅ |
 | CM-05 | MQTT 账号认证 | Mosquitto `/etc/mosquitto/passwd` | `mqtttst/123` CONNECT；再用错密 CONNECT | CONNACK `0`；错密 `5` | ✅ |
@@ -113,7 +113,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | CM-07 | 文件服务器 HTTP/TCP | `19605`/`19606` | `GET /` + TCP 连接 | HTTP 200 + TCP 可连接 | ✅ |
 | CM-08 | Linux 核心 CTest | 远程已编译 | `ctest --output-on-failure -E tst_ui`（PlayerGroupServer + LightShowServer；无桌面环境排除 GUI `tst_ui`） | 全部通过 | ✅ |
 | CM-09 | 六台服务器 Web 状态与日志接口齐全 | 守护进程托管全部服务器 | 逐台 `GET /`、`GET /api/state`、`GET /api/logs?limit=3`（接入服务器先用 `admin/admin` 登录） | 6/6 均 HTTP 200 且返回合法 JSON | ✅ |
-| CM-10 | 守护进程 Web 状态与日志接口 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3` | 10/10 进程运行中，状态与日志均 HTTP 200 | ✅ |
+| CM-10 | 守护进程 Web 状态与 UI 显隐入口 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3`、`GET /` | `processCount>=10`、`runningCount==processCount`、核心托管进程全 `running`、`uiCapable>=2`，状态、日志与页面均 HTTP 200 且含 `/api/ui/visibility` | ✅ |
 
 ---
 
@@ -240,8 +240,8 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 ## 12. 接入服务器聚合 Web / 桌面 UI 与守护进程优雅退出测试表（AC / SW）
 
-> 用例脚本：`tests/e2e/access_console_e2e.py`、`tests/e2e/supervisor_web_ui_e2e.py`。
-> 结果记录：`docs/ACCESS_CONSOLE_AND_GRACEFUL_SHUTDOWN.md`。
+> 用例脚本：`tests/e2e/access_console_e2e.py`、`tests/e2e/supervisor_web_ui_e2e.py`、`tests/e2e/server_full_regression.py`。
+> 结果记录：`docs/ACCESS_CONSOLE_AND_GRACEFUL_SHUTDOWN.md`、`docs/SERVER_REGRESSION_RESULTS.md`。
 
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
@@ -249,10 +249,12 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | AC-02 | 当前在线客户端 | 已登录 | `GET /api/clients` | 返回全部在线客户端（含分组管理端），`onlineCount == len(clients)`，字段含 `guid/groupName/roleName/primary/transport/transportAddress` | ✅ |
 | AC-03 | 客户端与服务器上下线记录 | 已登录 | `GET /api/events?limit=200`、`GET /api/events?kind=server&limit=50` | 含 `client.online/offline`、`server.online/offline`；按 `kind` 过滤准确；事件持久化到 `access-console-events.jsonl` | ✅ |
 | AC-04 | 全部服务器 Web / UI 入口 | 已登录 | `GET /api/links` | 返回 7 类入口（接入/网关管理/音视频管理/表演/分组通讯转接/文件/守护进程），`webUrl` 含端口且不含双端口；至少 3 个 UI 入口 | ✅ |
-| AC-05 | Web 与 UI 聚合状态 | 已登录 | `GET /api/state` | 含 `onlineClients` 与 `supervisor.processes`（10 个托管进程） | ✅ |
+| AC-05 | Web 与 UI 聚合状态 | 已登录 | `GET /api/state` | 含 `onlineClients` 与 `supervisor.processes`（11 个托管进程，含 `access-server-ui`） | ✅ |
 | AC-06 | 进程启停接口安全校验 | 已登录 | `POST /api/process/action` 传非法进程名与非法动作 | 均返回 HTTP 400 且 `ok=false`，不接受路径穿越或任意命令 | ✅ |
 | AC-07 | 桌面 UI 聚合监控 | 已登录、Qt Widgets 环境 | `sharepanel-admin-ui --console-url <url> --self-test-ms 1500` | 输出 `UI_READY`；聚合页签含在线客户端、上下线事件、服务器 Web/UI 入口与进程启停，与 Web 共用 `/api/*` | ✅ |
 | SW-09 | 优雅退出指令通道 | 守护进程与托管服务器运行 | `POST /api/process/shutdown`（或 `shutdown <name>`） | 守护进程发送 `{"kind":"shutdown"}`；服务器回复 `shutdown.ack` 并自行 `exitCode=0`，事件记录 `shutdown_command`，不触发自动重启 | ✅ |
 | SW-10 | 强制 kill 通道保留 | 同上 | `POST /api/process/kill`（或 `kill <name>`） | 子进程被 SIGKILL，事件记录 `event=kill`，作为退出指令超时的兜底保留 | ✅ |
+| SW-11 | UI 隐藏指令与回执 | 模拟子进程注册 `uiCapable: true`，守护进程 Web 19620 | `POST /api/ui/visibility {"name":"gamma","visible":false}` 并读取 `/api/state` | 子进程收到 `ui.visibility` 并回带 token 的 `ui.visibility.ack`，状态 `uiVisible=false, uiApplied=true` | ✅ |
+| SW-12 | 全局 UI 显隐指令与页面入口 | 同上 | `POST /api/ui/visibility {"visible":true}`，检查 `/` 页面 | 全局下发 `ui-show`；页面含「显示所有 UI」「隐藏所有 UI」、每进程「显示 UI」「隐藏 UI」按钮及 `/api/ui/visibility` | ✅ |
 
 ---

@@ -628,12 +628,19 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
             code, body, _ = self.http_json(19620, "/api/state")
             data = json.loads(body)
             lcode, lbody, _ = self.http_json(19620, "/api/logs?name=access-server&limit=3")
+            page_code, page_body, _ = self.http_json(19620, "/")
+            procs = {p["name"]: p for p in data.get("processes", [])}
+            missing = [n for n in MANAGED_SERVERS if procs.get(n, {}).get("state") != "running"]
+            ui_capable = [n for n, p in procs.items() if p.get("uiCapable")]
             ok = (code == 200 and data.get("ok") is True and
-                  data.get("processCount") == 10 and data.get("runningCount") == 10 and
-                  lcode == 200 and json.loads(lbody).get("ok") is True)
+                  data.get("processCount", 0) >= 10 and
+                  data.get("runningCount") == data.get("processCount") and
+                  not missing and len(ui_capable) >= 2 and
+                  lcode == 200 and json.loads(lbody).get("ok") is True and
+                  page_code == 200 and "/api/ui/visibility" in page_body)
             return ok, {"processCount": data.get("processCount"),
                         "runningCount": data.get("runningCount"),
-                        "web": data.get("web")}
+                        "uiCapable": ui_capable, "web": data.get("web")}
         self.check("CM-10", "CM", "守护进程 Web 状态与日志接口", cm_supervisor_web)
 
     def write_reports(self, report_path, json_path):
