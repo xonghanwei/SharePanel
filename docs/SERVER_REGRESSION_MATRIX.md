@@ -105,7 +105,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
 | CM-01 | 接入服务器监听 | `sharepanel-node` 运行 | 探测 `19600` | 可连接 | ✅ |
-| CM-02 | 守护进程统一托管全部服务器 | `sharepanel-supervisor.service` active | `systemctl is-active sharepanel-supervisor` + `sharepanel-supervisor status` | 11 个托管服务器/UI 进程均 `running` 且带探针进程健康 | ✅ |
+| CM-02 | 守护进程统一托管全部服务器 | `sharepanel-supervisor.service` active | `systemctl is-active sharepanel-supervisor` + `sharepanel-supervisor status` | 11 个托管服务器/UI 进程（含日志服务器）均 `running` 且带探针进程健康；无独立 Web 进程 | ✅ |
 | CM-03 | PostgreSQL 8 表在线 | `postgres/123` | 查询 `information_schema.tables` | 8 张表 | ✅ |
 | CM-04 | `group_servers` 绑定 | 数据库已迁移 | 查询 `group_servers` | 包含 `1001`、`1002`、`1003` 三组绑定 | ✅ |
 | CM-05 | MQTT 账号认证 | Mosquitto `/etc/mosquitto/passwd` | `mqtttst/123` CONNECT；再用错密 CONNECT | CONNACK `0`；错密 `5` | ✅ |
@@ -113,7 +113,8 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | CM-07 | 文件服务器 HTTP/TCP | `19605`/`19606` | `GET /` + TCP 连接 | HTTP 200 + TCP 可连接 | ✅ |
 | CM-08 | Linux 核心 CTest | 远程已编译 | `ctest --output-on-failure -E tst_ui`（PlayerGroupServer + LightShowServer；无桌面环境排除 GUI `tst_ui`） | 全部通过 | ✅ |
 | CM-09 | 六台服务器 Web 状态与中文名称齐全 | 守护进程托管全部服务器 | 逐台 `GET /`、`GET /api/state`、`GET /api/logs?limit=3`（接入服务器先用 `admin/admin` 登录） | 6/6 均 HTTP 200 且返回合法 JSON，`/api/state.displayName` 与正式中文名称一致 | ✅ |
-| CM-10 | 守护进程 Web 状态、中文名称与 UI 显隐入口 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3`、`GET /` | `displayName="守护进程"`、`processCount>=10`、`runningCount==processCount`、每进程均有 `displayName`、核心托管进程全 `running`、`uiCapable>=2`，页面含「中文名称」列与 `/api/ui/visibility` | ✅ |
+| CM-10 | 守护进程 Web 状态、中文名称、Web 地址与 UI 显隐入口 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3`、`GET /` | `displayName="守护进程"`、11 个进程全 `running`、每进程有 `displayName`、各服务器有 `webUrl`、页面含「中文名称」「Web 地址」列与 `/api/ui/visibility` | ✅ |
+| CM-11 | 日志服务器集中管理统一格式日志 | `log-server` 运行 `19630` | `GET /api/state`、`GET /api/logs?limit=500`、`GET /` | `displayName="日志服务器"`、`serverCount>=5`、全部条目满足 `unified-log-v1`、覆盖 ≥5 类服务器来源、Web 页面可筛选查询 | ✅ |
 
 ---
 
@@ -257,6 +258,6 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | SW-11 | UI 隐藏指令与回执 | 模拟子进程注册 `uiCapable: true`，守护进程 Web 19620 | `POST /api/ui/visibility {"name":"gamma","visible":false}` 并读取 `/api/state` | 子进程收到 `ui.visibility` 并回带 token 的 `ui.visibility.ack`，状态 `uiVisible=false, uiApplied=true` | ✅ |
 | SW-12 | 全局 UI 显隐指令与页面入口 | 同上 | `POST /api/ui/visibility {"visible":true}`，检查 `/` 页面 | 全局下发 `ui-show`；页面含「显示所有 UI」「隐藏所有 UI」、每进程「显示 UI」「隐藏 UI」按钮及 `/api/ui/visibility` | ✅ |
 | SW-03 | 日志 API 统一格式与子进程输出 | 守护进程运行 | `GET /api/logs?name=alpha&limit=10` | `format="unified-log-v1"`；每条含 `timestamp/server/object/event/type/message` 且 `object=alpha`，含 `alpha ready` | ✅ |
-| SW-13 | Web 页面显示中文名称/进程名/PID/启动时间/在线状态 | 守护进程 Web 运行 | `GET /api/state`、`GET /` 与任务托盘 UI 自检 | `/api/state` 顶层 `displayName="守护进程"`，每进程含 `displayName/name/pid/startedAtMs/state/health`；页面含「中文名称」「在线状态」「启动时间 / 运行时长」列与 `onlineBadge/formatStarted`；托盘 UI 列一致 | ✅ |
+| SW-13 | Web 页面显示中文名称/进程名/Web 地址/PID/启动时间/在线状态 | 守护进程 Web 运行 | `GET /api/state`、`GET /` 与任务托盘 UI 自检 | `/api/state` 顶层 `displayName="守护进程"`，每进程含 `displayName/name/pid/startedAtMs/state/health`；页面含「中文名称」「在线状态」「启动时间 / 运行时长」列与 `onlineBadge/formatStarted`；托盘 UI 列一致 | ✅ |
 
 ---

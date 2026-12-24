@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SharePanel/GroupServerBase/GroupServerIdentity.h"
+#include "SharePanel/Logging/LogForwarder.h"
 #include "SharePanel/Logging/UnifiedLog.h"
 
 #include <QDateTime>
@@ -81,6 +82,7 @@ public:
         while (entries_.size() > capacity_) {
             entries_.pop_front();
         }
+        sc::logging::LogForwarder::enqueue(entry.toJson());
     }
 
     QJsonArray toJson(int limit = 200) const {

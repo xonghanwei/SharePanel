@@ -18,6 +18,8 @@
 
 #include "SharePanel/SDK/SharePanelServerSdk.h"
 #include "SharePanel/Supervisor/SupervisorControl.h"
+#include "accessconsolemonitor.h"
+#include "adminwebserver.h"
 
 namespace {
 
@@ -251,6 +253,30 @@ void configureParser(QCommandLineParser* parser) {
         QCommandLineOption(QStringList() << QStringLiteral("pg-connect-timeout-ms"),
                            QStringLiteral("PostgreSQL connection timeout in milliseconds"),
                            QStringLiteral("ms")),
+        QCommandLineOption(QStringList() << QStringLiteral("web-port"),
+                           QStringLiteral("Embedded super admin web port; 0 disables it"),
+                           QStringLiteral("port"), QStringLiteral("0")),
+        QCommandLineOption(QStringList() << QStringLiteral("web-host"),
+                           QStringLiteral("Embedded super admin web bind address"),
+                           QStringLiteral("host"), QStringLiteral("0.0.0.0")),
+        QCommandLineOption(QStringList() << QStringLiteral("html"),
+                           QStringLiteral("Embedded admin console HTML path"),
+                           QStringLiteral("path")),
+        QCommandLineOption(QStringList() << QStringLiteral("supervisor-bin"),
+                           QStringLiteral("Supervisor executable path"),
+                           QStringLiteral("path")),
+        QCommandLineOption(QStringList() << QStringLiteral("supervisor-config"),
+                           QStringLiteral("Supervisor config path"),
+                           QStringLiteral("path")),
+        QCommandLineOption(QStringList() << QStringLiteral("log-dir"),
+                           QStringLiteral("Supervisor log directory"),
+                           QStringLiteral("path")),
+        QCommandLineOption(QStringList() << QStringLiteral("links"),
+                           QStringLiteral("Server links JSON override path"),
+                           QStringLiteral("path")),
+        QCommandLineOption(QStringList() << QStringLiteral("link-host"),
+                           QStringLiteral("Host used in generated server links"),
+                           QStringLiteral("host")),
     });
 }
 
@@ -426,6 +452,68 @@ int runServer(QCoreApplication& app, QCommandLineParser& parser) {
             return 7;
         }
         qInfo().noquote() << "mqtt bridge connected topic=" << mqttTopic;
+    }
+
+    // 每个服务器自带同进程 Web 控制台：接入服务器的聚合监控页与本进程共用
+    // GroupAdminHandle，不再由单独的 sharepanel-admin-web 进程承载。
+    spadmin::AdminWebServer* embeddedWeb = nullptr;
+    AccessConsoleMonitor* consoleMonitor = nullptr;
+    const quint16 webPort = optionPort(parser, "web-port",
+                                       "SHAREPANEL_ADMIN_HTTP_PORT", 0);
+    if (webPort != 0) {
+        const QString webHost = optionValue(parser, "web-host",
+                                            "SHAREPANEL_ADMIN_HOST",
+                                            QStringLiteral("0.0.0.0"));
+        const QString htmlPath = optionValue(
+            parser, "html", "SHAREPANEL_ADMIN_HTML",
+            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("admin_console.html")));
+        const QString supervisorBin = optionValue(parser, "supervisor-bin",
+                                                  "SHAREPANEL_SUPERVISOR_BIN",
+                                                  QDir(QCoreApplication::applicationDirPath())
+                                                      .filePath(QStringLiteral("sharepanel-supervisor")));
+        const QString supervisorConfig = optionValue(parser, "supervisor-config",
+                                                     "SHAREPANEL_SUPERVISOR_CONFIG", QString());
+        const QString logDir = optionValue(parser, "log-dir",
+                                           "SHAREPANEL_SUPERVISOR_LOG_DIR",
+                                           QDir(QDir::homePath()).filePath(QStringLiteral("logs/supervisor")));
+
+        spadmin::AdminWebServer::Options webOptions;
+        webOptions.htmlPath = htmlPath;
+        webOptions.supervisorBin = supervisorBin;
+        webOptions.supervisorConfig = supervisorConfig;
+        webOptions.logDir = logDir;
+        webOptions.databaseDriver = QString::fromStdString(groupOptions.databaseDriver);
+        webOptions.databasePath =
+            (webOptions.databaseDriver == QLatin1String("postgres") ||
+             webOptions.databaseDriver == QLatin1String("postgresql") ||
+             webOptions.databaseDriver == QLatin1String("pgsql") ||
+             webOptions.databaseDriver == QLatin1String("psql") ||
+             webOptions.databaseDriver == QLatin1String("qpsql"))
+                ? QStringLiteral("%1:%2/%3")
+                      .arg(QString::fromStdString(groupOptions.postgres.host))
+                      .arg(groupOptions.postgres.port)
+                      .arg(QString::fromStdString(groupOptions.postgres.databaseName))
+                : dbPath;
+        webOptions.webPort = webPort;
+
+        AccessConsoleMonitor::Options monitorOptions;
+        monitorOptions.logDir = logDir;
+        monitorOptions.linksPath = optionValue(parser, "links",
+                                               "SHAREPANEL_ACCESS_LINKS", QString());
+        monitorOptions.supervisorBin = supervisorBin;
+        monitorOptions.supervisorConfig = supervisorConfig;
+        monitorOptions.linkHost = optionValue(parser, "link-host",
+                                              "SHAREPANEL_ACCESS_LINK_HOST", QString());
+        consoleMonitor = new AccessConsoleMonitor(admin, monitorOptions, &app);
+        consoleMonitor->start();
+        webOptions.monitor = consoleMonitor;
+
+        embeddedWeb = new spadmin::AdminWebServer(admin, webOptions, &app);
+        if (!embeddedWeb->listen(QHostAddress(webHost), webPort)) {
+            qCritical().noquote() << "start embedded admin web failed on port" << webPort;
+            return 8;
+        }
+        qInfo().noquote() << "embedded admin web console listening on" << webHost << webPort;
     }
 
     installStopWatcher(app);

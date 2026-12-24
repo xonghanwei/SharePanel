@@ -1,5 +1,6 @@
 #include "accessconsolemonitor.h"
 
+#include "SharePanel/Logging/LogForwarder.h"
 #include "SharePanel/Logging/UnifiedLog.h"
 
 #include <QDateTime>
@@ -156,6 +157,7 @@ void AccessConsoleMonitor::appendEvent(const QString& kind, const QString& actor
         events_.pop_front();
     }
     persistEvent(event);
+    sc::logging::LogForwarder::enqueue(event);
 }
 
 void AccessConsoleMonitor::loadLinksConfig() {

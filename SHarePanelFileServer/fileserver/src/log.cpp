@@ -1,5 +1,8 @@
 #include "log.h"
 
+#include "SharePanel/Logging/LogForwarder.h"
+#include "SharePanel/Logging/UnifiedLog.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -57,6 +60,10 @@ void appendRingLocked(Log::Level level, const QString &scope, const QString &tex
     g_ring.append(entry);
     if (g_ring.size() > g_ringCapacity)
         g_ring.remove(0, g_ring.size() - g_ringCapacity);
+    sc::logging::LogForwarder::enqueue(sc::logging::makeUnifiedLog(
+        QStringLiteral("文件服务器"), QStringLiteral("file.log"), entry.level,
+        entry.text, entry.scope,
+        QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd ")) + entry.ts));
 }
 
 QString rotatedPath(const QString &base, int index)

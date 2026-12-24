@@ -65,7 +65,7 @@ SUPERVISOR_CONFIG = "/home/xong/SHarePanelSupervisor/config/sharepanel-superviso
 SUPERVISOR_BIN = "/home/xong/SHarePanelSupervisor/build-linux/sharepanel-supervisor"
 MANAGED_SERVERS = (
     "access-server",
-    "access-server-web",
+    "log-server",
     "gateway-management-server",
     "av-management-server",
     "show-server",
@@ -650,13 +650,38 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                   len(named) == len(procs) and
                   lcode == 200 and json.loads(lbody).get("ok") is True and
                   page_code == 200 and "/api/ui/visibility" in page_body and
-                  "<th>中文名称</th>" in page_body)
+                  "<th>中文名称</th>" in page_body and
+                  "<th>Web 地址</th>" in page_body and
+                  all(procs[n].get("webUrl") for n in MANAGED_SERVERS
+                      if n != "av-management-ui"))
             return ok, {"processCount": data.get("processCount"),
                         "runningCount": data.get("runningCount"),
                         "displayName": data.get("displayName"),
                         "namedProcesses": len(named),
                         "uiCapable": ui_capable, "web": data.get("web")}
-        self.check("CM-10", "CM", "守护进程 Web 状态与日志接口", cm_supervisor_web)
+        self.check("CM-10", "CM", "守护进程 Web 状态、Web 地址与日志接口", cm_supervisor_web)
+
+        def cm_log_server():
+            code, body, _ = self.http_json(19630, "/api/state")
+            data = json.loads(body)
+            lcode, lbody, _ = self.http_json(19630, "/api/logs?limit=500")
+            logs = json.loads(lbody)
+            pcode, pbody, _ = self.http_json(19630, "/")
+            entries = logs.get("entries", [])
+            origins = {e.get("server") for e in entries}
+            expected = {"接入服务器", "网关管理服务器", "音视频管理服务器",
+                        "表演服务器", "分组通讯转接服务器", "文件服务器", "守护进程"}
+            unified = all(e.get("timestamp") and e.get("server") and e.get("event") and
+                          e.get("type") and "message" in e for e in entries)
+            ok = (code == 200 and data.get("displayName") == "日志服务器" and
+                  data.get("serverCount", 0) >= 5 and
+                  lcode == 200 and logs.get("format") == "unified-log-v1" and
+                  unified and len(expected & origins) >= 5 and
+                  pcode == 200 and "SharePanel 日志服务器" in pbody)
+            return ok, {"serverCount": data.get("serverCount"),
+                        "logCount": data.get("logCount"),
+                        "origins": sorted(expected & origins)}
+        self.check("CM-11", "CM", "日志服务器集中管理统一格式日志", cm_log_server)
 
     def write_reports(self, report_path, json_path):
         counts = {"PASS": 0, "FAIL": 0}
