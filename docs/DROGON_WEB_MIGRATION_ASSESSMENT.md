@@ -87,13 +87,14 @@
 | 私网白名单与会话 Cookie | 安全边界回退 | 在桥接入口复用 `isAllowedMonitorPeer()`、Cookie 会话校验与 401 逻辑，逐个接口对照回归 |
 | 优雅退出与看门狗 | `shutdown` 指令后进程不能及时退出 | `stop()` 调用 `drogon::app().quit()` 并 join IO 线程；纳入 `ProcessWatchdog` 心跳与 `SupervisorControl` 退出回调 |
 | 跨平台一致性 | 192.168.1.13 与 Windows/RK3576 行为不一致 | 保持编译开关默认 OFF；非 Linux 生产构建仍走原 Qt 实现；仅在 Linux 生产启用 Drogon |
+| Linux `/tmp/drogon.lock` 全局独占锁 | 同机只能有一个 Drogon 进程成功监听，第二个实例 IO 线程阻塞在 `flock` | 在 `DrogonQtBridge::startImpl()` 中调用 `app.enableReusePort(true)`，跳过 Drogon 1.8.7 的 `DrogonFileLocker`；已实测守护进程 19631 与日志服务器 19632 并行工作，无需重编 Drogon |
 
 ## 6. 分阶段实施建议与工作量估算
 
 | 阶段 | 内容 | 估计工作量 | 退出标准 |
 |---|---|---:|---|
-| **P0** | 公共 `DrogonQtBridge`、CMake 选项、线程/DTO 规范、192.168.1.13 编译与烟测 | 1.5 人日 | 最小桥接服务 `/api/state` 与 WS 广播通过；无死锁、无看门狗超时 |
-| **P1（试点）** | 日志服务器 `19630`（`/api/ingest`、`/api/logs?date=`、`/api/dates`）与守护进程 `19620`（`/api/state`、`/api/process/start|stop|restart`、`/api/ui/visibility`） | 2 人日 | 全模块回归 43 PASS / 0 FAIL / 3 N/A；SW 12/12；日志日期筛选与统一日志不回退 |
+| **P0（已完成）** | 公共 `DrogonQtBridge`、CMake 选项 `SP_ENABLE_DROGON_WEB`、DTO/线程规范、`enableReusePort` 绕锁、192.168.1.13 编译与烟测 | 1.5 人日 | 已完成：ON/OFF 均 0 error；双栈并行与降级回退通过 |
+| **P1（已完成）** | 日志服务器 `19630` + Drogon `19632`（`/api/ingest`、`/api/logs?date=`、`/api/dates`）与守护进程 `19620` + Drogon `19631`（`/api/state`、`/api/process/start|stop|restart`、`/api/ui/visibility`） | 2 人日 | 已完成：DP 10/10、全模块 43 PASS / 0 FAIL / 3 N/A、WD 3/3、AC 10/10、GC 11/11；详见 `docs/DROGON_P0_P1_RESULTS.md` |
 | **P2** | `GroupServerWebBase` 与三类分组服务器 Web（含 WS 实时推送、客户端信息卡片与重启） | 3 人日 | GC 11/11；WS 广播延迟与客户端状态刷新正常 |
 | **P3** | 接入服务器 `18080`（会话鉴权、聚合监控、进程启停）与音视频管理 `19610`（JPEG 帧流、电视墙） | 6 人日 | AC 10/10、AC 14/14、音视频 E2E 24/24；首页免登录/`/super/` 登录次序不变 |
 | **P4** | 表演服务器（已用 QHttpServer）与文件服务器（2230 行 + 大文件流 + Android 约束） | 8 人日 | 仅在评估收益为正时启动；否则保持现状 |
@@ -113,8 +114,9 @@
 | `tests/e2e/group_client_management_e2e.py` | 11/11 PASS |
 | `tests/e2e/software_watchdog_e2e.py` | 3/3 PASS |
 | `tests/e2e/av_management_e2e.py` | 24/24 PASS |
+| `tests/e2e/drogon_p1_e2e.py` | 10/10 PASS（P0/P1 已完成） |
 
-Drogon 专项新增验收项：
+Drogon 专项验收实测（DP-01～DP-07）：
 - 100 并发 `/api/state` 与 `/api/logs?date=...` 稳定性、无 FD 泄漏；
 - WS 广播 100 条消息延迟与顺序检查；
 - `shutdown` 指令后 `drogon::app().quit()` 正常退出、守护进程 7/7 running/healthy；
@@ -122,7 +124,7 @@ Drogon 专项新增验收项：
 
 ## 8. 待决策事项
 
-1. 是否启动 **P0 + P1 试点**（推荐），还是暂不迁移、仅保留 Drogon 作为备选？
+1. **P0 + P1 试点已完成并作为升级版本交付**（旧接口与开关回退均验证）；是否启动 P2 待确认。
 2. 迁移范围限定为 **192.168.1.13 生产 Linux**，还是要求 Windows / RK3576 / Android 同步支持？
 3. 当前 1.8.7 已具备可用的 PostgreSQL ORM，是否需要在 Web 迁移中一并改用 Drogon ORM（建议先保持 Qt SQL / libpq，与 Web 层解耦）；如未来需要 TLS/c-ares，是否恢复 `/opt/drogon-1.9.12-backup` 并以 `-DBUILD_POSTGRESQL=ON` 重编？
 4. 文件服务器是否维持现状（建议先维持，避免大文件流与 Android 约束风险）？

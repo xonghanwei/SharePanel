@@ -631,12 +631,13 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                 19630, "/api/logs?server=%E5%AE%88%E6%8A%A4%E8%BF%9B%E7%A8%8B&limit=500")
             srv_logs = json.loads(srvbody)
             entries = logs.get("entries", [])
-            origins = {e.get("server") for e in entries}
+            today_entries = today_logs.get("entries", [])
+            # 来源覆盖按当天全量日志统计；只取最近 500 条会被高频服务器刷掉
+            origins = {e.get("server") for e in today_entries}
             expected = {"接入服务器", "网关管理服务器", "音视频管理服务器",
                         "表演服务器", "分组通讯转接服务器", "文件服务器", "守护进程"}
             unified = all(e.get("timestamp") and e.get("server") and e.get("event") and
                           e.get("type") and "message" in e for e in entries)
-            today_entries = today_logs.get("entries", [])
             today_ok = (tcode == 200 and today_logs.get("date") == today and
                         all(e.get("timestamp", "").startswith(today) for e in today_entries))
             daemon_forwarded = any(

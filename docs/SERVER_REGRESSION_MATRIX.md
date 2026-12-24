@@ -114,8 +114,24 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | CM-08 | Linux 核心 CTest | 远程已编译 | `ctest --output-on-failure -E tst_ui`（PlayerGroupServer + LightShowServer；无桌面环境排除 GUI `tst_ui`） | 全部通过 | ✅ |
 | CM-09 | 六台服务器 Web 状态、中文名称且无日志查询/面板 | 守护进程托管全部服务器 | 逐台 `GET /`、`GET /api/state`、`GET /api/logs?limit=3`（接入服务器先用 `admin/admin` 登录） | 6/6 页面与 `/api/state` HTTP 200 且 `displayName` 与正式中文名称一致；`/api/logs` 返回 404；Web 页面不含「运行日志」面板 | ✅ |
 | CM-10 | 守护进程 Web 仅显示 7 台服务器状态与 Web 地址 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3`、`GET /` | `displayName="守护进程"`、`processCount=7` 且全为服务器进程、每进程有 `displayName` 与 `webUrl`、`/api/logs` 返回 404、页面含「中文名称」「Web 地址」列、不含「运行日志」面板 | ✅ |
-| CM-11 | 日志服务器集中管理、日期筛选与守护进程日志上报 | `log-server` 运行 `19630` | `GET /api/state`、`GET /api/logs?limit=500`、`GET /api/dates`、`GET /api/logs?date=今天&limit=0`、`GET /api/logs?server=守护进程&limit=500`、`GET /` | `displayName="日志服务器"`、`serverCount>=5`、全部条目满足 `unified-log-v1`、覆盖 ≥5 类服务器来源、页面含 `dateFilter/todayBtn/allDatesBtn`、指定日期返回当天全量日志、含 `object=supervisor-daemon` 的守护进程自身日志 | ✅ |
+| CM-11 | 日志服务器集中管理、日期筛选与守护进程日志上报 | `log-server` 运行 `19630` | `GET /api/state`、`GET /api/logs?limit=500`、`GET /api/dates`、`GET /api/logs?date=今天&limit=0`、`GET /api/logs?server=守护进程&limit=500`、`GET /` | `displayName="日志服务器"`、`serverCount>=5`、最近 500 条全部满足 `unified-log-v1`、当天全量日志覆盖 ≥5 类服务器来源、页面含 `dateFilter/todayBtn/allDatesBtn`、指定日期返回当天全量日志、含 `object=supervisor-daemon` 的守护进程自身日志 | ✅ |
 | CM-12 | 全部托管服务器进程内嵌软件看门狗 | 守护进程托管 7 台服务器 | 扫描 `/home/xong/logs/supervisor/*.out.log` / `*.err.log` | 7 台服务器日志均含 `[watchdog] enabled` 或 `watchdog enabled timeoutMs=` | ✅ |
+
+---
+
+## 4.1 Drogon Web 升级版双栈测试表（DP）
+
+> 升级版保留原方法旧接口；`SP_ENABLE_DROGON_WEB=ON` 时新旧 Web 共用 dispatcher 并行运行，`--drogon-web-port 0` 即降级回退。详见 `docs/DROGON_P0_P1_RESULTS.md`。
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| DP-01 | 新旧 Web 并行与页面一致 | 日志服务器与守护进程以 `--drogon-web-port` 启动 | 分别请求旧端口与 Drogon 端口 `/`、`/api/state`；同时启动两个 Drogon 实例 | 4 个端口均就绪；HTML 与 `displayName` 逐一致；无 `/tmp/drogon.lock` 阻塞 | ✅ |
+| DP-02 | 只读 API 契约逐路径一致 | 同上 | 对比 `/api/state`、`/api/status`、`/api/servers`、`/api/dates`、`/api/health`、`/api/logs?limit=20` 等 | 状态码与响应体一致（仅忽略端口差异） | ✅ |
+| DP-03 | Drogon 写入统一日志三端一致 | 同上 | 经 Drogon `POST /api/ingest` 写入标记，查询旧 Web、新 Web 与磁盘 | `accepted=1`，旧 Web/新 Web 各查到 1 条且落盘 jsonl | ✅ |
+| DP-04 | Drogon 控制与日志边界 | 同上 | 经 Drogon `POST /api/ui/visibility`、`/api/process/start`；访问 `/api/logs`；未知进程启动 | 状态在旧 Web 可见；守护进程 `/api/logs` 404；未知进程 400 | ✅ |
+| DP-05 | 降级回退 | 关闭 `--drogon-web-port` 重启 | 请求旧 Web `/api/state` 与日志查询 | 旧接口与业务数据完整可用，Drogon 端口不监听 | ✅ |
+| DP-06 | 并发稳定性 | 同上 | 100 并发请求 Drogon `/api/state` | 100/100 HTTP 200，无超时 | ✅ |
+| DP-07 | SIGTERM 优雅退出 | 同上 | 对两个进程发送 SIGTERM | 均在超时内正常退出，Drogon IO 线程 join 无卡死 | ✅ |
 
 ---
 
