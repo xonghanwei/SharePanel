@@ -64,7 +64,9 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
 .item.sel{border-color:var(--accent);background:#16304d}
 .item .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .item .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.item .meta{font-size:10px;color:var(--muted)}
+.item .meta{font-size:10px;color:var(--muted);white-space:nowrap}
+.rowops{display:flex;gap:3px;flex:none}
+.rowops .mini{padding:2px 6px;font-size:11px}
 .item.player{align-items:flex-start;flex-wrap:wrap;gap:5px}
 .item.player .grow{line-height:1.45}
 .item.player .detail{font-size:10px;color:var(--muted);white-space:nowrap;
@@ -77,10 +79,6 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
 .grouphead:hover{border-color:var(--accent)}
 .grouphead.active{background:#1b3b60;border-color:var(--accent)}
 .groupempty{padding:6px 12px;font-size:11px;color:#6e839f}
-.thumb{width:44px;height:30px;border-radius:4px;background:#0a1322;border:1px solid var(--line);
-  object-fit:cover;flex:none}
-.noframe{width:44px;height:30px;border-radius:4px;background:#0a1322;border:1px solid var(--line);
-  display:flex;align-items:center;justify-content:center;font-size:10px;color:#5c718e;flex:none}
 .tabs{display:flex;gap:4px;padding:8px 10px 0}
 .tab{padding:6px 12px;border-radius:6px 6px 0 0;background:#0f1a2c;border:1px solid var(--line);
   border-bottom:none;cursor:pointer;color:var(--muted);font-size:12px}
@@ -106,6 +104,21 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
 .toast{position:fixed;right:18px;bottom:18px;z-index:50;background:#1b2f4d;
   border:1px solid var(--accent);border-radius:8px;padding:10px 14px;max-width:420px;
   box-shadow:0 8px 24px #0008;display:none}
+.cards{position:fixed;right:18px;top:66px;z-index:55;width:330px;max-height:calc(100vh - 90px);
+  overflow:auto;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.card{pointer-events:auto;background:#14243c;border:1px solid var(--line);border-left:3px solid var(--accent);
+  border-radius:8px;padding:9px 11px;box-shadow:0 8px 24px #0009;font-size:12px}
+.card.done{border-left-color:var(--ok)} .card.failed{border-left-color:var(--danger)}
+.card .chead{display:flex;align-items:center;gap:6px;margin-bottom:3px}
+.card .cname{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.card .cclose{cursor:pointer;color:var(--muted);font-weight:700;padding:0 3px}
+.card .cclose:hover{color:var(--danger)}
+.card .cmeta{color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card .bar{height:5px;background:#0b1526;border-radius:4px;overflow:hidden;margin:6px 0 4px}
+.card .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:.25s}
+.card.done .bar i{background:var(--ok)} .card.failed .bar i{background:var(--danger)}
+.card .cstate{font-size:11px;color:var(--accent2)} .card.done .cstate{color:var(--ok)} .card.failed .cstate{color:var(--danger)}
+.card .cerr{color:var(--danger);font-size:11px;margin-top:3px;word-break:break-all}
 .modal{position:fixed;inset:0;background:#0009;display:none;align-items:center;
   justify-content:center;z-index:60;padding:20px}
 .modal .box{background:var(--panel);border:1px solid var(--line);border-radius:10px;
@@ -137,7 +150,8 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
   </header>
 
   <div class="roombar">
-    <label>当前操作房间</label>
+    <label>当前房间</label>
+    <select id="roomSelect"></select>
     <span class="badge" id="roomInfo">-</span>
     <span class="spacer"></span>
     <span class="badge" id="fsRootInfo">文件服务器根目录 -</span>
@@ -166,13 +180,12 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
       </div>
       <div class="pathbar" id="pathBar">-</div>
       <div class="toolbar">
-        <button class="primary" id="btnUpload">上传本地文件</button>
+        <button class="primary" id="btnUpload">上传本地文件（可多选）</button>
         <button id="btnMkdir">初始化房间目录</button>
         <button id="btnDel" class="danger">删除选中</button>
         <button id="btnFileRefresh">刷新</button>
         <input type="file" id="fileInput" multiple class="hide">
       </div>
-      <div class="progress" id="upProgress"><i></i></div>
       <div class="scroll" id="fileList"></div>
     </section>
 
@@ -207,6 +220,7 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
 </div>
 
 <div class="toast" id="toast"></div>
+<div class="cards" id="pushCards"></div>
 
 <div class="modal" id="cfgModal">
   <div class="box">
@@ -228,7 +242,7 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
     <h2>功能模块交互关系与数据流向</h2>
     <div class="flow">
       <b>① 终端状态流（左栏）</b><br>
-      主播/分播 → 音视频管理服务器（<code>/api/rooms</code> <code>/api/players</code> <code>/api/frame</code>）→ 左栏按房间号分组展示；
+      主播/分播 → 音视频管理服务器（<code>/api/rooms</code> <code>/api/players</code>）→ 左栏显示当前房间在线终端；
       同时按 GUID 关联接入服务器免登录 <code>/api/clients</code> 补全 IP、MAC、账号、连接时间与在线时长；
       WebSocket <code>/ws/monitor</code> 的 <code>monitor.tick</code> 触发自动刷新。<br><br>
       <b>② 房间文件库（中栏，单一根目录）</b><br>
@@ -236,9 +250,10 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
       本地上传：<code>POST /upload?dir=&lt;房间根目录&gt;/&lt;分类&gt;&amp;name=</code>（支持分片续传）；列表：<code>/api/tree?root=0&amp;path=</code>；下载到本地：<code>/download?path=</code>；目录初始化：<code>/api/fs/mkdir</code>；删除：<code>/api/fs/delete</code>。<br><br>
       <b>③ 多终端素材分发流（右栏，仅推送，无客户端拉取服务）</b><br>
       中栏选中文件 × 左栏勾选终端 → 对每个目标调用 <code>POST /api/file-command</code>（<code>op=fileserver-pull, targetGuid, roomDir, fileserverGuid, files</code>）下发轻量通知；<br>
-      主播与分播各自通过 <code>SharePanelClientSdk</code> 的 FileServer 组件直连 <code>19605</code> 从文件服务器房间根目录拉取素材，<b>分播不再经主播中转</b>。<br><br>
-      <b>④ 房间隔离</b><br>
-      左栏按房间号分组显示所有在线终端；点击房间组头即可切换中栏文件库与右栏推送目标，切换时重置已选文件与终端，避免跨房间误推。<br><br>
+      主播与分播各自通过 <code>SharePanelClientSdk</code> 的 FileServer 组件直连 <code>19605</code> 从文件服务器房间根目录拉取素材，<b>分播不再经主播中转</b>。<br>
+      播放器按 <code>batchId + 终端 GUID + 分类 + 文件名</code> 上报 <code>fileserver.pull.progress</code>，音视频管理服务器聚合到 <code>/api/dispatch-progress</code> 与 WebSocket <code>monitor.tick</code>，页面以浮动卡片显示每个文件的真实推送进度与成功/失败信息。<br><br>
+      <b>④ 统一房间切换与隔离</b><br>
+      顶部「当前房间」下拉是唯一房间切换入口，一次切换同时决定左栏在线终端、中栏房间根目录文件库与右栏推送目标；切换时重置已选文件与终端，避免跨房间误推。<br><br>
       <b>⑤ 页面形态</b><br>
       本页为独立静态文件，经文件服务器现有 <code>/raw?root=0&amp;path=.web/room-dispatch.html</code> 内联提供；旧 Qt Web 与 Drogon 并行入口均可访问。
     </div>
@@ -263,12 +278,19 @@ const S = {
   groupId: 0, category: '音频',
   fsFiles: [],
   selectedFiles: new Map(), selectedGuids: new Set(),
-  tasks: [], ws: null, fsOnline: false, avOnline: false, wsOnline: false
+  tasks: [], cards: new Map(), dismissedCards: new Map(), activeBatchId: null, tickCount: 0,
+  ws: null, fsOnline: false, avOnline: false, wsOnline: false
 };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const enc = s => encodeURIComponent(String(s));
 const fmt = n => !Number.isFinite(n) ? '-' : n < 1024 ? n+' B' : n < 1048576 ? (n/1024).toFixed(1)+' KB' : (n/1048576).toFixed(2)+' MB';
+const fmtTime = sec => {
+  if(!Number.isFinite(sec) || sec <= 0) return '-';
+  const d = new Date(sec * 1000), p = n => String(n).padStart(2,'0');
+  return d.getFullYear()+'/'+p(d.getMonth()+1)+'/'+p(d.getDate())+' '
+    +p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());
+};
 const fmtOnline = sec => !Number.isFinite(sec) || sec < 0 ? '-'
   : sec < 60 ? Math.floor(sec)+'秒'
   : sec < 3600 ? Math.floor(sec/60)+'分'+Math.floor(sec%60)+'秒'
@@ -304,13 +326,17 @@ function renderHeader(){
   const r = curRoom();
   $('roomInfo').textContent = r.roomId != null
     ? ('房间 '+r.roomId+' / 分组 '+r.groupId+' · 根目录 '+roomOf(r)+'/ · 在线 '+(r.memberCount||0)+' 人')
-    : '暂无房间（在左侧点击房间组可切换文件库）';
+    : '暂无房间';
 }
 function renderRooms(){
-  const prev = S.groupId;
-  if(!S.rooms.some(r=>Number(r.groupId)===Number(prev)))
-    S.groupId = S.rooms.length ? Number(S.rooms[0].groupId) : 0;
-  if(S.groupId !== Number(prev)){
+  const sel = $('roomSelect'), prev = String(S.groupId);
+  sel.innerHTML = S.rooms.map(r =>
+    '<option value="'+r.groupId+'">房间 '+r.roomId+' / 分组 '+r.groupId+'</option>').join('');
+  if(S.rooms.some(r=>String(r.groupId)===prev)) sel.value = prev;
+  else if(S.rooms.length) sel.value = String(S.rooms[0].groupId);
+  const next = Number(sel.value) || 0;
+  if(next !== S.groupId){
+    S.groupId = next;
     S.selectedGuids.clear();
     S.selectedFiles.clear();
   }
@@ -322,68 +348,43 @@ function membersOf(groupId){
 }
 function currentMembers(){ return membersOf(S.groupId); }
 function renderPlayers(){
-  const allOnline = S.rooms.reduce((n,r) => n + membersOf(r.groupId).length, 0);
-  $('playerCount').textContent = allOnline + ' 终端 / ' + S.accessClients.length + ' 接入';
-  const valid = new Set(currentMembers().map(m => m.guid));
+  const room = curRoom();
+  const members = currentMembers();
+  $('playerCount').textContent = members.length + ' 在线';
+  const valid = new Set(members.map(m => m.guid));
   for(const guid of [...S.selectedGuids]) if(!valid.has(guid)) S.selectedGuids.delete(guid);
 
   let html = '';
-  for(const r of S.rooms){
-    const members = membersOf(r.groupId);
-    const active = Number(r.groupId) === S.groupId;
-    html += '<div class="grouphead'+(active?' active':'')+'" data-group="'+r.groupId+'">'
-      + '<span>房间 '+r.roomId+' / 分组 '+r.groupId+(active?' · 当前文件库':'')+'</span>'
+  if(room.roomId != null){
+    html += '<div class="grouphead active" style="cursor:default">'
+      + '<span>房间 '+room.roomId+' / 分组 '+room.groupId+'</span>'
       + '<span class="badge '+(members.length?'on':'')+'">'+members.length+' 在线</span></div>';
-    if(!members.length){
-      html += '<div class="groupempty">'+(r.waitingNewPrimary?'等待新主播上线':'该房间暂无在线主播/分播')+'</div>';
-      continue;
-    }
-    for(const m of members){
-      const c = S.accessByGuid.get(m.guid) || {};
-      const role = m.primary ? '<span class="badge primary">主播</span>' : '<span class="badge">分播</span>';
-      const state = m.playing ? '<span class="badge on">播放</span>' : '<span class="badge">待机</span>';
-      const wait = m.waitingNewPrimary ? '<span class="badge wait">等待新主播</span>' : '';
-      const frame = m.hasFrame
-        ? '<img class="thumb" src="'+esc(CFG.avBase)+'/api/frame?groupId='+r.groupId+'&guid='+enc(m.guid)+'&t='+Date.now()+'" alt="">'
-        : '<div class="noframe">无画面</div>';
-      html += '<div class="item player'+(S.selectedGuids.has(m.guid)?' sel':'')+(active?'':' readonly')+'"'
-        + ' data-guid="'+esc(m.guid)+'" data-group="'+r.groupId+'">'
-        + '<input type="checkbox" data-guid="'+esc(m.guid)+'"'
-        + (S.selectedGuids.has(m.guid)?' checked':'')+(active?'':' disabled')+'>'
-        + frame + '<div class="grow"><div class="name">'+esc(m.name||c.name||m.guid)+'</div>'
-        + '<div class="detail">ID '+esc(m.guid)+' · 账号 '+esc(m.account||c.account||'-')+'</div>'
-        + '<div class="detail">IP '+esc(c.ip||'-')+' · MAC '+esc(c.mac||'-')+'</div>'
-        + '<div class="detail">连接 '+(c.connectedAt||'-')+' · 在线 '+fmtOnline(c.onlineSeconds)+'</div>'
-        + '<div>'+role+' '+state+' '+wait+'</div></div></div>';
-    }
   }
-  const playerGuids = new Set(S.players.flatMap(p => (p.members||[]).map(m => m.guid)));
-  const others = S.accessClients.filter(c => !playerGuids.has(c.guid));
-  if(others.length){
-    html += '<div class="grouphead">其他接入客户端（非主播/分播）</div>';
-    html += others.map(c => '<div class="item player readonly" style="cursor:default">'
-      + '<div class="grow"><div class="name">'+esc(c.name||c.account||c.guid)+'</div>'
-      + '<div class="detail">ID '+esc(c.guid)+' · 账号 '+esc(c.account||'-')+'</div>'
+  if(!members.length){
+    html += '<div class="groupempty">'+(room.waitingNewPrimary?'等待新主播上线':'该房间暂无在线主播/分播')+'</div>';
+  }
+  for(const m of members){
+    const c = S.accessByGuid.get(m.guid) || {};
+    const role = m.primary ? '<span class="badge primary">主播</span>' : '<span class="badge">分播</span>';
+    const state = m.playing ? '<span class="badge on">播放</span>' : '<span class="badge">待机</span>';
+    const wait = m.waitingNewPrimary ? '<span class="badge wait">等待新主播</span>' : '';
+    html += '<div class="item player'+(S.selectedGuids.has(m.guid)?' sel':'')+'"'
+      + ' data-guid="'+esc(m.guid)+'" data-group="'+S.groupId+'">'
+      + '<input type="checkbox" data-guid="'+esc(m.guid)+'"'
+      + (S.selectedGuids.has(m.guid)?' checked':'')+'>'
+      + '<div class="grow"><div class="name">'+esc(m.name||c.name||m.guid)+'</div>'
+      + '<div class="detail">ID '+esc(m.guid)+' · 账号 '+esc(m.account||c.account||'-')+'</div>'
       + '<div class="detail">IP '+esc(c.ip||'-')+' · MAC '+esc(c.mac||'-')+'</div>'
-      + '<div class="detail">分组 '+esc(c.groupId||'-')+' · '+esc(c.roleName||'-')
-      + ' · 连接 '+esc(c.connectedAt||'-')+'</div></div></div>').join('');
+      + '<div class="detail">连接 '+(c.connectedAt||'-')+' · 在线 '+fmtOnline(c.onlineSeconds)+'</div>'
+      + '<div>'+role+' '+state+' '+wait+'</div></div></div>';
   }
   $('playerList').innerHTML = html || '<div class="empty">暂无房间与在线终端</div>';
-  $('playerList').querySelectorAll('.grouphead[data-group]').forEach(el=>{
-    el.onclick = () => {
-      S.groupId = Number(el.dataset.group);
-      S.selectedGuids.clear();
-      S.selectedFiles.clear();
-      refreshAll();
-    };
-  });
   $('playerList').querySelectorAll('input[type=checkbox]').forEach(cb=>{
     cb.onchange = e => { e.stopPropagation(); toggleGuid(cb.dataset.guid, cb.checked); };
   });
   $('playerList').querySelectorAll('.item.player[data-guid]').forEach(el=>{
     el.onclick = e => {
       if(e.target.tagName==='INPUT') return;
-      if(Number(el.dataset.group) !== S.groupId) return;
       toggleGuid(el.dataset.guid, !S.selectedGuids.has(el.dataset.guid));
     };
   });
@@ -404,18 +405,34 @@ function renderFiles(){
     const key = fileKey(f), sel = S.selectedFiles.has(key);
     return '<div class="item'+(sel?' sel':'')+'" data-key="'+esc(key)+'">'
       + '<input type="checkbox" data-key="'+esc(key)+'"'+(sel?' checked':'')+'>'
-      + '<div class="grow"><div class="name">'+esc(f.name)+'</div>'
-      + '<div class="meta">'+esc(f.category)+' · '+fmt(f.size)+'</div></div>'
-      + '<button class="mini ghost" data-dl="'+esc(key)+'">下载</button></div>';
+      + '<div class="grow"><div class="name" title="'+esc(f.name)+'">'+esc(f.name)+'</div>'
+      + '<div class="meta">'+fmt(f.size)+' · '+fmtTime(f.mtime)+'</div></div>'
+      + '<div class="rowops">'
+      + '<button class="mini ghost" data-act="dl" data-key="'+esc(key)+'">下载</button>'
+      + '<button class="mini ghost" data-act="push" data-key="'+esc(key)+'">推送</button>'
+      + '<button class="mini ghost" data-act="rename" data-key="'+esc(key)+'">重命名</button>'
+      + '<button class="mini ghost danger" data-act="del" data-key="'+esc(key)+'">删除</button>'
+      + '</div></div>';
   }).join('') || '<div class="empty">'+(S.groupId?'当前房间/分类暂无文件':'暂无房间')+'</div>';
   $('fileList').querySelectorAll('input[type=checkbox]').forEach(cb=>{
     cb.onchange = e => { e.stopPropagation(); toggleFile(cb.dataset.key, cb.checked); };
   });
   $('fileList').querySelectorAll('.item').forEach(el=>{
-    el.onclick = e => { if(e.target.tagName==='INPUT'||e.target.dataset.dl)return; toggleFile(el.dataset.key, !S.selectedFiles.has(el.dataset.key)); };
+    el.onclick = e => {
+      if(e.target.tagName==='INPUT' || e.target.closest('button')) return;
+      toggleFile(el.dataset.key, !S.selectedFiles.has(el.dataset.key));
+    };
   });
-  $('fileList').querySelectorAll('button[data-dl]').forEach(b=>{
-    b.onclick = async e => { e.stopPropagation(); const f = S.selectedFiles.get(b.dataset.dl); if(f) await downloadOne(f); };
+  $('fileList').querySelectorAll('button[data-act]').forEach(b=>{
+    b.onclick = async e => {
+      e.stopPropagation();
+      const f = currentFiles().find(x=>fileKey(x)===b.dataset.key);
+      if(!f) return;
+      if(b.dataset.act==='dl') await downloadOne(f);
+      else if(b.dataset.act==='push') await pushOne(f);
+      else if(b.dataset.act==='rename') await renameOne(f);
+      else if(b.dataset.act==='del') await deleteOne(f);
+    };
   });
   renderDispatch();
 }
@@ -462,6 +479,107 @@ function progress(el, ratio){
   box.firstElementChild.style.width = Math.max(0,Math.min(100,ratio*100)).toFixed(1)+'%';
 }
 
+const cardKey = e => (e.kind || 'push') + '|' +
+  [e.batchId, e.guid || '', e.category || '', e.path].join('|');
+function labelOf(guid){
+  const m = currentMembers().find(x=>x.guid===guid) || {};
+  const c = S.accessByGuid.get(guid) || {};
+  return (m.primary?'[主播] ':'[分播] ') + (m.name||c.name||guid);
+}
+function dismissCard(key){
+  S.dismissedCards.set(key, Date.now());
+  S.cards.delete(key);
+  renderCards();
+}
+function isDismissed(key){
+  const t = S.dismissedCards.get(key);
+  if(t == null) return false;
+  // 服务端进度最多保留 30 分钟，超过 40 分钟的黑名单可安全回收
+  if(Date.now() - t > 40 * 60 * 1000){ S.dismissedCards.delete(key); return false; }
+  return true;
+}
+function upsertCard(e){
+  const key = cardKey(e), existing = S.cards.get(key);
+  if(isDismissed(key)) return;
+  if(existing){
+    if(existing.state === 'done' || existing.state === 'failed') return;
+    existing.state = e.state || existing.state;
+    existing.ratio = Math.max(existing.ratio, Number(e.ratio)||0);
+    existing.error = e.error || existing.error;
+    if(existing.state === 'done' || existing.state === 'failed') existing.doneAt = Date.now();
+  }else{
+    S.cards.set(key, {
+      kind:e.kind || 'push', batchId:e.batchId, guid:e.guid || '',
+      category:e.category, path:e.path, label:e.label || labelOf(e.guid),
+      size:e.size || 0, roomId:e.roomId || 0,
+      state:e.state||'pending', ratio:Number(e.ratio)||0, error:e.error||'',
+      created:Date.now(), doneAt:(e.state==='done'||e.state==='failed')?Date.now():0
+    });
+  }
+  renderCards();
+}
+function renderCards(){
+  const box = $('pushCards');
+  const items = [...S.cards.values()].sort((a,b)=>b.created-a.created);
+  box.innerHTML = items.map(c => {
+    const up = c.kind === 'upload';
+    const cls = c.state === 'done' ? ' done' : (c.state === 'failed' ? ' failed' : '');
+    const pct = Math.round(Math.max(0,Math.min(1,c.ratio))*100);
+    const stateTxt = c.state === 'done' ? (up ? '上传成功' : '推送成功')
+      : c.state === 'failed' ? (up ? '上传失败' : '推送失败')
+      : c.state === 'running' ? ((up ? '上传中 ' : '推送中 ') + pct + '%')
+      : (up ? '等待上传' : '等待下发');
+    const title = (up ? '上传 ' : '推送 ') + String(c.path).split('/').pop();
+    const meta = up
+      ? ('房间 '+c.roomId+' · '+c.category+' · '+fmt(c.size))
+      : (c.label || labelOf(c.guid)) + ' · ' + c.category;
+    return '<div class="card'+cls+'" data-key="'+esc(cardKey(c))+'">'
+      + '<div class="chead"><div class="cname" title="'+esc(title)+'">'+esc(title)+'</div>'
+      + '<span class="cclose" data-close="'+esc(cardKey(c))+'">×</span></div>'
+      + '<div class="cmeta">'+esc(meta)+'</div>'
+      + '<div class="bar"><i style="width:'+pct+'%"></i></div>'
+      + '<div class="cstate">'+esc(stateTxt)+'</div>'
+      + (c.error ? '<div class="cerr">'+esc(c.error)+'</div>' : '')
+      + '</div>';
+  }).join('');
+  box.querySelectorAll('[data-close]').forEach(el=>{
+    el.onclick = ()=>dismissCard(el.dataset.close);
+  });
+}
+function applyProgress(entries){
+  for(const e of entries){
+    if(!e || !e.batchId) continue;
+    const key = cardKey(e);
+    if(isDismissed(key)) continue;
+    if(e.batchId !== S.activeBatchId && !S.cards.has(key)) continue;
+    upsertCard(e);
+  }
+}
+function sweepCards(){
+  const now = Date.now();
+  let changed = false;
+  for(const [key,c] of S.cards){
+    if((c.state === 'done' || c.state === 'failed') && now - c.doneAt > 15000){
+      S.cards.delete(key); changed = true;
+    }
+  }
+  for(const [key,t] of S.dismissedCards){
+    if(now - t > 40 * 60 * 1000 || S.dismissedCards.size > 1000){
+      S.dismissedCards.delete(key);
+      if(S.dismissedCards.size <= 1000) break;
+    }
+  }
+  if(changed) renderCards();
+}
+async function pollDispatchProgress(){
+  const batch = S.activeBatchId;
+  if(!batch) return;
+  try{
+    const d = await avReq('/api/dispatch-progress?batchId='+enc(batch));
+    if(d && Array.isArray(d.entries)) applyProgress(d.entries);
+  }catch(_){}
+}
+
 async function ensureFsDir(path){
   const parts = String(path).split('/').filter(Boolean);
   let cur = '';
@@ -471,49 +589,90 @@ async function ensureFsDir(path){
       body: JSON.stringify({root:rootIndex(), path:cur})});
   }
 }
-async function uploadToFs(file){
+function uploadChunkSize(size){
+  const MB = 1024 * 1024;
+  if(size < MB) return Math.max(size, 1);       // <1MB 一次发完
+  if(size < 8 * MB) return 2 * MB;              // 1-8MB: 2MB/包
+  if(size < 50 * MB) return 4 * MB;             // 8-50MB: 4MB/包
+  return 8 * MB;                                // >=50MB: 8MB/包
+}
+async function uploadStatus(name){
+  const d = await fsReq('/api/upload/status?dir='+enc(curDir())+'&name='+enc(name));
+  return {offset:Number(d && d.offset)||0, complete:Boolean(d && d.complete)};
+}
+async function uploadToFs(file, card){
   const dir = curDir();
   await ensureFsDir(dir);
-  const chunk = 4 * 1024 * 1024;
+  const setCard = (state, ratio, error='') =>
+    upsertCard(Object.assign({}, card, {state, ratio, error}));
+  // 按文件大小自动分级放大每包负荷，配合服务端 .part 续传断点。
+  const chunk = uploadChunkSize(file.size);
   const base = CFG.fsBase.replace(/\/$/,'') + '/upload?dir=' + enc(dir) + '&name=' + enc(file.name);
-  if(file.size <= chunk){
-    progress('upProgress', 0.4);
-    const r = await fsReq('/upload?dir='+enc(dir)+'&name='+enc(file.name),
-      {method:'POST', body:file, headers:{'Content-Type':'application/octet-stream'}, timeout:120000});
-    if(r && r.ok === false) throw new Error(r.error || '上传失败');
-    progress('upProgress', 1);
-    return;
-  }
-  let offset = 0;
-  while(offset < file.size){
-    const blob = file.slice(offset, Math.min(file.size, offset + chunk));
+  let offset = (await uploadStatus(file.name)).offset;
+  let retries = 0;
+  setCard('running', file.size ? offset / file.size : 0);
+  while(true){
+    const end = Math.min(file.size, offset + chunk);
+    const blob = file.slice(offset, end);
     const url = base + '&offset=' + offset + '&total=' + file.size;
-    const resp = await fetch(url, {method:'POST', body:blob,
-      headers:{'Content-Type':'application/octet-stream'}});
+    const ctrl = new AbortController();
+    const timer = setTimeout(()=>ctrl.abort(), 180000);
+    let resp, body;
+    try{
+      resp = await fetch(url, {method:'POST', body:blob,
+        headers:{'Content-Type':'application/octet-stream'}, signal:ctrl.signal});
+      body = await resp.json().catch(()=>({}));
+    }catch(e){
+      clearTimeout(timer);
+      retries++;
+      if(retries > 3)
+        throw new Error('上传中断（'+e.message+'），已保存 '+fmt(offset)+'/'+fmt(file.size)+'，可重试续传');
+      setCard('running', file.size ? offset / file.size : 0, '网络中断，正在从断点续传…');
+      try{ offset = (await uploadStatus(file.name)).offset; }catch(_){}
+      setCard('running', file.size ? offset / file.size : 0, '');
+      continue;
+    }finally{ clearTimeout(timer); }
     if(resp.status === 409){
-      const j = await resp.json(); offset = Number(j.offset)||0; continue;
+      offset = Number(body.offset)||0;
+      retries = 0;
+      setCard('running', file.size ? offset / file.size : 0);
+      continue;
     }
-    if(!resp.ok) throw new Error('HTTP ' + resp.status);
-    offset += blob.size;
-    progress('upProgress', offset / file.size);
+    if(!resp.ok || body.ok === false)
+      throw new Error(body.error || ('HTTP ' + resp.status));
+    offset = Number(body.offset) || end;
+    retries = 0;
+    setCard('running', file.size ? Math.min(1, offset / file.size) : 1);
+    if(body.complete || offset >= file.size) break;
   }
+  setCard('done', 1);
 }
 async function uploadLocal(){
   const input = $('fileInput');
   const files = [...input.files];
   if(!files.length || !S.groupId){ toast('请先选择房间与本地文件'); return; }
   $('btnUpload').disabled = true;
+  toast('开始上传 '+files.length+' 个文件，进度见浮动卡片');
+  const batchId = 'u-' + Date.now() + '-' + Math.random().toString(36).slice(2,8);
+  const room = curRoom();
   let ok = 0;
   try{
     for(const f of files){
+      const card = {kind:'upload', batchId, guid:'', category:S.category, path:f.name,
+                    label:'本地上传', size:f.size, roomId:room.roomId,
+                    state:'pending', ratio:0, error:''};
+      upsertCard(card);
       try{
-        await uploadToFs(f);
+        await uploadToFs(f, card);
         ok++; addTask('ok','上传成功 ['+S.category+'] '+f.name+' ('+fmt(f.size)+')');
-      }catch(e){ addTask('err','上传失败 '+f.name+'：'+e.message); }
+      }catch(e){
+        upsertCard(Object.assign({}, card, {state:'failed', error:e.message}));
+        addTask('err','上传失败 '+f.name+'：'+e.message+'（可重试自动续传）');
+      }
     }
-    toast('上传完成 '+ok+'/'+files.length);
+    toast('上传完成 '+ok+'/'+files.length+'，进度见浮动卡片');
     await loadFiles();
-  } finally { input.value=''; progress('upProgress',-1); $('btnUpload').disabled=false; }
+  } finally { input.value=''; $('btnUpload').disabled=false; }
 }
 async function fetchBlob(url){
   const r = await fetch(url);
@@ -534,6 +693,34 @@ async function downloadOne(f){
     addTask('ok','下载成功 '+f.name+' ('+fmt(blob.size)+')');
   }catch(e){ addTask('err','下载失败 '+f.name+'：'+e.message); toast('下载失败：'+e.message); }
 }
+async function renameOne(f){
+  const newName = prompt('重命名文件', f.name);
+  if(newName === null) return;
+  const name = String(newName).trim();
+  if(!name || name==='.' || name==='..' || name.includes('/') || name.includes('\\')){
+    toast('文件名不合法'); return;
+  }
+  if(name === f.name) return;
+  try{
+    const r = await fsReq('/api/fs/rename', {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({root:rootIndex(), from:f.path, to:curDir()+'/'+name})});
+    if(r && r.ok === false) throw new Error(r.error||'重命名失败');
+    S.selectedFiles.delete(fileKey(f));
+    addTask('ok','重命名成功 '+f.name+' → '+name);
+    await loadFiles();
+  }catch(e){ addTask('err','重命名失败 '+f.name+'：'+e.message); toast('重命名失败：'+e.message); }
+}
+async function deleteOne(f){
+  if(!confirm('确认删除文件「'+f.name+'」？')) return;
+  try{
+    const r = await fsReq('/api/fs/delete', {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({root:rootIndex(), path:f.path})});
+    if(r && r.ok === false) throw new Error(r.error||'删除失败');
+    S.selectedFiles.delete(fileKey(f));
+    addTask('ok','删除成功 '+f.name);
+    await loadFiles();
+  }catch(e){ addTask('err','删除失败 '+f.name+'：'+e.message); toast('删除失败：'+e.message); }
+}
 async function deleteSelected(){
   const list = [...S.selectedFiles.values()];
   if(!list.length){ toast('请先选择要删除的文件'); return; }
@@ -551,9 +738,15 @@ async function deleteSelected(){
   toast('删除完成 '+ok+'/'+list.length);
   await loadFiles();
 }
-async function pushSelected(){
-  const files = [...S.selectedFiles.values()];
+async function pushOne(f){
   const guids = [...S.selectedGuids];
+  if(!guids.length){ toast('请先在左侧勾选推送终端'); return; }
+  await pushFilesToGuids([f], guids);
+}
+async function pushSelected(){
+  await pushFilesToGuids([...S.selectedFiles.values()], [...S.selectedGuids]);
+}
+async function pushFilesToGuids(files, guids){
   if(!S.groupId || !files.length || !guids.length){ toast('请选择房间、文件与终端'); return; }
   const fsGuid = S.fsState && S.fsState.sdkGuid;
   const fsPort = S.fsState && S.fsState.ports && S.fsState.ports.proto;
@@ -565,6 +758,14 @@ async function pushSelected(){
   const room = curRoom();
   const roomDir = roomOf(room);
   const payloadFiles = files.map(f => ({category:f.category, path:f.name, size:f.size}));
+  const batchId = 'b-' + Date.now() + '-' + Math.random().toString(36).slice(2,8);
+  S.activeBatchId = batchId;
+  for(const guid of guids){
+    for(const f of files){
+      upsertCard({batchId, guid, category:f.category, path:f.name,
+                  state:'pending', ratio:0, error:''});
+    }
+  }
   $('btnPush').disabled = true;
   const total = guids.length;
   let done = 0, ok = 0;
@@ -574,19 +775,26 @@ async function pushSelected(){
     try{
       const resp = await avReq('/api/file-command', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({kind:'file.command', op:'fileserver-pull',
+        body:JSON.stringify({kind:'file.command', op:'fileserver-pull', batchId,
           groupId:S.groupId, roomId:room.roomId, roomDir, targetGuid:guid,
           fileserverHost:location.hostname, fileserverPort:fsPort,
           fileserverGuid:fsGuid, files:payloadFiles})});
       if(resp && resp.ok === false) throw new Error(resp.error || '下发通知被拒绝');
       ok++;
       addTask('ok','已通知 '+guid+' 直连文件服务器拉取 '+payloadFiles.length+' 个文件');
-    }catch(e){ addTask('err','通知 '+guid+' 失败：'+e.message); }
+    }catch(e){
+      addTask('err','通知 '+guid+' 失败：'+e.message);
+      for(const f of files){
+        upsertCard({batchId, guid, category:f.category, path:f.name,
+                    state:'failed', ratio:0, error:'通知下发失败：'+e.message});
+      }
+    }
     done++; progress('pushProgress', done/total);
     $('pushStat').textContent = done+'/'+total;
   }
-  toast('分发通知完成 '+ok+'/'+total+' 个终端');
+  toast('分发通知完成 '+ok+'/'+total+' 个终端，文件进度见浮动卡片');
   progress('pushProgress',-1);
+  pollDispatchProgress();
   renderDispatch();
 }
 
@@ -598,7 +806,7 @@ async function loadFiles(){
     const d = await fsReq('/api/tree?root='+rootIndex()+'&path='+enc(curDir()));
     S.fsFiles = (d.entries||[]).filter(e=>!e.dir).map(e=>({
       name:e.name, path:curDir()+'/'+e.name, category:S.category, size:e.size,
-      groupId:S.groupId, roomId:curRoom().roomId
+      mtime:e.mtime, groupId:S.groupId, roomId:curRoom().roomId
     }));
   }catch(e){ addTask('err','文件列表刷新失败：'+e.message); }
   S.selectedFiles.clear();
@@ -620,7 +828,11 @@ async function refreshAll(){
     S.accessClients = (c && c.clients) || [];
     S.accessByGuid = new Map(S.accessClients.map(x => [x.guid, x]));
   }catch(e){ S.accessClients = []; S.accessByGuid = new Map(); }
-  renderRooms(); renderPlayers(); renderNodes(); renderHeader(); await loadFiles();
+  for(const c of S.cards.values()){
+    if(S.accessByGuid.has(c.guid) || currentMembers().some(m=>m.guid===c.guid))
+      c.label = labelOf(c.guid);
+  }
+  renderRooms(); renderPlayers(); renderNodes(); renderHeader(); renderCards(); await loadFiles();
 }
 function connectWs(){
   try{
@@ -632,12 +844,24 @@ function connectWs(){
     ws.onclose = ()=>{ S.wsOnline=false; renderHeader(); setTimeout(connectWs,3000); };
     ws.onerror = ()=>{ S.wsOnline=false; renderHeader(); };
     ws.onmessage = e => {
-      try{ const d=JSON.parse(e.data); if(d.kind==='monitor.tick') refreshAll(); }catch(_){}
+      try{
+        const d=JSON.parse(e.data);
+        if(d.kind==='monitor.tick'){
+          if(Array.isArray(d.dispatchProgress)) applyProgress(d.dispatchProgress);
+          if((++S.tickCount % 5) === 0) refreshAll();
+        }
+      }catch(_){}
     };
   }catch(_){ S.wsOnline=false; renderHeader(); }
 }
 
 function bind(){
+  $('roomSelect').onchange = e => {
+    S.groupId = Number(e.target.value)||0;
+    S.selectedGuids.clear();
+    S.selectedFiles.clear();
+    refreshAll();
+  };
   $('btnRefresh').onclick = ()=>{ refreshAll(); toast('已刷新'); };
   $('btnFileRefresh').onclick = loadFiles;
   $('catTabs').onclick = e => {
@@ -651,6 +875,7 @@ function bind(){
   $('btnSelReplica').onclick = ()=>{ S.selectedGuids.clear(); currentMembers().filter(m=>!m.primary).forEach(m=>S.selectedGuids.add(m.guid)); renderPlayers(); };
   $('btnSelNone').onclick = ()=>{ S.selectedGuids.clear(); renderPlayers(); };
   $('btnUpload').onclick = ()=>{ if(!S.groupId){toast('请先选择房间');return;} $('fileInput').click(); };
+  $('fileInput').multiple = true;
   $('fileInput').onchange = uploadLocal;
   $('btnMkdir').onclick = async ()=>{
     if(!S.groupId){ toast('请先选择房间'); return; }
@@ -683,7 +908,9 @@ function bind(){
   $('btnFlowClose').onclick = ()=>$('flowModal').style.display='none';
 }
 
-bind(); renderTasks(); refreshAll(); connectWs(); setInterval(refreshAll, 5000);
+bind(); renderTasks(); refreshAll(); connectWs();
+setInterval(refreshAll, 5000);
+setInterval(()=>{ pollDispatchProgress(); sweepCards(); }, 3000);
 </script>
 </body>
 </html>

@@ -1,0 +1,16 @@
+{
+   "description": "SyncPlayer Android deployment (x86_64)",
+   "qt": "C:/Qt/5.15.2/android",
+   "sdk": "C:/Users/50853/AppData/Local/Android/Sdk",
+   "sdkBuildToolsRevision": "36.1.0",
+   "ndk": "C:/Users/50853/AppData/Local/Android/Sdk/ndk/23.2.8568313",
+   "toolchain-prefix": "llvm",
+   "tool-prefix": "llvm",
+   "ndk-host": "windows-x86_64",
+   "architectures": {"x86_64":"x86_64-linux-android"},
+   "android-min-sdk-version": "23",
+   "android-target-sdk-version": "30",
+   "stdcpp-path": "C:/Users/50853/AppData/Local/Android/Sdk/ndk/23.2.8568313/toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/",
+   "android-package-source-directory": "D:/TraeCode/SyncPlayer/android",
+   "application-binary": "sp_android_player"
+}

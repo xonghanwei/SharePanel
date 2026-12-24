@@ -1,0 +1,1 @@
+{"adminPort":46000,"backupPort":45001,"bindAddress":"0.0.0.0","connectionCount":5,"controlPort":45000,"filePort":45002,"listening":true,"materialDir":"D:/SyncPlayer/materials","maxHostsPerRoom":1,"maxReplicasPerRoom":16,"maxRooms":8,"part":"serverInfo","schemaVersion":1,"serverEpoch":9,"sessionJoinRejected":2,"sessionJoins":33}

@@ -1,0 +1,27 @@
+{
+    "clients": [
+        {
+            "agentVersion": "1.0.0",
+            "apps": [
+                {
+                    "exePath": "D:/TraeCode/SyncPlayer-baseline/build/deploy/SyncPlayer/sp_host_ui.exe",
+                    "guid": "11111111-1111-1111-1111-111111111111",
+                    "id": "host",
+                    "key": "host",
+                    "mac": "",
+                    "name": "主播",
+                    "pid": 0,
+                    "running": false,
+                    "sha256": "397d615bb27139e609ddb94f523869238e1e11af6398c9a8963a94e571a22146",
+                    "version": "0.1.0.0"
+                }
+            ],
+            "commands": [
+            ],
+            "deviceId": "web-live",
+            "hostname": "xong",
+            "lastSeenMs": 1796374345107,
+            "platform": "windows"
+        }
+    ]
+}

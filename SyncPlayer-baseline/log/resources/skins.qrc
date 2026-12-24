@@ -1,0 +1,7 @@
+<RCC>
+    <qresource>
+        <file>skins/dark.qss</file>
+        <file>skins/light.qss</file>
+        <file>skins/ocean.qss</file>
+    </qresource>
+</RCC>

@@ -36,6 +36,7 @@ struct GroupServerHttpRequest {
     QString path;
     QUrlQuery query;
     QByteArray body;
+    QByteArray rangeHeader; // raw Range header for HTTP media streaming
 };
 
 struct GroupServerHttpResponse {
@@ -43,6 +44,7 @@ struct GroupServerHttpResponse {
     QByteArray reason;
     QByteArray contentType = "application/json; charset=utf-8";
     QByteArray body;
+    QByteArray extraHeaders; // CRLF-terminated extra response headers
 };
 
 // Shared HTTP + WebSocket management console transport for the three group
@@ -201,15 +203,17 @@ protected:
     static QByteArray corsHeaders() {
         return "Access-Control-Allow-Origin: *\r\n"
                "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-               "Access-Control-Allow-Headers: Content-Type\r\n";
+               "Access-Control-Allow-Headers: Content-Type, Range\r\n";
     }
 
     void respond(QTcpSocket* socket, int status, const QByteArray& reason,
-                 const QByteArray& contentType, const QByteArray& body) {
+                 const QByteArray& contentType, const QByteArray& body,
+                 const QByteArray& extraHeaders = QByteArray()) {
         QByteArray head = "HTTP/1.1 " + QByteArray::number(status) + " " +
                           reason + "\r\n";
         head += "Content-Type: " + contentType + "\r\n";
         head += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+        head += extraHeaders;
         head += corsHeaders();
         head += "Cache-Control: no-store\r\n";
         head += "Connection: close\r\n\r\n";
@@ -221,11 +225,13 @@ protected:
     static QByteArray reasonForStatus(int status) {
         switch (status) {
         case 200: return "OK";
+        case 206: return "Partial Content";
         case 400: return "Bad Request";
         case 403: return "Forbidden";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 413: return "Payload Too Large";
+        case 416: return "Range Not Satisfiable";
         default: return "OK";
         }
     }
@@ -234,7 +240,7 @@ protected:
         respond(socket, response.status,
                 response.reason.isEmpty() ? reasonForStatus(response.status)
                                           : response.reason,
-                response.contentType, response.body);
+                response.contentType, response.body, response.extraHeaders);
     }
 
 private:
@@ -290,12 +296,15 @@ private:
             return;
         }
         qint64 contentLength = 0;
+        QByteArray rangeHeader;
         for (const QByteArray& line : lines) {
             const int colon = line.indexOf(':');
             if (colon <= 0) continue;
-            if (line.left(colon).trimmed().compare(
-                    "Content-Length", Qt::CaseInsensitive) == 0) {
+            const QByteArray name = line.left(colon).trimmed();
+            if (name.compare("Content-Length", Qt::CaseInsensitive) == 0) {
                 contentLength = line.mid(colon + 1).trimmed().toLongLong();
+            } else if (name.compare("Range", Qt::CaseInsensitive) == 0) {
+                rangeHeader = line.mid(colon + 1).trimmed();
             }
         }
         if (contentLength < 0 || contentLength > maxRequestBody_) {
@@ -313,6 +322,7 @@ private:
         request.path = url.path();
         request.query = QUrlQuery(url);
         request.body = buffer.mid(bodyStart, static_cast<int>(contentLength));
+        request.rangeHeader = rangeHeader;
         buffer.clear();
         ++requestCount_;
         if (request.method == "OPTIONS") {
@@ -367,6 +377,13 @@ private:
                     legacy.path = url.path();
                     legacy.query = QUrlQuery(url);
                     legacy.body = QByteArray::fromStdString(request.body);
+                    for (const auto& header : request.headers) {
+                        if (header.name == "range") {
+                            legacy.rangeHeader =
+                                QByteArray::fromStdString(header.value);
+                            break;
+                        }
+                    }
                     const GroupServerHttpResponse response =
                         legacy.method == "OPTIONS"
                             ? GroupServerHttpResponse{}
@@ -375,9 +392,18 @@ private:
                         legacy.method == "OPTIONS" ? 204 : response.status,
                         response.contentType.toStdString(),
                         std::string(response.body.constData(), response.body.size())};
+                    for (const QByteArray& line : response.extraHeaders.split('\n')) {
+                        const QByteArray trimmed = line.trimmed();
+                        const int colon = trimmed.indexOf(':');
+                        if (colon > 0) {
+                            out.headers.push_back({
+                                trimmed.left(colon).trimmed().toLower().toStdString(),
+                                trimmed.mid(colon + 1).trimmed().toStdString()});
+                        }
+                    }
                     out.headers.push_back({"access-control-allow-origin", "*"});
                     out.headers.push_back({"access-control-allow-methods", "GET, POST, OPTIONS"});
-                    out.headers.push_back({"access-control-allow-headers", "Content-Type"});
+                    out.headers.push_back({"access-control-allow-headers", "Content-Type, Range"});
                     return out;
                 },
                 &bridgeError)) {

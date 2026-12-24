@@ -1,0 +1,18 @@
+# 构建产物
+/build/
+build-*/
+dist/
+bin/
+.screenshots/
+
+# Android 签名密钥与密码（不要提交）
+android/keystore/
+
+# e2e 运行产物、本地缓存与测试素材（体积大，不入库）
+/e2e-rk3576/materials/
+/e2e-rk3576/run-*/
+/e2e-light-test/
+/host-cache/
+/incoming/
+/materials/
+/--help

@@ -1,0 +1,482 @@
+/* SyncPlayer — 海洋皮肤（参考 SuperPlayer 皮肤规范） */
+
+* { outline: none; }
+
+QWidget {
+    color: #d6f1f4;
+    font-family: "Microsoft YaHei UI", "Segoe UI", "Noto Sans CJK SC", "WenQuanYi Zen Hei", sans-serif;
+    font-size: 12px;
+}
+
+QLabel {
+    color: #d6f1f4;
+    background: transparent;
+}
+
+QToolTip {
+    color: #e9ffff;
+    background-color: #0d3640;
+    border: 1px solid #16c1c8;
+    border-radius: 4px;
+    padding: 4px 8px;
+}
+
+QMenu {
+    background-color: #0b2b33;
+    border: 1px solid #1c4d5a;
+    border-radius: 6px;
+    padding: 6px;
+}
+QMenu::item {
+    padding: 6px 24px 6px 18px;
+    border-radius: 4px;
+}
+QMenu::item:selected {
+    background-color: #14515c;
+    color: #ffffff;
+}
+QMenu::separator {
+    height: 1px;
+    background: #1a414b;
+    margin: 4px 8px;
+}
+
+/* ---------------- 服务端 ---------------- */
+
+QWidget#ServerWindow {
+    background: #05202a;
+}
+
+/* ---------------- 播放器 ---------------- */
+
+QWidget#PlayerWindow {
+    background: #03080b;
+}
+
+/* ---------------- 无标题窗口标题栏 ---------------- */
+
+#TitleBar {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                stop:0 #0a3a46, stop:0.55 #072b34, stop:1 #05202a);
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
+    border-bottom: 1px solid #15414d;
+}
+
+#TitleIcon {
+    min-width: 26px;
+    max-width: 26px;
+    min-height: 26px;
+    max-height: 26px;
+    border-radius: 6px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                stop:0 #16c1c8, stop:1 #0e8c96);
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 13px;
+}
+
+#TitleText {
+    font-size: 15px;
+    font-weight: 600;
+    color: #e6ffff;
+}
+
+#TitleMeta {
+    color: #6fb4bd;
+    font-size: 11px;
+}
+
+QPushButton#SysMenuButton {
+    background: transparent;
+    border: 1px solid #1c4d5a;
+    border-radius: 6px;
+    padding: 4px 12px;
+    color: #a9d4da;
+}
+QPushButton#SysMenuButton:hover {
+    background: #11505c;
+    border-color: #16c1c8;
+    color: #ffffff;
+}
+
+QPushButton#WinButton {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: #8fb9c0;
+    font-size: 13px;
+    min-width: 38px;
+    max-width: 38px;
+    min-height: 28px;
+    max-height: 28px;
+}
+QPushButton#WinButton:hover {
+    background: #0f4550;
+    color: #ffffff;
+}
+QPushButton#WinButton:checked {
+    background: #14515c;
+    color: #ffffff;
+}
+
+QPushButton#WinCloseButton {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: #8fb9c0;
+    font-size: 14px;
+    min-width: 38px;
+    max-width: 38px;
+    min-height: 28px;
+    max-height: 28px;
+}
+QPushButton#WinCloseButton:hover {
+    background: #c0392b;
+    color: #ffffff;
+}
+
+/* 浮层工具栏按钮（顶部图标 / 底部文字），半透明适配视频底 */
+QToolButton#OverlayToolButton {
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 6px;
+    padding: 3px 10px;
+    color: #e6ffff;
+}
+QToolButton#OverlayToolButton:hover {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.35);
+    color: #ffffff;
+}
+QToolButton#OverlayToolButton:pressed {
+    background: rgba(255, 255, 255, 0.30);
+}
+QToolButton#OverlayToolButton:checked,
+QToolButton#OverlayToolButton[active="true"] {
+    background: rgba(22, 193, 200, 0.45);
+    border: 1px solid rgba(140, 240, 245, 0.90);
+    color: #ffffff;
+}
+QToolButton#OverlayToolButton:disabled {
+    color: rgba(255, 255, 255, 0.35);
+    border-color: rgba(255, 255, 255, 0.08);
+    background: transparent;
+}
+
+QWidget#MaterialPanel {
+    background: rgba(5, 32, 42, 238);
+    border-left: 1px solid #15414d;
+}
+
+QFrame#FloatingToolbar {
+    background: rgba(9, 45, 55, 228);
+    border: 1px solid #1c4d5a;
+    border-radius: 10px;
+}
+
+QToolButton#ToolButton, QPushButton#ToolButton {
+    background: #0c3741;
+    border: 1px solid #1b4c57;
+    border-radius: 7px;
+    padding: 4px 12px;
+    color: #a9d4da;
+}
+QToolButton#ToolButton:hover, QPushButton#ToolButton:hover {
+    background: #11505c;
+    border-color: #16c1c8;
+    color: #ffffff;
+}
+QToolButton#ToolButton:pressed, QPushButton#ToolButton:pressed {
+    background: #082b34;
+}
+QToolButton#ToolButton:checked, QPushButton#ToolButton:checked {
+    background: #0d6f7b;
+    border-color: #2ee6e0;
+    color: #ffffff;
+}
+QToolButton#ToolButton:disabled, QPushButton#ToolButton:disabled {
+    color: #5d848c;
+    background: #08252d;
+    border-color: #123943;
+}
+
+QLabel#PanelTitle {
+    color: #e3ffff;
+    font-weight: 600;
+    font-size: 13px;
+}
+
+QLabel#HintLabel {
+    color: #6fa4ad;
+    font-size: 11px;
+}
+
+QLabel#ToastLabel {
+    color: #ffe9e5;
+    background: rgba(140, 45, 36, 225);
+    border: 1px solid #c0392b;
+    border-radius: 6px;
+    padding: 6px 14px;
+}
+
+/* 画面左上角素材名提示：半透明底，显示几秒后自动隐藏。 */
+QLabel#MaterialNameLabel {
+    color: #e6fbfb;
+    background: rgba(0, 0, 0, 150);
+    border: 1px solid rgba(22, 193, 200, 120);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+}
+
+QLabel#TransferLabel {
+    color: #d9fbfa;
+    background: rgba(8, 36, 42, 225);
+    border: 1px solid #16c1c8;
+    border-radius: 8px;
+    padding: 6px 14px;
+    font-size: 12px;
+}
+
+/* ---------------- 通用控件 ---------------- */
+
+QPushButton {
+    background: #0c3741;
+    border: 1px solid #1b4c57;
+    border-radius: 6px;
+    padding: 5px 12px;
+    color: #a9d4da;
+}
+QPushButton:hover {
+    background: #11505c;
+    border-color: #16c1c8;
+    color: #ffffff;
+}
+QPushButton:pressed {
+    background: #082b34;
+}
+QPushButton:disabled {
+    color: #5d848c;
+    background: #08252d;
+    border-color: #123943;
+}
+
+QListWidget, QTableWidget {
+    background: #08252d;
+    border: 1px solid #15414d;
+    border-radius: 6px;
+    padding: 4px;
+    alternate-background-color: #0a2d36;
+    selection-background-color: #14515c;
+    selection-color: #ffffff;
+}
+QListWidget::item {
+    padding: 6px 4px;
+    border-radius: 6px;
+    color: #b9dfe4;
+}
+QListWidget::item:hover {
+    background: #0f3a45;
+}
+QListWidget::item:selected {
+    background: #14515c;
+    color: #ffffff;
+    border: 1px solid #16c1c8;
+}
+QTableWidget {
+    gridline-color: #123943;
+}
+QTableWidget::item {
+    padding: 4px 6px;
+    border: none;
+    color: #b9dfe4;
+}
+QTableWidget::item:selected {
+    background: #14515c;
+    color: #ffffff;
+}
+
+QHeaderView {
+    background: #0a2a33;
+    border: none;
+}
+QHeaderView::section {
+    background: #0a2a33;
+    color: #e3ffff;
+    padding: 6px 8px;
+    border: none;
+    border-right: 1px solid #15414d;
+    border-bottom: 1px solid #15414d;
+    font-weight: 600;
+}
+
+QPlainTextEdit {
+    background: #04181f;
+    border: 1px solid #123943;
+    border-radius: 6px;
+    color: #b9dfe4;
+    font-family: "Consolas", "Cascadia Mono", "DejaVu Sans Mono", monospace;
+    font-size: 12px;
+    selection-background-color: #14515c;
+}
+
+QComboBox, QLineEdit, QDateTimeEdit, QSpinBox, QDoubleSpinBox {
+    background: #08252d;
+    border: 1px solid #1b4c57;
+    border-radius: 6px;
+    padding: 4px 8px;
+    color: #d6f1f4;
+    min-height: 18px;
+    selection-background-color: #14515c;
+    selection-color: #ffffff;
+}
+QComboBox:hover, QLineEdit:hover, QDateTimeEdit:hover,
+QSpinBox:hover, QDoubleSpinBox:hover {
+    border-color: #16c1c8;
+}
+QComboBox::drop-down, QDateTimeEdit::drop-down {
+    border: none;
+    width: 18px;
+}
+QComboBox QAbstractItemView {
+    background: #0b2b33;
+    color: #d6f1f4;
+    border: 1px solid #1c4d5a;
+    selection-background-color: #14515c;
+    selection-color: #ffffff;
+}
+
+QCheckBox {
+    spacing: 6px;
+    color: #a9d4da;
+}
+QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #1b4c57;
+    border-radius: 3px;
+    background: #08252d;
+}
+QCheckBox::indicator:checked {
+    background: #16c1c8;
+    border-color: #16c1c8;
+}
+
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 2px;
+}
+QScrollBar::handle:vertical {
+    background: #14515c;
+    border-radius: 4px;
+    min-height: 24px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #16a1a8;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0;
+}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: transparent;
+}
+QScrollBar:horizontal {
+    background: transparent;
+    height: 8px;
+    margin: 2px;
+}
+QScrollBar::handle:horizontal {
+    background: #14515c;
+    border-radius: 4px;
+    min-width: 24px;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0;
+}
+
+QDialog, QMessageBox {
+    background: #05202a;
+}
+QDialog QLabel {
+    color: #b9dfe4;
+}
+
+/* ---------------- 灯光库 / 录制页 ---------------- */
+
+QTabWidget::pane {
+    border: 1px solid #1b4c57;
+    background: #08252d;
+    border-radius: 6px;
+    top: -1px;
+}
+QTabBar::tab {
+    background: #0a2a33;
+    border: 1px solid #1b4c57;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 6px 16px;
+    margin-right: 2px;
+    color: #8fb9c0;
+}
+QTabBar::tab:hover {
+    background: #0f3a45;
+    color: #d6f1f4;
+}
+QTabBar::tab:selected {
+    background: #14515c;
+    color: #ffffff;
+    border-color: #16c1c8;
+}
+
+QWidget#LightingPage, QWidget#RecordPage {
+    background: transparent;
+}
+QWidget#LightingVideoPreview {
+    background: #04181f;
+    border: 1px solid #1b4c57;
+    border-radius: 6px;
+}
+QWidget#LightingAudioWaveform {
+    border: 1px solid #1b4c57;
+    border-radius: 6px;
+    qproperty-backgroundColor: #04181f;
+    qproperty-gridColor: #123943;
+    qproperty-waveColor: #245a66;
+    qproperty-playedColor: #16c1c8;
+    qproperty-playheadColor: #ffc107;
+    qproperty-hintColor: #7fa8b0;
+}
+QLabel#LightingHint {
+    color: #7fa8b0;
+}
+
+QSlider#RecordProgress {
+    min-height: 24px;
+    qproperty-startMarkerColor: #22c55e;
+    qproperty-endMarkerColor: #ef4444;
+    qproperty-bandColor: #16c1c8;
+}
+QSlider#RecordProgress::groove:horizontal {
+    height: 6px;
+    background: #08252d;
+    border: 1px solid #1b4c57;
+    border-radius: 3px;
+}
+QSlider#RecordProgress::sub-page:horizontal {
+    background: #16c1c8;
+    border-radius: 3px;
+}
+QSlider#RecordProgress::add-page:horizontal {
+    background: #08252d;
+    border-radius: 3px;
+}
+QSlider#RecordProgress::handle:horizontal {
+    width: 12px;
+    margin: -5px 0;
+    border-radius: 6px;
+    background: #e6ffff;
+    border: 1px solid #16c1c8;
+}

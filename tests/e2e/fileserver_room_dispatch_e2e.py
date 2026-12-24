@@ -9,7 +9,11 @@
   RD-05 /api/state 暴露 sdkGuid 与 proto 端口，fileserver-pull 轻量通知契约
   RD-06 接入服务器 /api/clients 免登录 CORS（旧栈 + Drogon）
   RD-07 页面左栏按房间分组并展示 IP/名称/ID/账号/连接时间/在线时长
-  RD-08 主播与分播各自直连 FileServer（19605）拉取同一素材且 SHA-256 一致
+  RD-08 主播与分播各自直连 FileServer（19605）多文件勾选拉取，SHA-256 一致且
+        每个文件真实进度/成功回执进入 /api/dispatch-progress
+  RD-09 页面浮动卡片与真实进度/成功/失败状态渲染能力
+  RD-10 文件行显示大小/修改时间与下载/推送/重命名/删除操作，中文名大文件分片续传
+  RD-11 关闭浮动卡片后写入黑名单，WS/轮询不再重建已关闭卡片
 
 用法：python3 tests/e2e/fileserver_room_dispatch_e2e.py [--host 127.0.0.1]
 """
@@ -65,11 +69,11 @@ def main():
         if (s != 200 or "text/html" not in h.get("content-type", "")
                 or "房间分发控制台" not in txt or "在线终端" not in txt
                 or "房间文件库" not in txt or "分发控制台" not in txt
-                or "sourceTabs" in txt or "roomSelect" in txt
+                or "sourceTabs" in txt or "roomSelect" not in txt
                 or "音视频房间媒体目录" in txt):
             ok = False
             detail = "port=%d status=%d ct=%s" % (port, s, h.get("content-type"))
-    check("RD-01", ok, detail or "双栈内联返回 HTML，单房间根目录与音频/视频/灯光分类")
+    check("RD-01", ok, detail or "双栈内联返回 HTML，统一房间切换与单房间根目录")
 
     # RD-02: CORS on AV server (legacy + Drogon)
     ok = True
@@ -172,15 +176,15 @@ def main():
     s, b, _ = fetch(fs, "GET", page)
     txt = b.decode("utf-8", "replace")
     required = [
-        "accessBase", "cfgAccess", "accessClients", "accessByGuid",
-        "for(const r of S.rooms)", 'class="grouphead', "data-group=",
-        "S.accessByGuid.get(m.guid)", "ID '+esc(m.guid)", "账号 '+esc(m.account||c.account",
+        "roomSelect", "S.groupId = Number(e.target.value)", "accessBase", "cfgAccess",
+        "accessClients", "accessByGuid", "S.accessByGuid.get(m.guid)",
+        "ID '+esc(m.guid)", "账号 '+esc(m.account||c.account",
         "IP '+esc(c.ip", "MAC '+esc(c.mac", "连接 '+(c.connectedAt",
-        "fmtOnline(c.onlineSeconds)", "其他接入客户端", "fileserver-pull", "sdkGuid",
+        "fmtOnline(c.onlineSeconds)", "fileserver-pull", "sdkGuid",
     ]
     missing = [token for token in required if token not in txt]
     check("RD-07", s == 200 and not missing,
-          "按房间分组 + GUID 关联 IP/名称/ID/账号/连接时间/在线时长" if not missing
+          "统一房间切换 + GUID 关联 IP/名称/ID/账号/连接时间/在线时长" if not missing
           else "缺失标记: %s" % ",".join(missing))
 
     # RD-08: real primary + replica direct pull from FileServer TCP 19605
@@ -190,23 +194,39 @@ def main():
     guids = ("guid-primary-player", "guid-replica-1")
     direct_name = "fs-direct-%s.bin" % tag
     direct_rel = room_dir + "/音频/" + direct_name
-    direct_payload = ("direct-%s-" % tag).encode("utf-8") * 256
+    direct_payload = ("direct-%s-" % tag).encode("utf-8") * 60000
     expected_sha = hashlib.sha256(direct_payload).hexdigest()
+    direct_name2 = "fs-direct2-%s.bin" % tag
+    direct_rel2 = room_dir + "/视频/" + direct_name2
+    direct_payload2 = ("direct2-%s-" % tag).encode("utf-8") * 120000
+    expected_sha2 = hashlib.sha256(direct_payload2).hexdigest()
+    batch_id = "rd08-" + tag
     procs = []
     try:
         s, b, _ = fetch(fs, "POST", "/upload?dir=" +
                         urllib.parse.quote(room_dir + "/音频") + "&name=" + direct_name,
                         direct_payload, headers={"Content-Type": "application/octet-stream"})
         upload_direct = s == 200 and json.loads(b.decode("utf-8")).get("ok")
+        s2, b2, _ = fetch(fs, "POST", "/upload?dir=" +
+                          urllib.parse.quote(room_dir + "/视频") + "&name=" + direct_name2,
+                          direct_payload2, headers={"Content-Type": "application/octet-stream"})
+        upload_direct = upload_direct and s2 == 200 and json.loads(b2.decode("utf-8")).get("ok")
 
         if os.path.isfile(bin_player) and os.path.isdir(cfg_dir):
-            for cfg in ("player-primary.local.json", "player-replica-1.local.json"):
-                log = open("/tmp/sp-rd08-" + cfg + ".log", "wb")
-                env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-                p = subprocess.Popen([bin_player, "--config", cfg_dir + "/" + cfg],
-                                     stdout=log, stderr=subprocess.STDOUT,
-                                     env=env, start_new_session=True)
-                procs.append((p, log))
+            # 若已有外部主播/分播在线，直接复用，避免同 GUID 重复进程冲突。
+            s0, b0, _ = fetch(av, "GET", "/api/players")
+            already_online = []
+            for view in json.loads(b0.decode("utf-8")):
+                if view.get("groupId") == room["groupId"]:
+                    already_online = [m["guid"] for m in view.get("members", [])]
+            if not all(g in already_online for g in guids):
+                for cfg in ("player-primary.local.json", "player-replica-1.local.json"):
+                    log = open("/tmp/sp-rd08-" + cfg + ".log", "wb")
+                    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+                    p = subprocess.Popen([bin_player, "--config", cfg_dir + "/" + cfg],
+                                         stdout=log, stderr=subprocess.STDOUT,
+                                         env=env, start_new_session=True)
+                    procs.append((p, log))
             deadline = time.time() + 20
             online = []
             while time.time() < deadline:
@@ -217,35 +237,70 @@ def main():
                 if all(g in online for g in guids):
                     break
                 time.sleep(0.4)
+            files = [{"category": "音频", "path": direct_name, "size": len(direct_payload)},
+                     {"category": "视频", "path": direct_name2, "size": len(direct_payload2)}]
             dispatched = {}
             if all(g in online for g in guids):
                 for guid in guids:
                     s, b, _ = fetch(av, "POST", "/api/file-command",
                                     {"kind": "file.command", "op": "fileserver-pull",
+                                     "batchId": batch_id,
                                      "groupId": room["groupId"], "roomId": room["roomId"],
                                      "roomDir": room_dir, "targetGuid": guid,
                                      "fileserverHost": "127.0.0.1",
                                      "fileserverPort": fs_port,
                                      "fileserverGuid": fs_guid,
-                                     "files": [{"category": "音频", "path": direct_name,
-                                                "size": len(direct_payload)}]})
+                                     "files": files})
                     j = json.loads(b.decode("utf-8")) if s == 200 else {}
                     dispatched[guid] = bool(j.get("ok") and j.get("dispatched"))
             received = {}
-            deadline = time.time() + 20
+            deadline = time.time() + 25
             while time.time() < deadline:
                 for guid in guids:
-                    path = os.path.join(media_base, guid, "音频", direct_name)
-                    if guid not in received and os.path.isfile(path):
-                        data = open(path, "rb").read()
-                        if hashlib.sha256(data).hexdigest() == expected_sha:
-                            received[guid] = len(data)
-                if len(received) == len(guids):
+                    for cat, name, sha in (("音频", direct_name, expected_sha),
+                                           ("视频", direct_name2, expected_sha2)):
+                        key = (guid, name)
+                        path = os.path.join(media_base, guid, cat, name)
+                        if key not in received and os.path.isfile(path):
+                            data = open(path, "rb").read()
+                            if hashlib.sha256(data).hexdigest() == sha:
+                                received[key] = len(data)
+                if len(received) == len(guids) * 2:
                     break
                 time.sleep(0.4)
+            # 真实进度与成功回执：2 终端 × 2 文件 = 4 条 done 记录
+            done_entries = []
+            deadline = time.time() + 25
+            while time.time() < deadline:
+                sp, bp, _ = fetch(av, "GET", "/api/dispatch-progress?batchId=" +
+                                  urllib.parse.quote(batch_id))
+                entries = json.loads(bp.decode("utf-8")).get("entries", []) if sp == 200 else []
+                done_entries = [e for e in entries if e.get("state") == "done"
+                                and float(e.get("ratio", 0)) >= 0.999]
+                if len(done_entries) == len(guids) * 2:
+                    break
+                time.sleep(0.3)
+            progress_ok = (len(done_entries) == len(guids) * 2 and
+                           {(e["guid"], e["path"]) for e in done_entries} ==
+                           {(g, n) for g in guids for n in (direct_name, direct_name2)})
+            chunk_ok = True
+            for cfg in ("player-primary.local.json", "player-replica-1.local.json"):
+                txt = ""
+                for path in ("/tmp/sp-rd08-" + cfg + ".log",
+                             "/home/xong/logs/supervisor/" +
+                             cfg.replace(".local.json", "") + ".out.log"):
+                    try:
+                        txt += open(path, "r", encoding="utf-8", errors="replace").read()
+                    except Exception:
+                        pass
+                if not any(("chunk=%d" % c) in txt
+                           for c in (262144, 524288, 1048576)):
+                    chunk_ok = False
             check("RD-08", upload_direct and len(dispatched) == len(guids)
-                  and all(dispatched.values()) and len(received) == len(guids),
-                  "主播/分播直连 19605 拉取完成=%s 大小=%s" % (sorted(received), sorted(set(received.values()))))
+                  and all(dispatched.values()) and len(received) == len(guids) * 2
+                  and progress_ok and chunk_ok,
+                  "2 终端 × 2 文件直连 19605 大包拉取与真实进度回执=%d/%d 分级包=%s" %
+                  (len(done_entries), len(guids) * 2, chunk_ok))
         else:
             check("RD-08", False, "未找到 sharepanel-player 可执行文件")
     finally:
@@ -257,11 +312,94 @@ def main():
                 p.kill()
             log.close()
         for guid in guids:
-            dst = os.path.join(media_base, guid, "音频", direct_name)
-            if os.path.isfile(dst):
-                os.remove(dst)
+            for cat, name in (("音频", direct_name), ("视频", direct_name2)):
+                dst = os.path.join(media_base, guid, cat, name)
+                if os.path.isfile(dst):
+                    os.remove(dst)
         fetch(fs, "POST", "/api/fs/delete", {"root": 0, "path": rel})
         fetch(fs, "POST", "/api/fs/delete", {"root": 0, "path": direct_rel})
+        fetch(fs, "POST", "/api/fs/delete", {"root": 0, "path": direct_rel2})
+
+    # RD-09: floating progress cards wired to real /api/dispatch-progress + WS tick
+    s, b, _ = fetch(fs, "GET", page)
+    txt = b.decode("utf-8", "replace")
+    required = ["pushCards", "upsertCard", "applyProgress", "renderCards",
+                "pollDispatchProgress", "dispatchProgress", "/api/dispatch-progress",
+                "batchId", "推送成功", "推送失败", "推送中"]
+    missing = [token for token in required if token not in txt]
+    check("RD-09", s == 200 and not missing,
+          "浮动卡片按文件显示真实进度与成功/失败信息" if not missing
+          else "缺失标记: %s" % ",".join(missing))
+
+    # RD-10: file row metadata/actions + Chinese-name chunked resumable upload
+    s, b, _ = fetch(fs, "GET", page)
+    txt = b.decode("utf-8", "replace")
+    required = ["fmtTime", "mtime:e.mtime", 'data-act="dl"', 'data-act="push"',
+                'data-act="rename"', 'data-act="del"', "/api/upload/status",
+                "pushOne", "renameOne", "deleteOne", "/api/fs/rename",
+                "uploadChunkSize", "kind:'upload'", "上传成功", "上传失败", "上传中"]
+    missing = [token for token in required if token not in txt]
+    cn_name = "8,数之路云平台如何在平台上创建MODBUS协议设备.mp4"
+    cn_rel = room_dir + "/视频/" + cn_name
+    renamed = "8,数之路云平台如何在平台上创建MODBUS协议设备-renamed.mp4"
+    renamed_rel = room_dir + "/视频/" + renamed
+    cn_payload = ("cn-video-%s-" % tag).encode("utf-8") * 120000
+    cn_sha = hashlib.sha256(cn_payload).hexdigest()
+    chunk_size = 1024 * 1024
+    chunk_ok = True
+    try:
+        offset = 0
+        while offset < len(cn_payload):
+            blob = cn_payload[offset:offset + chunk_size]
+            q = ("/upload?dir=" + urllib.parse.quote(room_dir + "/视频") +
+                 "&name=" + urllib.parse.quote(cn_name) +
+                 "&offset=%d&total=%d" % (offset, len(cn_payload)))
+            su, bu, _ = fetch(fs, "POST", q, blob,
+                              headers={"Content-Type": "application/octet-stream"})
+            j = json.loads(bu.decode("utf-8")) if su == 200 else {}
+            if su != 200 or not j.get("ok"):
+                chunk_ok = False
+                break
+            offset = int(j.get("offset", offset + len(blob)))
+        st, sb, _ = fetch(fs, "GET", "/api/upload/status?dir=" +
+                          urllib.parse.quote(room_dir + "/视频") + "&name=" +
+                          urllib.parse.quote(cn_name))
+        status = json.loads(sb.decode("utf-8")) if st == 200 else {}
+        dl_s, dl_b, _ = fetch(fs, "GET", "/download?path=" + urllib.parse.quote(cn_rel))
+        cn_ok = (chunk_ok and status.get("complete") and
+                 status.get("size") == len(cn_payload) and dl_s == 200 and
+                 hashlib.sha256(dl_b).hexdigest() == cn_sha)
+        tr_s, _, _ = fetch(fs, "POST", "/api/fs/rename",
+                           {"root": 0, "from": cn_rel, "to": renamed_rel})
+        tree_s, tree_b, _ = fetch(fs, "GET", "/api/tree?root=0&path=" +
+                                  urllib.parse.quote(room_dir + "/视频"))
+        entries = json.loads(tree_b.decode("utf-8")).get("entries", []) if tree_s == 200 else []
+        renamed_entry = next((e for e in entries if e.get("name") == renamed), None)
+        rename_ok = (tr_s == 200 and renamed_entry is not None and
+                     renamed_entry.get("mtime", 0) > 0 and
+                     renamed_entry.get("size") == len(cn_payload))
+    finally:
+        fetch(fs, "POST", "/api/fs/delete", {"root": 0, "path": cn_rel})
+        fetch(fs, "POST", "/api/fs/delete", {"root": 0, "path": renamed_rel})
+    check("RD-10", s == 200 and not missing and cn_ok and rename_ok,
+          "文件大小/修改时间与四项操作齐全，中文名分片上传 SHA256 与重命名通过"
+          if (not missing and cn_ok and rename_ok) else
+          "缺失标记=%s 分片=%s 重命名=%s" % (",".join(missing), cn_ok, rename_ok))
+
+    # RD-11: dismissed floating cards stay dismissed despite retained server progress
+    s, b, _ = fetch(fs, "GET", page)
+    txt = b.decode("utf-8", "replace")
+    required = ["dismissedCards: new Map()", "function dismissCard(",
+                "function isDismissed(", "if(isDismissed(key)) return;",
+                "el.onclick = ()=>dismissCard(el.dataset.close);",
+                "if(isDismissed(key)) continue;", "40 * 60 * 1000"]
+    missing = [token for token in required if token not in txt]
+    ds, db, _ = fetch(av, "GET", "/api/dispatch-progress")
+    retained = ds == 200 and len(json.loads(db.decode("utf-8")).get("entries", [])) > 0
+    check("RD-11", s == 200 and not missing and retained,
+          "关闭卡片写入黑名单并拦截 WS/轮询重建（服务端进度仍保留）"
+          if (not missing and retained) else
+          "缺失标记=%s 服务端进度保留=%s" % (",".join(missing), retained))
 
     passed = sum(1 for _, ok, _ in results if ok)
     print("SUMMARY: %d/%d PASS" % (passed, len(results)))
