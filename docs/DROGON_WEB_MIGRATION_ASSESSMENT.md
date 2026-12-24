@@ -95,11 +95,11 @@
 |---|---|---:|---|
 | **P0（已完成）** | 公共 `DrogonQtBridge`、CMake 选项 `SP_ENABLE_DROGON_WEB`、DTO/线程规范、`enableReusePort` 绕锁、192.168.1.13 编译与烟测 | 1.5 人日 | 已完成：ON/OFF 均 0 error；双栈并行与降级回退通过 |
 | **P1（已完成）** | 日志服务器 `19630` + Drogon `19632`（`/api/ingest`、`/api/logs?date=`、`/api/dates`）与守护进程 `19620` + Drogon `19631`（`/api/state`、`/api/process/start|stop|restart`、`/api/ui/visibility`） | 2 人日 | 已完成：DP 10/10、全模块 43 PASS / 0 FAIL / 3 N/A、WD 3/3、AC 10/10、GC 11/11；详见 `docs/DROGON_P0_P1_RESULTS.md` |
-| **P2** | `GroupServerWebBase` 与三类分组服务器 Web（含 WS 实时推送、客户端信息卡片与重启） | 3 人日 | GC 11/11；WS 广播延迟与客户端状态刷新正常 |
+| **P2（已完成）** | `GroupServerWebBase` 统一扩展 Drogon HTTP + WS（`/ws/monitor`），三类分组服务器并行 `19633`/`19634`/`19635`，旧接口与旧 WS 不变 | 3 人日 | 已完成：DP 5/5、GC 11/11、WS ping/pong 0～1ms、跨栈广播正常；详见 `docs/DROGON_P2_RESULTS.md` |
 | **P3** | 接入服务器 `18080`（会话鉴权、聚合监控、进程启停）与音视频管理 `19610`（JPEG 帧流、电视墙） | 6 人日 | AC 10/10、AC 14/14、音视频 E2E 24/24；首页免登录/`/super/` 登录次序不变 |
 | **P4** | 表演服务器（已用 QHttpServer）与文件服务器（2230 行 + 大文件流 + Android 约束） | 8 人日 | 仅在评估收益为正时启动；否则保持现状 |
 
-合计全量约 **20 人日**（不含 Windows / RK3576 / Android 的 Drogon 移植）。建议**先执行 P0 + P1**，用试点结果决定是否继续。
+合计全量约 **20 人日**（不含 Windows / RK3576 / Android 的 Drogon 移植）。P0～P2 已完成并保持旧接口与回退开关，后续是否继续 P3 待确认。
 
 ## 7. 验证与验收基线
 
@@ -115,16 +115,17 @@
 | `tests/e2e/software_watchdog_e2e.py` | 3/3 PASS |
 | `tests/e2e/av_management_e2e.py` | 24/24 PASS |
 | `tests/e2e/drogon_p1_e2e.py` | 10/10 PASS（P0/P1 已完成） |
+| `tests/e2e/drogon_p2_e2e.py` | 5/5 PASS（P2 已完成） |
 
-Drogon 专项验收实测（DP-01～DP-07）：
+Drogon 专项验收实测（DP-01～DP-12）：
 - 100 并发 `/api/state` 与 `/api/logs?date=...` 稳定性、无 FD 泄漏；
-- WS 广播 100 条消息延迟与顺序检查；
+- 三类分组服务器旧 WS 与 Drogon `/ws/monitor` tick 契约一致，ping/pong 延迟 0～1ms，跨栈广播正常；
 - `shutdown` 指令后 `drogon::app().quit()` 正常退出、守护进程 7/7 running/healthy；
-- 与迁移前对比 CPU / 内存 / 响应 P99 基线。
+- 与迁移前对比 CPU / 内存 / 响应 P99 基线（P3 专项）。
 
 ## 8. 待决策事项
 
-1. **P0 + P1 试点已完成并作为升级版本交付**（旧接口与开关回退均验证）；是否启动 P2 待确认。
+1. **P0 + P1 + P2 已完成并作为升级版本交付**（旧接口与开关回退均验证）；是否启动 P3 待确认。
 2. 迁移范围限定为 **192.168.1.13 生产 Linux**，还是要求 Windows / RK3576 / Android 同步支持？
 3. 当前 1.8.7 已具备可用的 PostgreSQL ORM，是否需要在 Web 迁移中一并改用 Drogon ORM（建议先保持 Qt SQL / libpq，与 Web 层解耦）；如未来需要 TLS/c-ares，是否恢复 `/opt/drogon-1.9.12-backup` 并以 `-DBUILD_POSTGRESQL=ON` 重编？
 4. 文件服务器是否维持现状（建议先维持，避免大文件流与 Android 约束风险）？

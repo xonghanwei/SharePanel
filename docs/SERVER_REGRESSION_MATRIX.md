@@ -132,6 +132,11 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | DP-05 | 降级回退 | 关闭 `--drogon-web-port` 重启 | 请求旧 Web `/api/state` 与日志查询 | 旧接口与业务数据完整可用，Drogon 端口不监听 | ✅ |
 | DP-06 | 并发稳定性 | 同上 | 100 并发请求 Drogon `/api/state` | 100/100 HTTP 200，无超时 | ✅ |
 | DP-07 | SIGTERM 优雅退出 | 同上 | 对两个进程发送 SIGTERM | 均在超时内正常退出，Drogon IO 线程 join 无卡死 | ✅ |
+| DP-08 | 三类分组服务器 HTTP 契约一致 | 分组通讯转接 `19612`/`19633`、网关管理 `19622`/`19634`、音视频管理 `19610`/`19635` 双栈运行 | 逐路径对比 `/`、`/api/state`、`/api/health`、`/api/servers`、`/api/logs`、`/api/rooms`、`/api/players`、`/api/clients?groupId=1003` | 3 组 × 8 路径状态码与响应体逐字节一致 | ✅ |
+| DP-09 | 三类分组服务器 WS tick 与 ping/pong | 同上，旧 WS `19613`/`19623`/`19611` 与 Drogon `/ws/monitor` | 建立旧 WS 与 Drogon WS，接收首帧 tick，发送 `ping` 并计时 | tick `kind/identity` 与字段集合一致；两侧均返回 `pong`，延迟 < 500ms（实测 0～1ms） | ✅ |
+| DP-10 | 跨栈 WS 广播 | 同上 | 同时连接旧 WS 与 Drogon WS，经 Drogon WS 发送 `ping` | 旧 WS 与 Drogon WS 均收到 `pong`，验证 `broadcastTick()` 双栈同步 | ✅ |
+| DP-11 | 独立实例降级回退与双栈切换 | 临时 `sharepanel-group-server` 配置 | 先以 `--drogon-web-port 0` 启动，再以并行端口重启 | 回退阶段仅旧 Web 可用且 Drogon 端口关闭；启用后 HTML/`state` 一致且跨栈 WS 广播正常；SIGTERM 正常退出 | ✅ |
+| DP-12 | 三组 Drogon 并发稳定性 | 同上 | 100 并发请求三个 Drogon `/api/state` | 100/100 HTTP 200，无超时 | ✅ |
 
 ---
 
