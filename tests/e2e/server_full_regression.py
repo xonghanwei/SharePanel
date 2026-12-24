@@ -509,7 +509,9 @@ for a in ('player-primary','player-replica-1','player-replica-2'):
             code, out, _ = self.shell(cmd)
             lines = [x.strip() for x in out.splitlines() if x.strip()]
             expected = ["1001|web-gateway|smoke-web-proxy", "1002|player-gs-mgmt|guid-player-gs-mgmt"]
-            return (code == 0 and lines == expected, lines)
+            # Additional groups may be bound to the same single-instance group
+            # server, so require the baseline bindings as a subset.
+            return (code == 0 and all(item in lines for item in expected), lines)
         self.check("CM-04", "CM", "group_servers 1001/1002 绑定", cm_binding)
 
         def cm_mqtt():

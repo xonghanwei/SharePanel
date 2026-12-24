@@ -213,3 +213,20 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 ---
 
+## 11. 分组服务器 v2：单实例多线程多分组与 Web/UI 测试表（GS）
+
+> 工程：`D:/CodeBudd/SHarePanelGroupServer`；配置：`config/group-server.json`；生产配置：`/home/xong/SHarePanelGroupServer/config/group-server.json`。
+> 结果记录：`docs/GROUP_SERVER_V2_RESULTS.md`。
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| GS-01 | 配置文件驱动多分组 | `groups[]` 含 2 个分组与 `web/ui/watchdog` | 启动 `sharepanel-group-server --config <json>` | 单进程内每分组 1 个线程 + `QEventLoop`，`/api/state` 显示 `ready=2/groups=2`，`/api/groups` 两组 `ready=true` | ✅ |
+| GS-02 | Web 管理页与 API | Web 必启 | `GET /`、`/api/state`、`/api/groups`、`/api/logs`、`/api/config` | 均 HTTP 200；页面含分组列表/详情/日志；`/api/config` 密码脱敏为 `***` | ✅ |
+| GS-03 | WebSocket 实时推送 | Web 运行 | 对 `web.wsPort` 做 WS 握手 | `101 Switching Protocols`，每秒 `monitor.tick` | ✅ |
+| GS-04 | 桌面 UI 与 Web 同时运行 | Web 运行 | `--ui` 或单独 `group-management-ui --self-test-ms 2500` | 输出 `UI_READY ... requests>=3 groups=2`；X11 窗口存在且 PID 匹配；Web 不受影响 | ✅ |
+| GS-05 | 两分组独立上联与成员接入 | `1001` 与 `1003` 各有管理账号与 `group_servers` 绑定 | 分别向 `19600` 鉴权并按分配结果向 `19601`/`19621` 发 `group.join.req` | 两组分别返回各自 `dispatchToken`；`join ok=true`；上层 `peers` 中两个管理端 `online=1` | ✅ |
+| GS-06 | 旧 CLI 单分组兼容 | 无配置文件 | 以 v1 `--group-id ... --uplink true ...` 启动 | 自动生成单分组配置，行为与 v1 一致；42 项回归全通过 | ✅ |
+| GS-07 | CM-04 绑定基线兼容 | 单实例挂载多分组，`group_servers` 多于 2 行 | 运行 `server_full_regression.py` | CM-04 检查 1001/1002 基线绑定为子集；42/42 PASS | ✅ |
+
+---
+
