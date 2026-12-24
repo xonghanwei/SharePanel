@@ -33,6 +33,7 @@
 
 #include "SharePanel/Group/GroupTypes.h"
 #include "SharePanel/SDK/SharePanelServerSdk.h"
+#include "SharePanel/Logging/UnifiedLog.h"
 #include "SharePanel/Supervisor/SupervisorControl.h"
 
 #include "accessconsolemonitor.h"
@@ -462,9 +463,13 @@ private:
             QStringLiteral("access-server-web.err.log"),
         };
         for (const QString& name : sources) {
+            const QString object = name.left(name.lastIndexOf(QLatin1Char('.')));
             for (const QString& line : readTailLines(QDir(options_.logDir).filePath(name), limit)) {
-                logs.append(QJsonObject{{QStringLiteral("source"), name},
-                                        {QStringLiteral("line"), line.trimmed()}});
+                QJsonObject entry = sc::logging::normalizeLogLine(
+                    line, QStringLiteral("接入服务器"), object);
+                entry.insert(QStringLiteral("source"), name);
+                entry.insert(QStringLiteral("line"), line.trimmed());
+                logs.append(entry);
             }
         }
         return logs;
@@ -555,6 +560,7 @@ private:
             }
             sendJson(state, QJsonObject{
                 {QStringLiteral("ok"), true},
+                {QStringLiteral("format"), QStringLiteral("unified-log-v1")},
                 {QStringLiteral("logDir"), options_.logDir},
                 {QStringLiteral("logs"), recentLogs(limit)},
             });

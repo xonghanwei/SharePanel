@@ -613,18 +613,25 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                     s_code, s_body, _ = self.http_json(port, "/api/state", cookie=ck)
                     l_code, l_body, _ = self.http_json(port, "/api/logs?limit=3", cookie=ck)
                     s_json = json.loads(s_body)
-                    json.loads(l_body)
+                    l_json = json.loads(l_body)
+                    # 统一日志格式：有日志时校验 timestamp/server/event/type/message
+                    entries = (l_json if isinstance(l_json, list)
+                               else l_json.get("logs", l_json.get("entries", [])))
+                    unified = all(
+                        e.get("timestamp") and e.get("server") == name and
+                        e.get("event") and e.get("type") and "message" in e
+                        for e in entries)
                     if (p_code == 200 and s_code == 200 and l_code == 200 and
-                            s_json.get("displayName") == name):
+                            s_json.get("displayName") == name and unified):
                         ok_list.append(name)
                     else:
                         bad.append((name, p_code, s_code, l_code,
-                                    s_json.get("displayName")))
+                                    s_json.get("displayName"), "unified=%s" % unified))
                 except Exception as exc:  # noqa: BLE001
                     bad.append((name, type(exc).__name__, str(exc)[:80]))
             return (not bad and len(ok_list) == 6,
-                    "6/6 Web+/api/state+/api/logs+displayName OK" if not bad else bad)
-        self.check("CM-09", "CM", "六台服务器 Web 状态与中文名称齐全", cm_web_state_logs)
+                    "6/6 Web+/api/state+/api/logs+displayName+unified-log OK" if not bad else bad)
+        self.check("CM-09", "CM", "六台服务器 Web 状态、中文名称与统一日志格式", cm_web_state_logs)
 
         def cm_supervisor_web():
             code, body, _ = self.http_json(19620, "/api/state")

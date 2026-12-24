@@ -1,5 +1,7 @@
 #include "accessconsolemonitor.h"
 
+#include "SharePanel/Logging/UnifiedLog.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -135,7 +137,12 @@ void AccessConsoleMonitor::appendEvent(const QString& kind, const QString& actor
             return;
         }
     }
-    QJsonObject event;
+    QJsonObject event = sc::logging::makeUnifiedLog(
+        QStringLiteral("接入服务器"), kind,
+        kind.endsWith(QLatin1String("offline")) ? QStringLiteral("WARN")
+                                                : QStringLiteral("AUDIT"),
+        detail, name,
+        sc::logging::unifiedLogTimestamp(now));
     event.insert(QStringLiteral("ts"),
                  QDateTime::fromMSecsSinceEpoch(now).toString(Qt::ISODateWithMs));
     event.insert(QStringLiteral("epochMs"), now);

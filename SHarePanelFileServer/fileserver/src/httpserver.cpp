@@ -13,6 +13,7 @@
 
 #include "httpserver.h"
 
+#include "SharePanel/Logging/UnifiedLog.h"
 #include "autostart.h"
 #include "cloudlink.h"
 #include "distmanager.h"
@@ -1227,8 +1228,11 @@ void handleApiLogs(QTcpSocket &socket, const HttpRequest &request)
         entries = entries.mid(entries.size() - limit);
 
     QJsonArray array;
+    const QString datePrefix = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd "));
     for (const Log::Entry &entry : entries) {
-        QJsonObject item;
+        QJsonObject item = sc::logging::makeUnifiedLog(
+            QStringLiteral("文件服务器"), QStringLiteral("file.log"), entry.level,
+            entry.text, entry.scope, datePrefix + entry.ts);
         item.insert(QStringLiteral("seq"), static_cast<double>(entry.seq));
         item.insert(QStringLiteral("ts"), entry.ts);
         item.insert(QStringLiteral("level"), entry.level);

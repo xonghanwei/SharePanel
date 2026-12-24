@@ -100,3 +100,18 @@ Web 接口：196xx+1 或 18xxx/tcp，必须提供 /api/state、/api/logs 与页�
 - 守护进程 Web `19620` 与任务托盘 UI 的进程表展示「中文名称 / 进程名 / 在线状态 / 状态 / 健康 / PID / 启动时间·运行时长 / 重启 / 退出码 / 探针与自启动 / 命令 / 操作」。
 - 守护进程 `/api/state` 顶层含 `displayName="守护进程"`，`processes[]` 每项含 `displayName`、`startedAtMs`、`pid`、`state`、`health`。
 - 六台服务器的 `/api/state` 均含 `displayName`，与上表正式名称一致（回归用例 `CM-09`、`CM-10` 强制校验）。
+
+## 8. 统一日志格式（unified-log-v1）
+
+守护进程与六台服务器（含各自 Web/UI）的全部运行日志、上下线事件与事件 `jsonl` 统一使用公共头 `SharePanel/Logging/UnifiedLog.h` 定义的 6 字段格式；各服务原有字段作为兼容项保留：
+
+| 字段 | 含义 | 说明 |
+|---|---|---|
+| `timestamp` | 时间 | `YYYY-MM-DD HH:mm:ss.zzz` 本地时间 |
+| `server` | 来源服务器中文名称 | 按第 1 节正式名称填写（如「守护进程」「接入服务器」「音视频管理服务器」） |
+| `object` | 消息对象 | 目标进程名 / 分组 / 客户端 GUID / 文件等；当前服务器无此概念时**省略该字段** |
+| `event` | 事件 | 如 `start`、`shutdown`、`client.online`、`group.command.ack`、`process.output`、`file.log`、`show.log` |
+| `type` | 消息类型 | `INFO` / `WARN` / `ERROR` / `DEBUG` / `AUDIT` |
+| `message` | 消息内容 | 具体日志文本 |
+
+守护进程 Web `19620` 与任务托盘 UI 的日志区按 `[timestamp] [server] [object] [event] [type] message` 展示；守护进程 `/api/logs` 与接入服务器 `/api/logs` 另返回 `format="unified-log-v1"`。回归用例 `SW-03`、`CM-09` 强制校验统一字段。

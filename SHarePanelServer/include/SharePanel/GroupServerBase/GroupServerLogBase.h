@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SharePanel/GroupServerBase/GroupServerIdentity.h"
+#include "SharePanel/Logging/UnifiedLog.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -24,14 +25,18 @@ struct GroupServerLogEntry {
     QString level;
     QString source;
     QString message;
+    QString server;
+    QString event;
+    QString timestamp;
 
     QJsonObject toJson() const {
-        QJsonObject object;
+        QJsonObject object = sc::logging::makeUnifiedLog(
+            server, event.isEmpty() ? QStringLiteral("log") : event, level, message,
+            source, timestamp.isEmpty() ? sc::logging::unifiedLogTimestamp() : timestamp);
         object.insert(QStringLiteral("timestampUs"), static_cast<qint64>(timestampUs));
         object.insert(QStringLiteral("time"), time);
         object.insert(QStringLiteral("level"), level);
         object.insert(QStringLiteral("source"), source);
-        object.insert(QStringLiteral("message"), message);
         return object;
     }
 };
@@ -51,8 +56,8 @@ public:
             std::make_unique<GroupServerLogBase>(GroupServerIdentity::Group),
             std::make_unique<GroupServerLogBase>(GroupServerIdentity::AvManagement),
         };
-        const std::size_t index = identityCode(identity);
-        return *logs.at(index >= logs.size() ? 1 : index);
+        const std::size_t index = identityCode(identity) - 1;
+        return *logs.at(index < logs.size() ? index : 0);
     }
 
     GroupServerIdentity identity() const noexcept { return identity_; }
@@ -68,6 +73,9 @@ public:
         entry.level = level;
         entry.source = source;
         entry.message = message;
+        entry.server = identityDisplayName(identity_);
+        entry.event = source.isEmpty() ? QStringLiteral("log") : source;
+        entry.timestamp = sc::logging::unifiedLogTimestamp();
         std::lock_guard<std::mutex> lock(mutex_);
         entries_.push_back(std::move(entry));
         while (entries_.size() > capacity_) {

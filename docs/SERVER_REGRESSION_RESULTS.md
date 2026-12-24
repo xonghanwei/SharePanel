@@ -1,7 +1,7 @@
 # 服务器全模块回归测试结果
 
 - 目标主机：`192.168.1.13`
-- 执行时间：`2026-12-24 14:13:27`
+- 执行时间：`2026-12-24 14:25:57`
 - 总计：**44** 项，PASS **44**，FAIL **0**
 - 用例定义与执行说明：`docs/SERVER_REGRESSION_MATRIX.md`
 - 自动化脚本：`tests/e2e/server_full_regression.py`
@@ -33,8 +33,8 @@
 | AV-13 | AV | 控制口非法参数拒绝 | PASS | {'cardId': '', 'error': 'speed value must be within 0.5..3.0', 'groupId': 1002, 'kind': 'group.command.ack', 'ok': False, 'replies': [], 'schemaVersion': 1, 'seq': 0} |
 | AV-14 | AV | 跨组/非本组设备地址拒绝 | PASS | {'cardId': 'av.cmd.play', 'error': 'device address does not resolve to a primary player in this group', 'groupId': 1002, 'kind': 'group.command.ack', 'ok': False, 'replies': [], 'schemaVersion': 1, 'seq': 403} |
 | AV-15 | AV | 16 张 AV 卡片控制口全量映射 | PASS | 16/16 ok |
-| AV-16 | AV | 1 主 + 2 分播同步执行与 3 份回执汇总 | PASS | {'group_ack': {'cardId': 'av.cmd.play', 'error': '', 'groupId': 1002, 'kind': 'group.command.ack', 'ok': True, 'replies': [{'error': '', 'ok': True, 'playerGuid': 'guid-replica-2'}, {'error': '', 'ok': True, 'playerGuid': 'guid-replica-1'}, {'error': '', 'ok': True, 'playerGuid': 'guid-primary-player'}], 'schemaVersion': 1, 'seq': 601}, 'events': [('23', '1', '18', '218023375396'), ('23', '1', '18 |
-| AV-17 | AV | unitId=3 与 1002 绑定不符被播放器拒绝 | PASS | {'group_ack': {'cardId': 'av.cmd.play', 'error': 'guid-replica-2: unitId does not match this group device address', 'groupId': 1002, 'kind': 'group.command.ack', 'ok': False, 'replies': [{'error': 'unitId does not match this group device address', 'ok': False, 'playerGuid': 'guid-replica-2'}], 'schemaVersion': 1, 'seq': 8773}, 'rejected': ['guid-primary-player', 'guid-replica-1', 'guid-replica-2'] |
+| AV-16 | AV | 1 主 + 2 分播同步执行与 3 份回执汇总 | PASS | {'group_ack': {'cardId': 'av.cmd.play', 'error': '', 'groupId': 1002, 'kind': 'group.command.ack', 'ok': True, 'replies': [{'error': '', 'ok': True, 'playerGuid': 'guid-replica-2'}, {'error': '', 'ok': True, 'playerGuid': 'guid-primary-player'}, {'error': '', 'ok': True, 'playerGuid': 'guid-replica-1'}], 'schemaVersion': 1, 'seq': 601}, 'events': [('24', '1', '37', '218772424825'), ('24', '1', '37 |
+| AV-17 | AV | unitId=3 与 1002 绑定不符被播放器拒绝 | PASS | {'group_ack': {'cardId': 'av.cmd.play', 'error': 'guid-replica-2: unitId does not match this group device address', 'groupId': 1002, 'kind': 'group.command.ack', 'ok': False, 'replies': [{'error': 'unitId does not match this group device address', 'ok': False, 'playerGuid': 'guid-replica-2'}], 'schemaVersion': 1, 'seq': 9522}, 'rejected': ['guid-primary-player', 'guid-replica-1', 'guid-replica-2'] |
 | TR-01 | TR | 网关终端分配地址/令牌 | PASS | {'alias': 'Smoke', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'gateway-gs-token', 'error': '', 'groupId': 1001, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19601, 'guid': 'guid-smoke', 'kind': 'group.auth.resp', 'name': 'Smoke', 'ok': True, 'primary': False, 'requestId': 110} |
 | TR-02 | TR | 播放器终端分配地址/令牌 | PASS | {'alias': 'player-primary', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'player-gs-token', 'error': '', 'groupId': 1002, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19604, 'guid': 'guid-primary-player', 'kind': 'group.auth.resp', 'name': 'player-primary', 'ok': True, 'primary': True, 'requestId': 111} |
 | TR-03 | TR | 网关域与播放域分配隔离 | PASS | {'gateway': {'alias': 'Smoke', 'clientRoleId': 3, 'clientRoleName': '终端', 'dispatchToken': 'gateway-gs-token', 'error': '', 'groupId': 1001, 'groupServerHost': '192.168.1.13', 'groupServerPort': 19601, 'guid': 'guid-smoke', 'kind': 'group.auth.resp', 'name': 'Smoke', 'ok': True, 'primary': False, 'requestId': 112}, 'player': {'alias': 'player-replica-2', 'clientRoleId': 3, 'clientRoleName': '终端',  |
@@ -49,6 +49,6 @@
 | CM-05 | CM | MQTT 账号 mqtttst 认证与错密拒绝 | PASS | 0 5 |
 | CM-06 | CM | LightShowServer Web 控制台 | PASS | HTTP 200 8339 bytes |
 | CM-07 | CM | FileServer HTTP/TCP 服务 | PASS | HTTP 200 71704 bytes + TCP 19605 |
-| CM-08 | CM | Linux 核心 CTest 通过（无界面排除 tst_ui） | PASS | spgs_player_sync_e2e_tests 15/15 Test #15: spgs_player_sync_e2e_tests .......   Passed    0.06 sec  100% tests passed, 0 tests failed out of 15  Total Test time (real) =   0.15 sec Test project /home/xong/SHarePanelLightShowServer/build-linux     Start 1: tst_web 1/3 Test #1: tst_web ..........................   Passed    1.91 sec     Start 2: tst_core 2/3 Test #2: tst_core ....................... |
-| CM-09 | CM | 六台服务器 Web 状态与中文名称齐全 | PASS | 6/6 Web+/api/state+/api/logs+displayName OK |
+| CM-08 | CM | Linux 核心 CTest 通过（无界面排除 tst_ui） | PASS | spgs_player_sync_e2e_tests 15/15 Test #15: spgs_player_sync_e2e_tests .......   Passed    0.05 sec  100% tests passed, 0 tests failed out of 15  Total Test time (real) =   0.16 sec Test project /home/xong/SHarePanelLightShowServer/build-linux     Start 1: tst_web 1/3 Test #1: tst_web ..........................   Passed    1.84 sec     Start 2: tst_core 2/3 Test #2: tst_core ....................... |
+| CM-09 | CM | 六台服务器 Web 状态、中文名称与统一日志格式 | PASS | 6/6 Web+/api/state+/api/logs+displayName+unified-log OK |
 | CM-10 | CM | 守护进程 Web 状态与日志接口 | PASS | {'processCount': 11, 'runningCount': 11, 'displayName': '守护进程', 'namedProcesses': 11, 'uiCapable': ['packet-relay-server', 'av-management-ui', 'access-server-ui'], 'web': {'enabled': True, 'host': '0.0.0.0', 'port': 19620}} |
