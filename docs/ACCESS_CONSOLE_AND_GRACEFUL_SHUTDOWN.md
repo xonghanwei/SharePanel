@@ -117,14 +117,14 @@ SHAREPANEL_SUPERVISOR_TOKEN=<random hex token>
 
 - `POST /api/ui/visibility`：`{"visible":false}` 全局操作；`{"name":"av-management-ui","visible":false}` 单进程操作；进程名与参数白名单校验。
 - Web 与任务托盘 UI 顶部增加「显示所有 UI」「隐藏所有 UI」，进程表增加每进程「显示 UI」「隐藏 UI」与 UI 显隐徽标、汇总卡片「UI 可见 X / Y」。
+- 进程表统一展示：进程名、在线状态（在线/离线/异常）、状态、健康、PID、启动时间/运行时长（来自 `startedAtMs`）、重启次数、退出码、探针/自启动与退出指令通道、命令、操作；Web 每 2 秒自动刷新，托盘 UI 同步列结构。
 - 公共组件 `SupervisorControl::attach(app, onShutdown, onUiVisibility, uiCapable)` 已在 `player-management-ui`、`group-management-ui`、`sharepanel-admin-ui` 中接入，收到指令后调用 `setVisible(visible)` 并回 `ui.visibility.ack`。
 
 ## 6. 验证结果
 
 | 场景 | 结果 |
 |---|---|
-| Windows 守护进程 Web/UI E2E（SW-01~SW-12） | 12/12 PASS |
-| Linux 守护进程 Web/UI E2E（SW-01~SW-12） | 12/12 PASS |
+| Linux 守护进程 Web/UI E2E（SW-01~SW-13，192.168.1.13 X11 桌面） | 13/13 PASS |
 | 接入服务器聚合监控 E2E（AC-01~AC-07，Windows → 生产 18080） | 13/13 PASS（真实上下线事件、在线客户端、7 服务器入口） |
 | 接入服务器聚合监控 E2E（Linux 本机 18080） | 13/13 PASS |
 | 桌面 UI 自检（Windows / Linux） | `UI_READY ...` 均 PASS |
