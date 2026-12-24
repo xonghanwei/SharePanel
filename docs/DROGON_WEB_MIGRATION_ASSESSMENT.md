@@ -1,0 +1,127 @@
+# SharePanel Web 层迁移至 Drogon 评估方案
+
+日期：2026-12-24
+环境基线：`192.168.1.13`（Ubuntu 24.04.5 / Qt 6.4.2 / PostgreSQL 16 / Drogon 1.9.12）
+性质：仅评估与方案设计，**本轮不改动任何现有服务代码**
+
+## 1. 结论摘要
+
+**不建议一次性全量替换；推荐「Drogon 独立线程 + Qt 业务桥接、按服务器渐进试点」的迁移路线。**
+
+核心判断：
+
+1. 当前七台服务器与守护进程的 Web 均为**与服务器同进程的自研 Qt HTTP/WebSocket 层**，直接复用业务进程内的 `GroupSharedState`、`QSqlDatabase`、`QProcess`、`QTimer`、WebSocket 广播与统一日志，契约稳定、回归测试完备（46 项全模块回归）。
+2. `192.168.1.13` 上已就绪的 Drogon 1.9.12 是成熟高性能 C++ Web 框架，但**未编译 PostgreSQL / MariaDB / Redis 支持**；生产主库是 PostgreSQL 16，因此 Drogon ORM 不能替代现有 Qt SQL / libpq 数据层。
+3. Drogon 目前**仅安装在 192.168.1.13**，RK3576（Ubuntu 22.04 / cmake 3.22.1 / g++ 11.4）、Windows、Android NDK 均未安装，全量迁移会带来跨平台构建与部署负担。
+4. 局域网设备级并发规模下，现有 Web 层不是性能瓶颈；迁移的主要收益是长期可维护性、成熟 HTTP/WebSocket/中间件能力，而非即时吞吐提升。
+5. 因此先做 P0 公共桥接 + P1 两个低耦合试点（日志服务器、守护进程 Web），以实测数据与回归结果决定是否继续推进 P2~P4。
+
+## 2. 现状清单
+
+### 2.1 Web 模块规模与耦合度（代码实测）
+
+| 服务器 / 模块 | 主要文件 | 行数 | 路由数 | 主要 Qt 耦合 | 迁移难度 |
+|---|---|---:|---:|---|---|
+| 接入服务器 `18080` | `SHarePanelServer/apps/sharepanel-admin-web/adminwebserver.h` | 1128 | 30 | `QTcpServer`/`QTcpSocket`、`QProcess`、`QJson`、`QFile`、Cookie 会话 | 高 |
+| 公共分组 Web 基类 | `SHarePanelServer/include/SharePanel/GroupServerBase/GroupServerWebBase.h` | 318 | — | `QTcpServer`/`QTcpSocket`、`QWebSocketServer`、`QTimer`、`QHostAddress` | 中高 |
+| 网关管理服务器 `19622` | `SHarePanelServer/apps/sharepanel-intermediate/main.cpp` | 783（含业务） | 4 | 继承 `GroupServerWebBase` | 中 |
+| 音视频管理服务器 `19610`/`19611` | `SHarePanelPlayerGroupServer/src/control/MonitorWeb.cpp` | 618 | — | `QWebSocketServer`、`QTimer`、`QJson`、`QFile`（JPEG 帧） | 高 |
+| 播放器管理 UI 内嵌代理 | `SHarePanelPlayerGroupServer/apps/player-management-ui/management_web_proxy.cpp` | 358 | — | `QTcpServer`、`QWebSocketServer`、HTTP 反向代理 | 中 |
+| 分组通讯转接服务器 `19612`/`19613` | `SHarePanelGroupServer/src/control/GroupManagementWeb.cpp` | 395 | 7 | 继承 `GroupServerWebBase`、`QJson` | 中 |
+| 表演服务器 `18081` | `SHarePanelLightShowServer/web/WebServer.cpp` | 988 | 26 | `QHttpServer`（Qt6≥6.8）、`QWebSocketServer`、`QJson`、信号槽 | 中高（已用 Qt 官方模块，收益低） |
+| 文件服务器 `19606` | `SHarePanelFileServer/fileserver/src/httpserver.cpp` + `webui.h` | 2230 + 1297 | 36 | 独立线程 `QTcpSocket` 阻塞 I/O、`QFile`、`QMutex`、`QThread` | 最高 |
+| 日志服务器 `19630` | `SHarePanelLogServer/src/main.cpp` | 582 | 8 | `QTcpServer`/`QTcpSocket`、`QTimer`、`QJson`、`QFile` | **低** |
+| 守护进程 `19620` | `SHarePanelSupervisor/src/webconsole.cpp` + `webconsole_html.h` | 417 + 281 | 8 | `QTcpServer`/`QTcpSocket`、`QJson`、`QHostAddress` | **低** |
+
+### 2.2 必须保持不变的现行契约
+
+- **Web 与服务器同进程**：七台服务器均内嵌 Web，不新增独立 Web 进程或端口；守护进程 `/api/state` 的 `webUrl` 指向各服务器自身端口。
+- **页面与前端**：原生 HTML5 + CSS3 + JavaScript，无前端框架/构建链；Drogon 上线后静态页面可直接复用。
+- **API 契约**：`/api/state`（含 `displayName`）、`/api/clients`、`/api/events`、`/api/process/action`、`/api/frame`（JPEG 二进制）、`/api/ingest`、`/api/logs?date=...`（仅日志服务器提供）等。
+- **鉴权次序**：接入服务器 `/` 与 `/api/clients` 免登录，`/super/` 与管理 API 需超级管理员登录；其余功能服务器仅限本机/私网访问（`isAllowedMonitorPeer()`，含 IPv4-mapped IPv6 归一化）。
+- **统一日志**：`unified-log-v1` 经 `LogForwarder` 汇入日志服务器；除 `19630` 外所有服务器 `/api/logs` 返回 404，Web/UI 不显示日志。
+- **运行时治理**：进程内软件看门狗 `ProcessWatchdog`、优雅退出 `SupervisorControl::attach`、UI 显隐 `ui.visibility`、守护进程仅托管 7 台服务器（不含客户端与桌面 UI）。
+
+## 3. 目标环境能力矩阵（192.168.1.13）
+
+| 项 | 现状 |
+|---|---|
+| Drogon 版本 | 1.9.12（`/usr/local/include/drogon/version.h`），Trantor 1.5.29 |
+| CMake 集成 | `/usr/local/lib/cmake/Drogon/DrogonConfig.cmake`，导入目标 `Drogon::Drogon`；**须在 `find_package` 前设置 `CMAKE_CXX_STANDARD 17`**，否则报 `CXX_STANDARD is set to invalid value ''` |
+| 已启用特性 | `sqlite3: yes`、`ssl/tls: OpenSSL`、`brotli: yes`、`c-ares: yes`、`yaml-cpp: yes` |
+| 未启用特性 | `postgresql: no`、`mariadb: no`、`hiredis: no` |
+| 命令行工具 | `/usr/local/bin/drogon_ctl`（`drogon_ctl version` 可用） |
+| pkg-config | 无 `drogon.pc` / `trantor.pc`（qmake 工程需手工指定头/库路径） |
+| 跨平台就绪度 | RK3576 未安装（cmake 3.22.1 / g++ 11.4 / Ubuntu 22.04）；Windows、Android NDK 未安装 |
+
+实测基线：最小CMake工程 `find_package(Drogon CONFIG REQUIRED)` + `Drogon::Drogon` 编译通过，`GET /health` 返回 `{"framework":"drogon","ok":true,"version":"1.9.12"}`，`ldd` 指向 `/usr/local/lib/libdrogon.so.1`。
+
+## 4. 可选技术路线对比
+
+| 路线 | 做法 | 优点 | 风险 / 代价 | 评价 |
+|---|---|---|---|---|
+| **A. Drogon 独立 IO 线程 + Qt 业务桥接（推荐）** | 在服务器进程内启动 Drogon `app().run()` 于独立 `std::thread`；HTTP/WS 请求转成纯 C++ DTO，经 `QMetaObject::invokeMethod(..., Qt::BlockingQueuedConnection)` 派发到 Qt 主线程执行既有业务；WS 广播由 Qt 侧投递到 Drogon event loop | 业务代码、Qt SQL、QProcess、QTimer、看门狗零改动；可按服务器逐个切换；随时回滚；满足「同进程」规则 | 需严格处理线程亲和性与队列超时；每次请求有一次线程切换；`Qt::BlockingQueuedConnection` 需防死锁（Drogon 线程不得持 Qt 对象锁） | **首选** |
+| B. Drogon 主导 + 业务去 Qt 化 | 以 Drogon 为主循环，HTTP/WS 全部改 Drogon Controller，DB 改 libpq / SQLite，定时器改 Drogon timer，进程管理改原生 API | 最终架构最统一，无双事件循环 | 改动覆盖全部业务层；PostgreSQL ORM 需重编 Drogon；跨平台移植成本高；回归面大 | 长期目标，不宜首期 |
+| C. 独立 Drogon 反向代理 / 网关 | 新增单独 Drogon 进程转发至现有 Qt Web | 对现有代码零侵入 | 违反「Web 与服务器同进程」规则；多一个托管进程与端口；不解决现有 Web 层能力问题 | **不推荐** |
+
+### 路线 A 的关键设计点
+
+1. **公共桥接组件** `SharePanel/Web/DrogonQtBridge.h/.cpp`（放在 `SHarePanelServer/include` 以便各工程复用）：
+   - `WebRequest` / `WebResponse` 纯 C++ 结构体（method、path、query、headers、body、status、contentType、binaryBody）。
+   - `DrogonQtBridge::start(port, host, QtObject* handler)`：启动 Drogon 线程，注册通配 handler `app().registerHandler("/{path}", ...)` 与 `WebSocketController`；收到请求后按路径转换为 `WebRequest` 投递到 Qt 线程。
+   - `DrogonQtBridge::broadcastWs(const QByteArray&)`：由 Qt 线程调用，通过 `drogon::app().getLoop()->queueInLoop()` 向所有 WS 连接广播（不在 Qt 线程直接触碰 Drogon 连接对象）。
+   - `DrogonQtBridge::stop()`：调用 `drogon::app().quit()` 并 `join()`，与 `SupervisorControl` 的 `shutdown` 回调联动。
+2. **线程亲和性红线**：`QTcpSocket`、`QSqlDatabase`、`QWebSocketServer`、`QTimer`、`QProcess` 只在 Qt 主线程访问；Drogon 的 `HttpRequestPtr` / `WebSocketConnectionPtr` 只在 trantor IO 线程访问；两侧只交换纯值 DTO。
+3. **编译开关**：为各工程增加 `SPGS_USE_DROGON_WEB` / `SP_ACCESS_DROGON_WEB` 等 CMake 选项（默认 OFF），保证 Windows / RK3576 无 Drogon 时仍能按原实现构建；在 192.168.1.13 生产构建显式打开。
+
+## 5. 风险清单与缓解措施
+
+| 风险 | 影响 | 缓解 |
+|---|---|---|
+| PostgreSQL ORM 不可用 | 无法用 Drogon ORM 替代现有数据库访问 | 明确保留 Qt SQL / libpq；Drogon 仅承担 HTTP/WS 接入；如需 ORM 需另建 Drogon 源码编译环境（当前 GitHub 不可达） |
+| 双事件循环死锁 / 线程亲和性崩溃 | 服务假死或崩溃，触发看门狗 | 桥接层只允许值传递；超时（如 5s）返回 503；禁止在 Drogon 线程调用 Qt 对象；WS 广播一律 `queueInLoop` |
+| 大文件与二进制流 | `/api/frame` JPEG、FileServer 上传下载需流式支持 | 先不迁移 FileServer；P3 对 `/api/frame` 做专项二进制/分片压测；必要时使用 Drogon streaming response |
+| qmake 工程无 `.pc` 文件 | `SHarePanelFileServer/fileserver/fileserver.pro` 难以引入 Drogon | 如迁移 FileServer，改手工 `INCLUDEPATH/LIBS` 或转为 CMake；建议放到最后 |
+| Android 主循环暂停约束 | FileServer 原生 socket 线程是为规避 Android 切浏览器时 Qt 事件循环暂停 | Drogon 独立 IO 线程理论上同样满足，但必须先验证 Android NDK 能否编译 Drogon |
+| 私网白名单与会话 Cookie | 安全边界回退 | 在桥接入口复用 `isAllowedMonitorPeer()`、Cookie 会话校验与 401 逻辑，逐个接口对照回归 |
+| 优雅退出与看门狗 | `shutdown` 指令后进程不能及时退出 | `stop()` 调用 `drogon::app().quit()` 并 join IO 线程；纳入 `ProcessWatchdog` 心跳与 `SupervisorControl` 退出回调 |
+| 跨平台一致性 | 192.168.1.13 与 Windows/RK3576 行为不一致 | 保持编译开关默认 OFF；非 Linux 生产构建仍走原 Qt 实现；仅在 Linux 生产启用 Drogon |
+
+## 6. 分阶段实施建议与工作量估算
+
+| 阶段 | 内容 | 估计工作量 | 退出标准 |
+|---|---|---:|---|
+| **P0** | 公共 `DrogonQtBridge`、CMake 选项、线程/DTO 规范、192.168.1.13 编译与烟测 | 1.5 人日 | 最小桥接服务 `/api/state` 与 WS 广播通过；无死锁、无看门狗超时 |
+| **P1（试点）** | 日志服务器 `19630`（`/api/ingest`、`/api/logs?date=`、`/api/dates`）与守护进程 `19620`（`/api/state`、`/api/process/start|stop|restart`、`/api/ui/visibility`） | 2 人日 | 全模块回归 43 PASS / 0 FAIL / 3 N/A；SW 12/12；日志日期筛选与统一日志不回退 |
+| **P2** | `GroupServerWebBase` 与三类分组服务器 Web（含 WS 实时推送、客户端信息卡片与重启） | 3 人日 | GC 11/11；WS 广播延迟与客户端状态刷新正常 |
+| **P3** | 接入服务器 `18080`（会话鉴权、聚合监控、进程启停）与音视频管理 `19610`（JPEG 帧流、电视墙） | 6 人日 | AC 10/10、AC 14/14、音视频 E2E 24/24；首页免登录/`/super/` 登录次序不变 |
+| **P4** | 表演服务器（已用 QHttpServer）与文件服务器（2230 行 + 大文件流 + Android 约束） | 8 人日 | 仅在评估收益为正时启动；否则保持现状 |
+
+合计全量约 **20 人日**（不含 Windows / RK3576 / Android 的 Drogon 移植）。建议**先执行 P0 + P1**，用试点结果决定是否继续。
+
+## 7. 验证与验收基线
+
+迁移每一阶段均须通过以下现有自动化（192.168.1.13 远程执行，不在 Windows 重复构建）：
+
+| 测试 | 当前基线 |
+|---|---|
+| `tests/e2e/server_full_regression.py` | 43 PASS / 0 FAIL / 3 N/A（46 项） |
+| `SHarePanelSupervisor/tests/e2e/supervisor_web_ui_e2e.py` | 12/12 PASS |
+| `tests/e2e/access_clients_e2e.py` | 10/10 PASS |
+| `tests/e2e/access_console_e2e.py` | 14/14 PASS |
+| `tests/e2e/group_client_management_e2e.py` | 11/11 PASS |
+| `tests/e2e/software_watchdog_e2e.py` | 3/3 PASS |
+| `tests/e2e/av_management_e2e.py` | 24/24 PASS |
+
+Drogon 专项新增验收项：
+- 100 并发 `/api/state` 与 `/api/logs?date=...` 稳定性、无 FD 泄漏；
+- WS 广播 100 条消息延迟与顺序检查；
+- `shutdown` 指令后 `drogon::app().quit()` 正常退出、守护进程 7/7 running/healthy；
+- 与迁移前对比 CPU / 内存 / 响应 P99 基线。
+
+## 8. 待决策事项
+
+1. 是否启动 **P0 + P1 试点**（推荐），还是暂不迁移、仅保留 Drogon 作为备选？
+2. 迁移范围限定为 **192.168.1.13 生产 Linux**，还是要求 Windows / RK3576 / Android 同步支持？
+3. 是否需要为 Drogon 重新源码编译以启用 PostgreSQL ORM（当前 GitHub 不可达，需先解决源码获取）？
+4. 文件服务器是否维持现状（建议先维持，避免大文件流与 Android 约束风险）？
