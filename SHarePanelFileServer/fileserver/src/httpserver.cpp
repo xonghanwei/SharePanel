@@ -2160,8 +2160,6 @@ void HttpServer::handleConnection(qintptr descriptor)
             handleCloudStatus(socket, ctx);
         } else if (request.path == QLatin1String("/api/dist")) {
             handleDistStatus(socket, ctx);
-        } else if (request.path == QLatin1String("/api/logs")) {
-            handleApiLogs(socket, request);
         } else if (request.path == QLatin1String("/raw")) {
             handleRootDownload(socket, ctx, query, true);
         } else if (request.path == QLatin1String("/download")) {

@@ -109,9 +109,6 @@ public:
                     const QString path = reply->url().path();
                     if (path == QLatin1String("/api/state")) {
                         emit stateReady(object);
-                    } else if (path == QLatin1String("/api/logs")) {
-                        emit logsReady(object.value(QStringLiteral("logs")).toArray(),
-                                       object.value(QStringLiteral("process")).toString());
                     } else {
                         emit commandDone(object.value(QStringLiteral("command")).toString(),
                                          object.value(QStringLiteral("name")).toString());
@@ -120,12 +117,6 @@ public:
     }
 
     void getState() { get(QStringLiteral("/api/state")); }
-
-    void getLogs(const QString& name, int limit) {
-        get(QStringLiteral("/api/logs?name=%1&limit=%2")
-                .arg(QString::fromUtf8(QUrl::toPercentEncoding(name)))
-                .arg(limit));
-    }
 
     void postAction(const QString& action, const QString& name) {
         QJsonObject body{{QStringLiteral("name"), name}};
@@ -144,7 +135,6 @@ public:
 
 signals:
     void stateReady(const QJsonObject& state);
-    void logsReady(const QJsonArray& logs, const QString& process);
     void commandDone(const QString& command, const QString& name);
     void failed(const QString& error);
 
@@ -257,27 +247,10 @@ public:
         table_->setColumnWidth(12, 450);
         root->addWidget(table_, 1);
 
-        auto* logBar = new QHBoxLayout();
-        logBar->addWidget(new QLabel(QStringLiteral("运行日志"), this));
-        logProcess_ = new QComboBox(this);
-        logLimit_ = new QComboBox(this);
-        logLimit_->addItem(QStringLiteral("60 行"), 60);
-        logLimit_->addItem(QStringLiteral("150 行"), 150);
-        logLimit_->addItem(QStringLiteral("300 行"), 300);
-        logLimit_->setCurrentIndex(1);
-        auto* logRefreshBtn = new QPushButton(QStringLiteral("刷新日志"), this);
-        logBar->addWidget(logProcess_, 1);
-        logBar->addWidget(logLimit_);
-        logBar->addWidget(logRefreshBtn);
-        root->addLayout(logBar);
-
-        logView_ = new QPlainTextEdit(this);
-        logView_->setReadOnly(true);
-        logView_->setMaximumBlockCount(1000);
-        logView_->setStyleSheet(QStringLiteral(
-            "QPlainTextEdit{background:#0b1016;color:#dde3e8;"
-            "font:12px 'Consolas','Courier New',monospace;}"));
-        root->addWidget(logView_, 1);
+        auto* logHint = new QLabel(
+            QStringLiteral("全部日志统一由日志服务器 19630 集中管理与按日期查询"), this);
+        logHint->setStyleSheet(QStringLiteral("color:#7a8894;font-size:12px;"));
+        root->addWidget(logHint);
 
         trayIcon_ = new QSystemTrayIcon(makeTrayIcon(QStringLiteral("error")), this);
         trayIcon_->setToolTip(QStringLiteral("SharePanel 守护进程 · 连接中"));
@@ -322,22 +295,6 @@ public:
         connect(reloadBtn, &QPushButton::clicked, this, [this]() {
             client_->postReload();
         });
-        connect(logRefreshBtn, &QPushButton::clicked, this, [this]() { refreshLogs(); });
-        connect(logProcess_, QOverload<int>::of(&QComboBox::currentIndexChanged),
-                this, [this](int) { refreshLogs(); });
-        connect(logLimit_, QOverload<int>::of(&QComboBox::currentIndexChanged),
-                this, [this](int) { refreshLogs(); });
-        connect(table_, &QTableWidget::cellClicked, this,
-                [this](int row, int) {
-                    auto* item = table_->item(row, 0);
-                    if (!item) return;
-                    const QString name = item->data(Qt::UserRole).toString();
-                    selectedName_ = name;
-                    const int index = logProcess_->findData(name);
-                    if (index >= 0) {
-                        logProcess_->setCurrentIndex(index);
-                    }
-                });
         connect(autoRefresh, &QCheckBox::toggled, this, [this, intervalMs](bool enabled) {
             timer_.stop();
             if (enabled) {
@@ -346,10 +303,6 @@ public:
         });
         connect(client_, &SupervisorClient::stateReady, this,
                 [this](const QJsonObject& state) { onState(state); });
-        connect(client_, &SupervisorClient::logsReady, this,
-                [this](const QJsonArray& logs, const QString& name) {
-                    onLogs(logs, name);
-                });
         connect(client_, &SupervisorClient::commandDone, this,
                 [this](const QString& command, const QString& name) {
                     statusBar()->showMessage(
@@ -392,14 +345,6 @@ public:
 private:
     void refresh() { client_->getState(); }
 
-    void refreshLogs() {
-        const QString name = logProcess_->currentData().toString();
-        if (name.isEmpty()) {
-            return;
-        }
-        client_->getLogs(name, logLimit_->currentData().toInt());
-    }
-
     void onState(const QJsonObject& state) {
         lastState_ = state;
         const QJsonArray processes = state.value(QStringLiteral("processes")).toArray();
@@ -426,20 +371,6 @@ private:
                                   .arg(running).arg(total).arg(bad).arg(webUrl_));
         traySummaryAction_->setText(QStringLiteral("运行中 %1/%2 · 停止/异常 %3")
                                         .arg(running).arg(total).arg(bad));
-
-        QStringList names;
-        for (const QJsonValue& value : processes) {
-            names << value.toObject().value(QStringLiteral("name")).toString();
-        }
-        const QString previousLog = logProcess_->currentData().toString();
-        logProcess_->blockSignals(true);
-        logProcess_->clear();
-        for (const QString& name : names) {
-            logProcess_->addItem(name, name);
-        }
-        const int logIndex = logProcess_->findData(previousLog);
-        logProcess_->setCurrentIndex(logIndex >= 0 ? logIndex : 0);
-        logProcess_->blockSignals(false);
 
         const QString previousSelection = selectedName_;
         table_->blockSignals(true);
@@ -553,27 +484,6 @@ private:
             table_->selectRow(0);
             selectedName_ = table_->item(0, 0)->data(Qt::UserRole).toString();
         }
-        refreshLogs();
-    }
-
-    void onLogs(const QJsonArray& logs, const QString& name) {
-        if (name != logProcess_->currentData().toString()) {
-            return;
-        }
-        QString text;
-        for (const QJsonValue& value : logs) {
-            const QJsonObject entry = value.toObject();
-            const QString object = entry.value(QStringLiteral("object")).toString();
-            text += QStringLiteral("[%1] [%2]%3 [%4] [%5] %6\n")
-                        .arg(entry.value(QStringLiteral("timestamp")).toString(),
-                             entry.value(QStringLiteral("server")).toString(),
-                             object.isEmpty() ? QString() : QStringLiteral(" [") + object + QLatin1Char(']'),
-                             entry.value(QStringLiteral("event")).toString(),
-                             entry.value(QStringLiteral("type")).toString(),
-                             entry.value(QStringLiteral("message")).toString());
-        }
-        logView_->setPlainText(text.isEmpty() ? QStringLiteral("暂无日志")
-                                              : text.trimmed());
     }
 
     SupervisorClient* client_;
@@ -584,9 +494,6 @@ private:
     QTimer timer_;
     QLabel* statusLabel_ = nullptr;
     QTableWidget* table_ = nullptr;
-    QComboBox* logProcess_ = nullptr;
-    QComboBox* logLimit_ = nullptr;
-    QPlainTextEdit* logView_ = nullptr;
     QSystemTrayIcon* trayIcon_ = nullptr;
     QAction* traySummaryAction_ = nullptr;
 };

@@ -100,21 +100,6 @@ private:
             return Response{200, "OK", "application/json; charset=utf-8",
                             QJsonDocument(state).toJson(QJsonDocument::Compact)};
         }
-        if (request.method == "GET" && path == QLatin1String("/api/logs")) {
-            int limit = 200;
-            const QString raw = request.query.queryItemValue(QStringLiteral("limit"));
-            bool ok = false;
-            const int parsed = raw.toInt(&ok);
-            if (ok && parsed > 0) limit = std::min(parsed, 1000);
-            QJsonObject result;
-            result.insert(QStringLiteral("kind"), QStringLiteral("gateway.management.logs"));
-            result.insert(QStringLiteral("entries"),
-                          sc::groupserver::GroupServerLogBase::forIdentity(
-                              sc::groupserver::GroupServerIdentity::GatewayManagement)
-                              .toJson(limit));
-            return Response{200, "OK", "application/json; charset=utf-8",
-                            QJsonDocument(result).toJson(QJsonDocument::Compact)};
-        }
         return Response{404, "Not Found", "text/plain; charset=utf-8", "Not Found"};
     }
 

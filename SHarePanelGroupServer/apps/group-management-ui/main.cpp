@@ -44,13 +44,11 @@ public:
         groupsLabel_ = new QLabel(QStringLiteral("groups=0/0"), this);
         statusLabel_ = new QLabel(QStringLiteral("连接中"), this);
         auto* refreshButton = new QPushButton(QStringLiteral("刷新"), this);
-        auto* clearButton = new QPushButton(QStringLiteral("清空日志"), this);
         header->addWidget(titleLabel_);
         header->addStretch(1);
         header->addWidget(groupsLabel_);
         header->addWidget(statusLabel_);
         header->addWidget(refreshButton);
-        header->addWidget(clearButton);
         root->addLayout(header);
 
         auto* body = new QHBoxLayout();
@@ -60,7 +58,6 @@ public:
         root->addLayout(body, 1);
 
         connect(refreshButton, &QPushButton::clicked, this, &GroupManagementUi::refresh);
-        connect(clearButton, &QPushButton::clicked, this, &GroupManagementUi::clearLogs);
         connect(groupList_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
             selectedGroupId_ = item->data(Qt::UserRole).toUInt();
             renderDetail();
@@ -104,12 +101,13 @@ private:
     QWidget* buildRightPanel() {
         auto* panel = new QWidget(this);
         auto* layout = new QVBoxLayout(panel);
-        logTitle_ = new QLabel(QStringLiteral("运行日志 (0)"), this);
-        layout->addWidget(logTitle_);
-        logs_ = new QPlainTextEdit(this);
-        logs_->setReadOnly(true);
-        logs_->setMaximumBlockCount(1000);
-        layout->addWidget(logs_, 1);
+        layout->addWidget(new QLabel(QStringLiteral("日志查看"), this));
+        auto* hint = new QLabel(
+            QStringLiteral("全部日志统一由日志服务器 19630 集中管理与按日期查询"), this);
+        hint->setWordWrap(true);
+        hint->setStyleSheet(QStringLiteral("color:#7a8894;font-size:12px;"));
+        layout->addWidget(hint);
+        layout->addStretch(1);
         return panel;
     }
 
@@ -150,19 +148,6 @@ private:
             }
             renderList();
             renderDetail();
-        });
-        get(QStringLiteral("/api/logs?limit=200"), [this](const QJsonObject& obj, const QJsonArray&) {
-            const QJsonArray entries = obj.value(QStringLiteral("entries")).toArray();
-            logTitle_->setText(QStringLiteral("运行日志 (%1)").arg(entries.size()));
-            QStringList lines;
-            for (const QJsonValue& item : entries) {
-                const QJsonObject entry = item.toObject();
-                lines.append(QStringLiteral("[%1] [%2] %3")
-                                 .arg(entry.value(QStringLiteral("time")).toString(),
-                                      entry.value(QStringLiteral("source")).toString(),
-                                      entry.value(QStringLiteral("message")).toString()));
-            }
-            logs_->setPlainText(lines.join(QLatin1Char('\n')));
         });
     }
 
@@ -250,14 +235,6 @@ private:
         detail_->resizeColumnsToContents();
     }
 
-    void clearLogs() {
-        QNetworkRequest request(QUrl(QStringLiteral("http://%1:%2/api/logs/clear")
-                                         .arg(host_).arg(port_)));
-        QNetworkReply* reply = nam_.post(request, QByteArray());
-        ++requests_;
-        connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
-    }
-
     QString host_;
     quint16 port_;
     QNetworkAccessManager nam_;
@@ -266,10 +243,8 @@ private:
     QLabel* groupsLabel_ = nullptr;
     QLabel* statusLabel_ = nullptr;
     QLabel* configLabel_ = nullptr;
-    QLabel* logTitle_ = nullptr;
     QListWidget* groupList_ = nullptr;
     QTableWidget* detail_ = nullptr;
-    QPlainTextEdit* logs_ = nullptr;
     QJsonArray groups_;
     quint32 selectedGroupId_ = 0;
     int requests_ = 0;

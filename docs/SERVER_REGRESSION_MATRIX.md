@@ -112,8 +112,8 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | CM-06 | 表演服务器 Web | `18081` | `GET /` | HTTP 200 | ✅ |
 | CM-07 | 文件服务器 HTTP/TCP | `19605`/`19606` | `GET /` + TCP 连接 | HTTP 200 + TCP 可连接 | ✅ |
 | CM-08 | Linux 核心 CTest | 远程已编译 | `ctest --output-on-failure -E tst_ui`（PlayerGroupServer + LightShowServer；无桌面环境排除 GUI `tst_ui`） | 全部通过 | ✅ |
-| CM-09 | 六台服务器 Web 状态、中文名称与无日志面板 | 守护进程托管全部服务器 | 逐台 `GET /`、`GET /api/state`、`GET /api/logs?limit=3`（接入服务器先用 `admin/admin` 登录） | 6/6 均 HTTP 200 且返回合法 JSON，`/api/state.displayName` 与正式中文名称一致，日志满足 `unified-log-v1`，Web 页面不含「运行日志」面板 | ✅ |
-| CM-10 | 守护进程 Web 仅显示 7 台服务器状态与 Web 地址 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3`、`GET /` | `displayName="守护进程"`、`processCount=7` 且全为服务器进程、每进程有 `displayName` 与 `webUrl`、页面含「中文名称」「Web 地址」列、不含「运行日志」面板 | ✅ |
+| CM-09 | 六台服务器 Web 状态、中文名称且无日志查询/面板 | 守护进程托管全部服务器 | 逐台 `GET /`、`GET /api/state`、`GET /api/logs?limit=3`（接入服务器先用 `admin/admin` 登录） | 6/6 页面与 `/api/state` HTTP 200 且 `displayName` 与正式中文名称一致；`/api/logs` 返回 404；Web 页面不含「运行日志」面板 | ✅ |
+| CM-10 | 守护进程 Web 仅显示 7 台服务器状态与 Web 地址 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3`、`GET /` | `displayName="守护进程"`、`processCount=7` 且全为服务器进程、每进程有 `displayName` 与 `webUrl`、`/api/logs` 返回 404、页面含「中文名称」「Web 地址」列、不含「运行日志」面板 | ✅ |
 | CM-11 | 日志服务器集中管理、日期筛选与守护进程日志上报 | `log-server` 运行 `19630` | `GET /api/state`、`GET /api/logs?limit=500`、`GET /api/dates`、`GET /api/logs?date=今天&limit=0`、`GET /api/logs?server=守护进程&limit=500`、`GET /` | `displayName="日志服务器"`、`serverCount>=5`、全部条目满足 `unified-log-v1`、覆盖 ≥5 类服务器来源、页面含 `dateFilter/todayBtn/allDatesBtn`、指定日期返回当天全量日志、含 `object=supervisor-daemon` 的守护进程自身日志 | ✅ |
 | CM-12 | 全部托管服务器进程内嵌软件看门狗 | 守护进程托管 7 台服务器 | 扫描 `/home/xong/logs/supervisor/*.out.log` / `*.err.log` | 7 台服务器日志均含 `[watchdog] enabled` 或 `watchdog enabled timeoutMs=` | ✅ |
 
@@ -258,7 +258,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | SW-10 | 强制 kill 通道保留 | 同上 | `POST /api/process/kill`（或 `kill <name>`） | 子进程被 SIGKILL，事件记录 `event=kill`，作为退出指令超时的兜底保留 | ✅ |
 | SW-11 | UI 隐藏指令与回执 | 模拟子进程注册 `uiCapable: true`，守护进程 Web 19620 | `POST /api/ui/visibility {"name":"gamma","visible":false}` 并读取 `/api/state` | 子进程收到 `ui.visibility` 并回带 token 的 `ui.visibility.ack`，状态 `uiVisible=false, uiApplied=true` | ✅ |
 | SW-12 | 全局 UI 显隐指令与页面入口 | 同上 | `POST /api/ui/visibility {"visible":true}`，检查 `/` 页面 | 全局下发 `ui-show`；页面含「显示所有 UI」「隐藏所有 UI」、每进程「显示 UI」「隐藏 UI」按钮及 `/api/ui/visibility` | ✅ |
-| SW-03 | 日志 API 统一格式与子进程输出 | 守护进程运行 | `GET /api/logs?name=alpha&limit=10` | `format="unified-log-v1"`；每条含 `timestamp/server/object/event/type/message` 且 `object=alpha`，含 `alpha ready` | ✅ |
+| SW-03 | 守护进程不提供日志查询与页面日志面板 | 守护进程运行 | `GET /api/state`、`GET /api/logs?name=alpha&limit=10`、`GET /` | `/api/state.displayName="守护进程"`；`/api/logs` 返回 404；页面不含「运行日志」面板 | ✅ |
 | SW-13 | Web 页面显示中文名称/进程名/Web 地址/PID/启动时间/在线状态且无日志面板 | 守护进程 Web 运行 | `GET /api/state`、`GET /` 与任务托盘 UI 自检 | `/api/state` 顶层 `displayName="守护进程"`，每进程含 `displayName/name/pid/startedAtMs/state/health`；页面含「中文名称」「在线状态」「启动时间 / 运行时长」列与 `onlineBadge/formatStarted`；不含「运行日志」面板，提供日志服务器 19630 入口；托盘 UI 列一致 | ✅ |
 
 ---

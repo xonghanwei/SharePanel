@@ -210,8 +210,11 @@ class Runner:
         req = urllib.request.Request(
             "http://%s:%d%s" % (self.args.host, port, path),
             data=data, headers=headers)
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, resp.read().decode("utf-8", errors="replace"), resp.headers.get("Set-Cookie")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read().decode("utf-8", errors="replace"), resp.headers.get("Set-Cookie")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8", errors="replace"), exc.headers.get("Set-Cookie")
 
     def tcp_open(self, port):
         with socket.create_connection((self.args.host, port), timeout=3):
@@ -567,34 +570,27 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                 try:
                     p_code, p_body, _ = self.http_json(port, "/", cookie=ck)
                     s_code, s_body, _ = self.http_json(port, "/api/state", cookie=ck)
-                    l_code, l_body, _ = self.http_json(port, "/api/logs?limit=3", cookie=ck)
+                    l_code, _, _ = self.http_json(port, "/api/logs?limit=3", cookie=ck)
                     s_json = json.loads(s_body)
-                    l_json = json.loads(l_body)
-                    # 统一日志格式：有日志时校验 timestamp/server/event/type/message
-                    entries = (l_json if isinstance(l_json, list)
-                               else l_json.get("logs", l_json.get("entries", [])))
-                    unified = all(
-                        e.get("timestamp") and e.get("server") == name and
-                        e.get("event") and e.get("type") and "message" in e
-                        for e in entries)
                     no_log_panel = "运行日志" not in p_body
-                    if (p_code == 200 and s_code == 200 and l_code == 200 and
-                            s_json.get("displayName") == name and unified and no_log_panel):
+                    no_log_api = l_code == 404
+                    if (p_code == 200 and s_code == 200 and no_log_api and
+                            s_json.get("displayName") == name and no_log_panel):
                         ok_list.append(name)
                     else:
                         bad.append((name, p_code, s_code, l_code,
-                                    s_json.get("displayName"), "unified=%s" % unified,
+                                    s_json.get("displayName"), "no_log_api=%s" % no_log_api,
                                     "no_log_panel=%s" % no_log_panel))
                 except Exception as exc:  # noqa: BLE001
                     bad.append((name, type(exc).__name__, str(exc)[:80]))
             return (not bad and len(ok_list) == 6,
-                    "6/6 Web+/api/state+displayName+unified-log+无日志面板 OK" if not bad else bad)
-        self.check("CM-09", "CM", "六台服务器 Web 状态、中文名称与统一日志格式", cm_web_state_logs)
+                    "6/6 Web+/api/state+displayName+无日志查询接口与面板 OK" if not bad else bad)
+        self.check("CM-09", "CM", "六台服务器 Web 状态、中文名称且不提供日志查询", cm_web_state_logs)
 
         def cm_supervisor_web():
             code, body, _ = self.http_json(19620, "/api/state")
             data = json.loads(body)
-            lcode, lbody, _ = self.http_json(19620, "/api/logs?name=access-server&limit=3")
+            lcode, _, _ = self.http_json(19620, "/api/logs?name=access-server&limit=3")
             page_code, page_body, _ = self.http_json(19620, "/")
             procs = {p["name"]: p for p in data.get("processes", [])}
             missing = [n for n in MANAGED_SERVERS if procs.get(n, {}).get("state") != "running"]
@@ -606,7 +602,7 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                   data.get("runningCount") == data.get("processCount") and
                   not missing and not non_server and set(procs) == set(MANAGED_SERVERS) and
                   len(named) == len(procs) and
-                  lcode == 200 and json.loads(lbody).get("ok") is True and
+                  lcode == 404 and
                   page_code == 200 and "/api/ui/visibility" in page_body and
                   "运行日志" not in page_body and
                   "<th>中文名称</th>" in page_body and
@@ -617,7 +613,7 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                         "displayName": data.get("displayName"),
                         "namedProcesses": len(named),
                         "nonServer": non_server, "web": data.get("web")}
-        self.check("CM-10", "CM", "守护进程 Web 仅显示服务器状态、Web 地址与日志接口", cm_supervisor_web)
+        self.check("CM-10", "CM", "守护进程 Web 仅显示服务器状态与 Web 地址且不提供日志查询", cm_supervisor_web)
 
         def cm_log_server():
             import datetime

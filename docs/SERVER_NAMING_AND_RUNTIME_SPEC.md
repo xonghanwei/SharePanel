@@ -35,17 +35,17 @@
 
 ## 3. 监听端口与 Web 接口清单
 
-| 服务器 | 进程/可执行 | 业务监听 | Web 接口 | 状态/日志 API |
+| 服务器 | 进程/可执行 | 业务监听 | Web 接口 | 状态 API（不含日志查询） |
 |---|---|---|---|---|
-| 接入服务器 | `sharepanel-node` | `19600/tcp` 客户端接入 | `18080`（**内嵌于 `sharepanel-node`**，需超级管理员登录） | `/api/state`、`/api/logs`、`/api/session`、`/api/groups`、`/api/client-accounts`、`/api/roles`、`/api/program-types`、`/api/clients`、`/api/events`、`/api/process/action` |
-| 网关管理服务器 | `sharepanel-intermediate` | `19601/tcp` 成员接入 | `19622`（内嵌） | `/api/state`、`/api/status`、`/api/logs` |
-| 音视频管理服务器 | `sharepanel-player-group-server` | `19602/tcp` 控制口、`19604/tcp` 成员接入 | `19610`（WS `19611`）；配套桌面+Web `19710`（WS `19711`） | `/api/rooms`、`/api/players`、`/api/frames`、`/api/files`、`/api/logs`、`/ws/monitor` |
-| 表演服务器 | `lightshow-server` | `18081/tcp` Web + 控制 | `18081` | `/api/status`、`/api/state`、`/api/queues`、`/api/logs`、`/api/control` |
-| 分组通讯转接服务器 | `sharepanel-group-server` | `19621/tcp` 成员接入 | `19612`（WS `19613`） | `/api/state`、`/api/groups`、`/api/config`、`/api/logs`、`/ws/monitor` |
-| 文件服务器 | `FileServer` | `19605/tcp` 文件传输 | `19606` | `/api/state`、`/api/nodes`、`/api/tree`、`/api/transfers`、`/api/logs`、`/api/transfer` |
+| 接入服务器 | `sharepanel-node` | `19600/tcp` 客户端接入 | `18080`（**内嵌于 `sharepanel-node`**，需超级管理员登录） | `/api/state`、`/api/session`、`/api/groups`、`/api/client-accounts`、`/api/roles`、`/api/program-types`、`/api/clients`、`/api/events`、`/api/process/action` |
+| 网关管理服务器 | `sharepanel-intermediate` | `19601/tcp` 成员接入 | `19622`（内嵌） | `/api/state`、`/api/status` |
+| 音视频管理服务器 | `sharepanel-player-group-server` | `19602/tcp` 控制口、`19604/tcp` 成员接入 | `19610`（WS `19611`） | `/api/rooms`、`/api/players`、`/api/frames`、`/api/files`、`/ws/monitor` |
+| 表演服务器 | `lightshow-server` | `18081/tcp` Web + 控制 | `18081` | `/api/status`、`/api/state`、`/api/queues`、`/api/control` |
+| 分组通讯转接服务器 | `sharepanel-group-server` | `19621/tcp` 成员接入 | `19612`（WS `19613`） | `/api/state`、`/api/groups`、`/api/config`、`/ws/monitor` |
+| 文件服务器 | `FileServer` | `19605/tcp` 文件传输 | `19606` | `/api/state`、`/api/nodes`、`/api/tree`、`/api/transfers`、`/api/transfer` |
 | 日志服务器 | `sharepanel-log-server` | `19630/tcp` Web + 日志接收 | `19630`（同进程） | `/api/state`、`/api/logs?date=YYYY-MM-DD&limit=0`、`/api/dates`、`/api/servers`、`/api/ingest`、`/api/health` |
 
-> 统一契约：七台服务器均提供 `GET /`（状态/业务页面，**不显示日志**）、`GET /api/state`（运行状态）与 `GET /api/logs?limit=N`（日志 API 保留兼容，页面不渲染），且 Web 与服务器同进程，由回归用例 `CM-09`、`CM-10`、`CM-11` 强制校验。接入服务器页面与 API 需超级管理员登录，其余功能服务器 Web 无登录门槛且仅限本机/私网访问。守护进程 Web `19620` 与任务托盘 UI 的进程表展示每进程 `webUrl`（可点击直达）；**接入服务器 Web 不再重复嵌入其他服务器的 Web 链接**（`AC-04` 校验）。
+> 统一契约：七台服务器均提供 `GET /`（状态/业务页面，**不显示日志**）与 `GET /api/state`（运行状态），且 Web 与服务器同进程，由回归用例 `CM-09`、`CM-10`、`CM-11` 强制校验。**除日志服务器 `19630` 外，任何服务器（含守护进程 `19620`）均不提供 `/api/logs` 日志查询接口，访问返回 404；桌面 UI 与托盘 UI 同样不显示日志。** 接入服务器页面与 API 需超级管理员登录，其余功能服务器 Web 无登录门槛且仅限本机/私网访问。守护进程 Web `19620` 与任务托盘 UI 的进程表展示每进程 `webUrl`（可点击直达）；**接入服务器 Web 不再重复嵌入其他服务器的 Web 链接**（`AC-04` 校验）。
 >
 > 主播 / 分播播放器是客户端，不运行在服务器主机上，也不进入守护进程；它们从客户端设备经接入服务器鉴权后连接音视频管理服务器 `19604`。音视频管理服务器的房间内本地分播副本 `localReplica` 已停用，服务器主机不再运行任何播放器客户端或桌面 UI 进程。
 
@@ -121,7 +121,7 @@ Web 接口：196xx+1 或 18xxx/tcp，**内嵌于本服务器进程**，必须提
 
 ## 9. 日志服务器与日志集中管理
 
-- 统一由 `sharepanel-log-server`（日志服务器，Web `19630`）接收、存储与检索全部服务器及守护进程的 `unified-log-v1` 日志。**所有服务器（含守护进程）Web 页面不再显示日志信息**，统一跳转/查看日志服务器页面。
+- 统一由 `sharepanel-log-server`（日志服务器，Web `19630`）接收、存储与检索全部服务器及守护进程的 `unified-log-v1` 日志。**只有日志服务器提供日志查看与 `/api/logs` 查询；其余服务器与守护进程既不在 Web/桌面 UI 显示日志，也不提供 `/api/logs` 查询接口（404），本地输出文件仅作为上报缓冲，不作为查询入口。**
 - 所有进程通过公共头 `SharePanel/Logging/LogForwarder.h` 批量异步上报 `POST /api/ingest`；上报地址由环境变量 `SHAREPANEL_LOG_SERVER_URL` 覆盖，默认 `http://127.0.0.1:19630/api/ingest`（设为 `0/off/none` 可关闭）。发送失败时本地缓存重试，不丢日志。
 - 日志服务器按来源中文名称分目录落盘 `<storageDir>/<server>/YYYY-MM-DD.jsonl`，同时维护内存环形缓冲；Web `19630` 提供**日期选择（今天 / 全部日期 / 指定日期）**、服务器、消息类型、事件、关键字过滤与自动刷新；`/api/logs?date=YYYY-MM-DD&limit=0` 直接从磁盘读取该日期所有服务器的全量日志，不受内存环形缓冲上限影响；`/api/dates` 返回可用日期列表，`/api/state`、`/api/logs`、`/api/servers` 均返回统一格式。
 - 接入来源合并点：守护进程事件 `jsonl`、托管进程 stdout/stderr 尾读、**守护进程自身 systemd stdout/stderr（`supervisor-daemon.log`，`object=supervisor-daemon`）**、分组类基类 `GroupServerLogBase::append()`、接入服务器聚合上下线事件、表演服务器 `WebServer::logMessage`、文件服务器 `Log::appendRingLocked`。

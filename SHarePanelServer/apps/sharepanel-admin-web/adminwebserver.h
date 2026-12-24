@@ -540,23 +540,6 @@ private:
             });
             return;
         }
-        if (method == QLatin1String("GET") && path == QLatin1String("/api/logs")) {
-            bool limitOk = false;
-            int limit = query.queryItemValue(QStringLiteral("limit")).toInt(&limitOk);
-            if (!limitOk || limit <= 0) {
-                limit = 100;
-            }
-            if (limit > 500) {
-                limit = 500;
-            }
-            sendJson(state, QJsonObject{
-                {QStringLiteral("ok"), true},
-                {QStringLiteral("format"), QStringLiteral("unified-log-v1")},
-                {QStringLiteral("logDir"), options_.logDir},
-                {QStringLiteral("logs"), recentLogs(limit)},
-            });
-            return;
-        }
         if (method == QLatin1String("GET") && path == QLatin1String("/api/clients")) {
             sendJson(state, options_.monitor
                                 ? options_.monitor->clientsJson()
