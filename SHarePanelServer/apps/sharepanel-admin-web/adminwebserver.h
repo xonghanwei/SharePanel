@@ -470,7 +470,10 @@ private:
         const QString method = state->method;
 
         if (method == QLatin1String("GET") &&
-            (path == QLatin1String("/login") || path == QLatin1String("/login.html"))) {
+            (path == QLatin1String("/login") || path == QLatin1String("/login.html") ||
+             ((path == QLatin1String("/") || path == QLatin1String("/index.html")) &&
+              !isAuthenticated(state)))) {
+            // 未登录访问根路径时直接呈现登录页，避免浏览器显示 401 JSON 错误。
             sendLoginPage(state);
             return;
         }
