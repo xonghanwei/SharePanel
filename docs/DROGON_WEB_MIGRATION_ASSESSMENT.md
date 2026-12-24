@@ -50,6 +50,7 @@
 | CMake 集成 | `/usr/local/lib/cmake/Drogon/DrogonConfig.cmake`，导入目标 `Drogon::Drogon`；**须在 `find_package` 前设置 `CMAKE_CXX_STANDARD 17`**，否则报 `CXX_STANDARD is set to invalid value ''` |
 | 已启用特性 | `sqlite3: yes`、`ssl/tls: OpenSSL`、`brotli: yes`、`c-ares: yes`、`yaml-cpp: yes` |
 | 未启用特性 | `postgresql: no`、`mariadb: no`、`hiredis: no` |
+| 未启用 PostgreSQL 的原因 | **编译期选项而非缺少依赖**：`libpq-dev 16.16` 已于 2026-12-23 14:20 安装，Drogon 1.9.12 于 16:07 源码编译安装，但构建时未传 `-DBUILD_POSTGRESQL=ON`（Drogon 默认 OFF，不会自动探测 libpq）；`/usr/local/lib/cmake/Drogon/DrogonConfig.cmake` 中 `if()` / `find_dependency(pg)` 为空即该选项被固化。Ubuntu 官方源的 `libdrogon-dev 1.8.7` 依赖 `libpq5`、`libmariadb3`、`libhiredis1.1.0`，发行版打包时启用了这些后端（本轮为避免双版本已卸载，可按需要装回并用 `drogon_ctl version` 核对） |
 | 命令行工具 | `/usr/local/bin/drogon_ctl`（`drogon_ctl version` 可用） |
 | pkg-config | 无 `drogon.pc` / `trantor.pc`（qmake 工程需手工指定头/库路径） |
 | 跨平台就绪度 | RK3576 未安装（cmake 3.22.1 / g++ 11.4 / Ubuntu 22.04）；Windows、Android NDK 未安装 |
@@ -78,7 +79,7 @@
 
 | 风险 | 影响 | 缓解 |
 |---|---|---|
-| PostgreSQL ORM 不可用 | 无法用 Drogon ORM 替代现有数据库访问 | 明确保留 Qt SQL / libpq；Drogon 仅承担 HTTP/WS 接入；如需 ORM 需另建 Drogon 源码编译环境（当前 GitHub 不可达） |
+| 当前 1.9.12 未编译 PostgreSQL 后端 | 无法直接用该版本的 Drogon ORM 访问生产 PostgreSQL；但 `libpq-dev` 与 PostgreSQL 16 已就绪，不是依赖缺失 | 方案一（推荐）：保留 Qt SQL / libpq，Drogon 仅承担 HTTP/WS 接入；方案二：取得 1.9.12 源码后以 `-DBUILD_POSTGRESQL=ON` 重编；方案三：装回 Ubuntu 源 `libdrogon-dev 1.8.7`（已链接 libpq5）并验证 `drogon_ctl version` |
 | 双事件循环死锁 / 线程亲和性崩溃 | 服务假死或崩溃，触发看门狗 | 桥接层只允许值传递；超时（如 5s）返回 503；禁止在 Drogon 线程调用 Qt 对象；WS 广播一律 `queueInLoop` |
 | 大文件与二进制流 | `/api/frame` JPEG、FileServer 上传下载需流式支持 | 先不迁移 FileServer；P3 对 `/api/frame` 做专项二进制/分片压测；必要时使用 Drogon streaming response |
 | qmake 工程无 `.pc` 文件 | `SHarePanelFileServer/fileserver/fileserver.pro` 难以引入 Drogon | 如迁移 FileServer，改手工 `INCLUDEPATH/LIBS` 或转为 CMake；建议放到最后 |
@@ -123,5 +124,5 @@ Drogon 专项新增验收项：
 
 1. 是否启动 **P0 + P1 试点**（推荐），还是暂不迁移、仅保留 Drogon 作为备选？
 2. 迁移范围限定为 **192.168.1.13 生产 Linux**，还是要求 Windows / RK3576 / Android 同步支持？
-3. 是否需要为 Drogon 重新源码编译以启用 PostgreSQL ORM（当前 GitHub 不可达，需先解决源码获取）？
+3. 是否需要让 Drogon 具备 PostgreSQL ORM：保持现状（Qt SQL / libpq）、装回 Ubuntu 源 1.8.7（含 libpq5），还是取得 1.9.12 源码以 `-DBUILD_POSTGRESQL=ON` 重编（当前 GitHub 不可达，需先解决源码获取）？
 4. 文件服务器是否维持现状（建议先维持，避免大文件流与 Android 约束风险）？
