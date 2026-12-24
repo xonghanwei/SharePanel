@@ -273,3 +273,24 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | WD-01 | 全服务器内嵌软件看门狗并默认启用 | 守护进程托管 7 台服务器 | 解析守护进程配置中每个可执行程序执行 `--help`；检查 `/home/xong/logs/supervisor/*.out.log`、`*.err.log` | 每个程序均声明 `--watchdog-timeout-ms`；生产日志含 `[watchdog] enabled` 或 `watchdog enabled timeoutMs=` | ✅ |
 | WD-02 | 事件循环卡死自动退出与统一日志告警 | 192.168.1.13 已编译日志服务器 | 启动 `sharepanel-log-server --watchdog-timeout-ms 600 --watchdog-heartbeat-ms 100 --watchdog-self-test-ms 1500` | 阻塞事件循环后看门狗输出 `unified-log-v1` 的 `watchdog.timeout` ERROR 行与线程诊断，以退出码 `70` 自行结束，由守护进程重启 | ✅ |
 | CM-12 | 全部托管服务器进程内嵌软件看门狗 | 生产守护进程运行 | 扫描托管进程输出日志 | 7 台托管服务器均显示看门狗已启用 | ✅ |
+
+---
+
+## 14. 分组通讯转接服务器客户端信息卡片与重启测试表（GC）
+
+> 用例脚本：`tests/e2e/group_client_management_e2e.py`。
+> 结果记录：`docs/GROUP_CLIENT_MANAGEMENT_RESULTS.md`。
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| GC-01 | 客户端加入分组 | 1003 分组在线（19621） | 使用 `group-client / guid-group-client / group-gs-token` 发 `group.join.req` | `group.join.resp ok=true`，`roleName=终端` | ✅ |
+| GC-02 | 按分组显示客户端连接信息 | 客户端在线 | `GET /api/clients` | 返回该分组 `clients`，含 `guid/alias/name/roleName/online/connectedAt/connectedAtUs/lastSeen/onlineSeconds/connectionId/canRestart` | ✅ |
+| GC-03 | 下发客户端重启操作 | 客户端在线 | `POST /api/client/restart {"groupId":1003,"guid":"..."}` | `200 ok=true action=client.restart` | ✅ |
+| GC-04 | 旧连接断开 | 已下发重启 | 在原 TCP 连接上 `recv` | 收到 EOF，连接被服务器主动关闭 | ✅ |
+| GC-05 | 在线列表清除离线会话 | 旧连接断开 | `GET /api/clients` | 该 GUID 从在线列表移除 | ✅ |
+| GC-06 | 客户端自动重连 | 客户端具备重连机制 | 重建 TCP 连接并发 `group.join.req` | `group.join.resp ok=true` | ✅ |
+| GC-07 | 重连后连接时间与连接 ID 刷新 | 重连成功 | `GET /api/clients` | `connectionId` 与 `connectedAtUs` 均大于旧值 | ✅ |
+| GC-08 | 不存在的客户端拒绝 | 无该 GUID 在线 | `POST /api/client/restart` 传不存在 GUID | `404 ok=false` | ✅ |
+| GC-09 | 参数校验 | 同上 | 传空 GUID | `400 ok=false` | ✅ |
+| GC-10 | 不提供服务器本地日志查询 | 分组服务器运行 | `GET /api/logs` | `404`，日志统一由日志服务器 19630 查询 | ✅ |
+| GC-11 | 页面卡片结构与桌面 UI 一致性 | 分组服务器 Web 运行 | `GET /`；`group-management-ui --self-test-ms 2500` | 保留「分组详情与运行状态」卡片、新增「客户端信息」卡片与「重启」按钮，无「日志查看」面板；桌面 UI 输出 `UI_READY` | ✅ |
