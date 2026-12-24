@@ -1,7 +1,7 @@
 # SharePanel Web 层迁移至 Drogon 评估方案
 
 日期：2026-12-24
-环境基线：`192.168.1.13`（Ubuntu 24.04.5 / Qt 6.4.2 / PostgreSQL 16 / Drogon 1.9.12）
+环境基线：`192.168.1.13`（Ubuntu 24.04.5 / Qt 6.4.2 / PostgreSQL 16 / **Drogon 1.8.7**，apt 官方包）
 性质：仅评估与方案设计，**本轮不改动任何现有服务代码**
 
 ## 1. 结论摘要
@@ -11,7 +11,7 @@
 核心判断：
 
 1. 当前七台服务器与守护进程的 Web 均为**与服务器同进程的自研 Qt HTTP/WebSocket 层**，直接复用业务进程内的 `GroupSharedState`、`QSqlDatabase`、`QProcess`、`QTimer`、WebSocket 广播与统一日志，契约稳定、回归测试完备（46 项全模块回归）。
-2. `192.168.1.13` 上已就绪的 Drogon 1.9.12 是成熟高性能 C++ Web 框架，但**未编译 PostgreSQL / MariaDB / Redis 支持**；生产主库是 PostgreSQL 16，因此 Drogon ORM 不能替代现有 Qt SQL / libpq 数据层。
+2. `192.168.1.13` 当前生效版本已切换为 Ubuntu 官方源 **Drogon 1.8.7**（`libdrogon-dev` + `drogon`），实测 `postgresql: yes (pipeline mode: yes)`、`mariadb: yes`、`sqlite3: yes`、`hiredis: yes`，并已通过 Drogon ORM 直连生产库 `sharepanel` 查询成功；但仍建议 Web 层迁移时保留现有 Qt SQL / libpq 数据层，不把 ORM 迁移与 Web 迁移耦合。原源码版 1.9.12（无 PG 后端）已整体备份至 `/opt/drogon-1.9.12-backup`，可按需恢复。
 3. Drogon 目前**仅安装在 192.168.1.13**，RK3576（Ubuntu 22.04 / cmake 3.22.1 / g++ 11.4）、Windows、Android NDK 均未安装，全量迁移会带来跨平台构建与部署负担。
 4. 局域网设备级并发规模下，现有 Web 层不是性能瓶颈；迁移的主要收益是长期可维护性、成熟 HTTP/WebSocket/中间件能力，而非即时吞吐提升。
 5. 因此先做 P0 公共桥接 + P1 两个低耦合试点（日志服务器、守护进程 Web），以实测数据与回归结果决定是否继续推进 P2~P4。
@@ -46,23 +46,23 @@
 
 | 项 | 现状 |
 |---|---|
-| Drogon 版本 | 1.9.12（`/usr/local/include/drogon/version.h`），Trantor 1.5.29 |
-| CMake 集成 | `/usr/local/lib/cmake/Drogon/DrogonConfig.cmake`，导入目标 `Drogon::Drogon`；**须在 `find_package` 前设置 `CMAKE_CXX_STANDARD 17`**，否则报 `CXX_STANDARD is set to invalid value ''` |
-| 已启用特性 | `sqlite3: yes`、`ssl/tls: OpenSSL`、`brotli: yes`、`c-ares: yes`、`yaml-cpp: yes` |
-| 未启用特性 | `postgresql: no`、`mariadb: no`、`hiredis: no` |
-| 未启用 PostgreSQL 的原因 | **编译期选项而非缺少依赖**：`libpq-dev 16.16` 已于 2026-12-23 14:20 安装，Drogon 1.9.12 于 16:07 源码编译安装，但构建时未传 `-DBUILD_POSTGRESQL=ON`（Drogon 默认 OFF，不会自动探测 libpq）；`/usr/local/lib/cmake/Drogon/DrogonConfig.cmake` 中 `if()` / `find_dependency(pg)` 为空即该选项被固化。Ubuntu 官方源的 `libdrogon-dev 1.8.7` 依赖 `libpq5`、`libmariadb3`、`libhiredis1.1.0`，发行版打包时启用了这些后端（本轮为避免双版本已卸载，可按需要装回并用 `drogon_ctl version` 核对） |
-| 命令行工具 | `/usr/local/bin/drogon_ctl`（`drogon_ctl version` 可用） |
+| Drogon 版本 | **1.8.7+ds-1.1build1**（`/usr/include/drogon/version.h`），Trantor 1.5.12；原 1.9.12 整体备份在 `/opt/drogon-1.9.12-backup` |
+| CMake 集成 | `/usr/lib/x86_64-linux-gnu/cmake/Drogon/DrogonConfig.cmake`，导入目标 `Drogon::Drogon`；`find_package` 前设 `CMAKE_CXX_STANDARD 17`；需已装 `libmariadb-dev`、`libhiredis-dev`、`libbrotli-dev`、`libpq-dev`、`libjsoncpp-dev`、`uuid-dev`、`libsqlite3-dev`、`libyaml-cpp-dev` |
+| 已启用特性 | `postgresql: yes (pipeline mode: yes)`、`mariadb: yes`、`sqlite3: yes`、`hiredis: yes`、`brotli: yes`、`yaml-cpp: yes` |
+| 未启用特性 | `ssl/tls backend: None`、`c-ares: no`、`boost: no`（1.9.12 备份版为 OpenSSL + c-ares，但无 PG/MySQL/Redis） |
+| 为何选用 1.8.7 | 1.9.12 源码编译时未传 `-DBUILD_POSTGRESQL=ON`（默认 OFF、不会自动探测 libpq）导致 `postgresql: no`；发行版 1.8.7 已编译进 PG/MariaDB/Redis，装回后实测 ORM 直连生产库成功 |
+| 命令行工具 | `/usr/bin/drogon_ctl`（`drogon_ctl version` 可用） |
 | pkg-config | 无 `drogon.pc` / `trantor.pc`（qmake 工程需手工指定头/库路径） |
 | 跨平台就绪度 | RK3576 未安装（cmake 3.22.1 / g++ 11.4 / Ubuntu 22.04）；Windows、Android NDK 未安装 |
 
-实测基线：最小CMake工程 `find_package(Drogon CONFIG REQUIRED)` + `Drogon::Drogon` 编译通过，`GET /health` 返回 `{"framework":"drogon","ok":true,"version":"1.9.12"}`，`ldd` 指向 `/usr/local/lib/libdrogon.so.1`。
+实测基线：最小 CMake 工程 `find_package(Drogon CONFIG REQUIRED)` 解析 `DROGON_VERSION=1.8.7`、`/usr/include`，`Drogon::Drogon` 编译通过；`GET /health` 返回 `{"framework":"drogon","ok":true,"version":"1.8.7"}`；`GET /api/pg` 经 `createDbClient("postgresql", "127.0.0.1", 5432, "sharepanel", "postgres", ...)` + `execSqlAsync` 返回 `{"db":"sharepanel","groups":3,"ok":true,"peers":11}`；`ldd` 确认 `libdrogon.so.1`、`libtrantor.so.1`、`libpq.so.5` 来自 `/lib/x86_64-linux-gnu`。生产守护进程 7/7 running / 7/7 healthy 未受影响。
 
 ## 4. 可选技术路线对比
 
 | 路线 | 做法 | 优点 | 风险 / 代价 | 评价 |
 |---|---|---|---|---|
 | **A. Drogon 独立 IO 线程 + Qt 业务桥接（推荐）** | 在服务器进程内启动 Drogon `app().run()` 于独立 `std::thread`；HTTP/WS 请求转成纯 C++ DTO，经 `QMetaObject::invokeMethod(..., Qt::BlockingQueuedConnection)` 派发到 Qt 主线程执行既有业务；WS 广播由 Qt 侧投递到 Drogon event loop | 业务代码、Qt SQL、QProcess、QTimer、看门狗零改动；可按服务器逐个切换；随时回滚；满足「同进程」规则 | 需严格处理线程亲和性与队列超时；每次请求有一次线程切换；`Qt::BlockingQueuedConnection` 需防死锁（Drogon 线程不得持 Qt 对象锁） | **首选** |
-| B. Drogon 主导 + 业务去 Qt 化 | 以 Drogon 为主循环，HTTP/WS 全部改 Drogon Controller，DB 改 libpq / SQLite，定时器改 Drogon timer，进程管理改原生 API | 最终架构最统一，无双事件循环 | 改动覆盖全部业务层；PostgreSQL ORM 需重编 Drogon；跨平台移植成本高；回归面大 | 长期目标，不宜首期 |
+| B. Drogon 主导 + 业务去 Qt 化 | 以 Drogon 为主循环，HTTP/WS 全部改 Drogon Controller，DB 改 Drogon ORM（1.8.7 已支持 PostgreSQL/MariaDB/SQLite/Redis）或 libpq，定时器改 Drogon timer，进程管理改原生 API | 最终架构最统一，无双事件循环 | 改动覆盖全部业务层；1.8.7 无 TLS 后端与 c-ares；跨平台移植成本高；回归面大 | 长期目标，不宜首期 |
 | C. 独立 Drogon 反向代理 / 网关 | 新增单独 Drogon 进程转发至现有 Qt Web | 对现有代码零侵入 | 违反「Web 与服务器同进程」规则；多一个托管进程与端口；不解决现有 Web 层能力问题 | **不推荐** |
 
 ### 路线 A 的关键设计点
@@ -79,7 +79,7 @@
 
 | 风险 | 影响 | 缓解 |
 |---|---|---|
-| 当前 1.9.12 未编译 PostgreSQL 后端 | 无法直接用该版本的 Drogon ORM 访问生产 PostgreSQL；但 `libpq-dev` 与 PostgreSQL 16 已就绪，不是依赖缺失 | 方案一（推荐）：保留 Qt SQL / libpq，Drogon 仅承担 HTTP/WS 接入；方案二：取得 1.9.12 源码后以 `-DBUILD_POSTGRESQL=ON` 重编；方案三：装回 Ubuntu 源 `libdrogon-dev 1.8.7`（已链接 libpq5）并验证 `drogon_ctl version` |
+| 1.8.7 缺少 TLS 后端与 c-ares | apt 版未编译 OpenSSL / c-ares，`drogon_ctl version` 显示 `ssl/tls backend: None`、`c-ares: no`；若 Drogon Web 需直接暴露 HTTPS 或内置 DNS 需另解 | 生产 Web 仅在局域网以 HTTP 提供，TLS 由外围反向代理处理；如需 1.9.12 的 OpenSSL + c-ares，可恢复 `/opt/drogon-1.9.12-backup` 并自行以 `-DBUILD_POSTGRESQL=ON` 重编 |
 | 双事件循环死锁 / 线程亲和性崩溃 | 服务假死或崩溃，触发看门狗 | 桥接层只允许值传递；超时（如 5s）返回 503；禁止在 Drogon 线程调用 Qt 对象；WS 广播一律 `queueInLoop` |
 | 大文件与二进制流 | `/api/frame` JPEG、FileServer 上传下载需流式支持 | 先不迁移 FileServer；P3 对 `/api/frame` 做专项二进制/分片压测；必要时使用 Drogon streaming response |
 | qmake 工程无 `.pc` 文件 | `SHarePanelFileServer/fileserver/fileserver.pro` 难以引入 Drogon | 如迁移 FileServer，改手工 `INCLUDEPATH/LIBS` 或转为 CMake；建议放到最后 |
@@ -124,5 +124,5 @@ Drogon 专项新增验收项：
 
 1. 是否启动 **P0 + P1 试点**（推荐），还是暂不迁移、仅保留 Drogon 作为备选？
 2. 迁移范围限定为 **192.168.1.13 生产 Linux**，还是要求 Windows / RK3576 / Android 同步支持？
-3. 是否需要让 Drogon 具备 PostgreSQL ORM：保持现状（Qt SQL / libpq）、装回 Ubuntu 源 1.8.7（含 libpq5），还是取得 1.9.12 源码以 `-DBUILD_POSTGRESQL=ON` 重编（当前 GitHub 不可达，需先解决源码获取）？
+3. 当前 1.8.7 已具备可用的 PostgreSQL ORM，是否需要在 Web 迁移中一并改用 Drogon ORM（建议先保持 Qt SQL / libpq，与 Web 层解耦）；如未来需要 TLS/c-ares，是否恢复 `/opt/drogon-1.9.12-backup` 并以 `-DBUILD_POSTGRESQL=ON` 重编？
 4. 文件服务器是否维持现状（建议先维持，避免大文件流与 Android 约束风险）？
