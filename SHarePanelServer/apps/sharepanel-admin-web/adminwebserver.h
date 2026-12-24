@@ -40,6 +40,12 @@
 
 #include "accessconsolemonitor.h"
 
+#if defined(SHAREPANEL_ENABLE_DROGON_WEB) && defined(__linux__)
+#define SHAREPANEL_ADMINWEB_DROGON 1
+#include "SharePanel/Web/DrogonQtBridge.h"
+#include <iostream>
+#endif
+
 namespace spadmin {
 
 using namespace sc;
@@ -59,9 +65,17 @@ struct HttpConnection {
     QString method;
     QString target;
     QHash<QString, QString> headers;
+    QString remoteAddress;
     bool headersParsed = false;
     bool finished = false;
     qint64 contentLength = 0;
+    // Detached response capture for the optional Drogon parallel Web stack;
+    // legacy QTcpServer responses are unchanged.
+    bool detached = false;
+    int responseStatus = 200;
+    QByteArray responseContentType;
+    QByteArray responseBody;
+    QByteArray responseExtraHeaders;
 };
 
 using ConnectionPtr = QSharedPointer<HttpConnection>;
@@ -133,6 +147,7 @@ class AdminWebServer final : public QTcpServer {
 public:
     struct Options {
         QString htmlPath;
+        QString superHtmlPath;
         QString supervisorBin;
         QString supervisorConfig;
         QString logDir;
@@ -146,6 +161,95 @@ public:
         : QTcpServer(parent),
           admin_(std::move(admin)),
           options_(std::move(options)) {}
+    ~AdminWebServer() override {
+#ifdef SHAREPANEL_ADMINWEB_DROGON
+        sc::web::DrogonQtBridge::shutdownAll();
+#endif
+    }
+
+    struct WebResult {
+        int status = 200;
+        QByteArray contentType;
+        QByteArray body;
+        QByteArray extraHeaders;
+    };
+
+    // Runs the exact same legacy handleRequest() business logic for the
+    // optional Drogon parallel Web stack without touching QTcpSocket.
+    WebResult dispatch(const QString& method, const QString& target,
+                       const QByteArray& body,
+                       const QHash<QString, QString>& headers,
+                       const QString& remoteAddress) {
+        ConnectionPtr state(new HttpConnection(nullptr));
+        state->detached = true;
+        state->method = method;
+        state->target = target;
+        state->requestBody = body;
+        state->headers = headers;
+        state->remoteAddress = remoteAddress;
+        handleRequest(state);
+        return WebResult{state->responseStatus, state->responseContentType,
+                         state->responseBody, state->responseExtraHeaders};
+    }
+
+    bool startDrogonUpgrade(quint16 port, const QString& host,
+                            std::string* error = nullptr) {
+#ifdef SHAREPANEL_ADMINWEB_DROGON
+        if (port == 0) return true;
+        sc::web::DrogonQtBridge::Options options;
+        options.host = host.toStdString();
+        options.port = port;
+        options.serverName = "接入服务器";
+        std::string bridgeError;
+        if (!sc::web::DrogonQtBridge::start(
+                options, this,
+                [this](const sc::web::WebRequest& request) {
+                    QHash<QString, QString> headers;
+                    for (const auto& header : request.headers) {
+                        headers.insert(QString::fromStdString(header.name),
+                                       QString::fromStdString(header.value));
+                    }
+                    const WebResult result = dispatch(
+                        QString::fromStdString(request.method),
+                        QString::fromStdString(request.path + request.query),
+                        QByteArray::fromStdString(request.body), headers,
+                        QString::fromStdString(request.remoteAddress));
+                    sc::web::WebResponse response;
+                    response.status = result.status;
+                    response.contentType = result.contentType.toStdString();
+                    response.body = std::string(result.body.constData(),
+                                                result.body.size());
+                    for (const QByteArray& line : result.extraHeaders.split('\n')) {
+                        const QByteArray trimmed = line.trimmed();
+                        const QByteArray lower = trimmed.toLower();
+                        if (lower.startsWith("set-cookie:")) {
+                            response.headers.push_back(
+                                {"set-cookie", trimmed.mid(11).trimmed().toStdString()});
+                        } else if (lower.startsWith("access-control-allow-")) {
+                            const int colon = trimmed.indexOf(':');
+                            if (colon > 0) {
+                                response.headers.push_back(
+                                    {trimmed.left(colon).toStdString(),
+                                     trimmed.mid(colon + 1).trimmed().toStdString()});
+                            }
+                        }
+                    }
+                    return response;
+                },
+                &bridgeError)) {
+            if (error) *error = bridgeError;
+            std::cerr << "failed to start drogon web: " << bridgeError << std::endl;
+            return false;
+        }
+        std::cout << "DROGON_WEB_READY displayName=接入服务器 framework=drogon "
+                     "url=http://127.0.0.1:" << port << "/ legacyPort="
+                  << options_.webPort << std::endl;
+        return true;
+#else
+        (void)port; (void)host; (void)error;
+        return false;
+#endif
+    }
 
 protected:
     void incomingConnection(qintptr socketDescriptor) override {
@@ -469,12 +573,34 @@ private:
         const QUrlQuery query(url);
         const QString method = state->method;
 
+        if (method == QLatin1String("OPTIONS")) {
+            sendBytes(state, 204, QStringLiteral("text/plain; charset=utf-8"),
+                      QByteArray(),
+                      QByteArrayLiteral(
+                          "Access-Control-Allow-Origin: *\r\n"
+                          "Access-Control-Allow-Methods: GET, OPTIONS\r\n"
+                          "Access-Control-Allow-Headers: Content-Type\r\n"));
+            return;
+        }
+
+        // 第一个页面（客户端连接监控）与 /api/clients 无需登录即可查看；
+        // 只有进入「SharePanel 超级管理员控制台」时才需要超级管理员账号密码。
         if (method == QLatin1String("GET") &&
-            (path == QLatin1String("/login") || path == QLatin1String("/login.html") ||
-             ((path == QLatin1String("/") || path == QLatin1String("/index.html")) &&
-              !isAuthenticated(state)))) {
-            // 未登录访问根路径时直接呈现登录页，避免浏览器显示 401 JSON 错误。
-            sendLoginPage(state);
+            (path == QLatin1String("/") || path == QLatin1String("/index.html"))) {
+            sendHtmlPage(state, options_.htmlPath);
+            return;
+        }
+        if (method == QLatin1String("GET") && path == QLatin1String("/api/clients")) {
+            sendJson(state, options_.monitor
+                                ? options_.monitor->clientsJson()
+                                : QJsonObject{{QStringLiteral("ok"), true},
+                                              {QStringLiteral("clients"), QJsonArray()},
+                                              {QStringLiteral("onlineCount"), 0}});
+            return;
+        }
+        if (method == QLatin1String("GET") &&
+            (path == QLatin1String("/login") || path == QLatin1String("/login.html"))) {
+            sendLoginPage(state, QStringLiteral("/super/"));
             return;
         }
         if (method == QLatin1String("GET") && path == QLatin1String("/api/session")) {
@@ -504,6 +630,21 @@ private:
             sendJson(state, QJsonObject{{QStringLiteral("ok"), true},
                                         {QStringLiteral("authenticated"), true}},
                      200, cookie);
+            return;
+        }
+
+        // 超级管理员控制台入口与所有管理 API 均需要登录态。
+        if (method == QLatin1String("GET") &&
+            (path == QLatin1String("/super") ||
+             path == QLatin1String("/super/") ||
+             path == QLatin1String("/super/index.html") ||
+             path == QLatin1String("/super-admin") ||
+             path == QLatin1String("/super-admin/"))) {
+            if (!isAuthenticated(state)) {
+                sendLoginPage(state, QStringLiteral("/super/"));
+                return;
+            }
+            sendHtmlPage(state, superHtmlPath());
             return;
         }
 
@@ -540,14 +681,6 @@ private:
             });
             return;
         }
-        if (method == QLatin1String("GET") && path == QLatin1String("/api/clients")) {
-            sendJson(state, options_.monitor
-                                ? options_.monitor->clientsJson()
-                                : QJsonObject{{QStringLiteral("ok"), true},
-                                              {QStringLiteral("clients"), QJsonArray()},
-                                              {QStringLiteral("onlineCount"), 0}});
-            return;
-        }
         if (method == QLatin1String("GET") && path == QLatin1String("/api/events")) {
             bool limitOk = false;
             int limit = query.queryItemValue(QStringLiteral("limit")).toInt(&limitOk);
@@ -578,11 +711,6 @@ private:
                 body.value(QStringLiteral("action")).toString(),
                 body.value(QStringLiteral("name")).toString());
             sendJson(state, reply, reply.value(QStringLiteral("ok")).toBool() ? 200 : 400);
-            return;
-        }
-        if (method == QLatin1String("GET") &&
-            (path == QLatin1String("/") || path == QLatin1String("/index.html"))) {
-            sendHtmlPage(state);
             return;
         }
         if (method == QLatin1String("POST") && path == QLatin1String("/api/logout")) {
@@ -1000,7 +1128,8 @@ private:
         sendError(state, 404, QStringLiteral("未找到该接口"));
     }
 
-    void sendLoginPage(const ConnectionPtr& state) const {
+    void sendLoginPage(const ConnectionPtr& state,
+                       const QString& nextPath = QStringLiteral("/super/")) const {
         const QByteArray html = R"html(<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1014,6 +1143,7 @@ input:focus{border-color:#3b82f6}button{margin-top:18px;width:100%;padding:10px;
 button:disabled{opacity:.6;cursor:wait}#error{margin-top:12px;color:#ff8b8b;min-height:20px}
 </style></head><body><div class="card">
 <h1>SharePanel 超级管理员控制台</h1><p class="meta">默认超级管理员：admin / admin</p>
+<p class="meta"><a href="/" style="color:#60a5fa;text-decoration:none">返回客户端连接监控（免登录）</a></p>
 <form id="form">
 <label for="account">账号</label><input id="account" name="account" type="text" autocomplete="username" required autofocus>
 <label for="password" style="margin-top:12px">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required>
@@ -1025,20 +1155,31 @@ document.getElementById('form').addEventListener('submit',function(ev){
   btn.disabled=true;err.textContent='';
   fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({account:document.getElementById('account').value,password:document.getElementById('password').value})})
     .then(function(r){return r.json().then(function(j){return {status:r.status,body:j};});})
-    .then(function(x){if(x.status===200&&x.body.ok){location.replace('/');return;}err.textContent=x.body.error||('登录失败：HTTP '+x.status);btn.disabled=false;})
+    .then(function(x){if(x.status===200&&x.body.ok){location.replace(__NEXT_PATH__);return;}err.textContent=x.body.error||('登录失败：HTTP '+x.status);btn.disabled=false;})
     .catch(function(e){err.textContent='网络错误：'+e.message;btn.disabled=false;});
 });
 </script></body></html>)html";
-        sendBytes(state, 200, QStringLiteral("text/html; charset=utf-8"), html);
+        QByteArray page(html);
+        page.replace("__NEXT_PATH__",
+                     QJsonDocument::fromVariant(nextPath)
+                         .toJson(QJsonDocument::Compact));
+        sendBytes(state, 200, QStringLiteral("text/html; charset=utf-8"), page);
     }
 
-    void sendHtmlPage(const ConnectionPtr& state) const {
-        QFile file(options_.htmlPath);
+    QString superHtmlPath() const {
+        return options_.superHtmlPath.isEmpty()
+                   ? QDir(QFileInfo(options_.htmlPath).absolutePath())
+                         .filePath(QStringLiteral("super_admin_console.html"))
+                   : options_.superHtmlPath;
+    }
+
+    void sendHtmlPage(const ConnectionPtr& state, const QString& path) const {
+        QFile file(path);
         QByteArray html;
         if (!file.open(QIODevice::ReadOnly) || (html = file.readAll()).isEmpty()) {
             html = "<!doctype html><meta charset=\"utf-8\"><title>SharePanel</title>"
                    "<h1>管理页面不存在</h1><p>Expected file: " +
-                   options_.htmlPath.toUtf8() + "</p>";
+                   path.toUtf8() + "</p>";
         }
         sendBytes(state, 200, QStringLiteral("text/html; charset=utf-8"), html);
     }
@@ -1065,6 +1206,19 @@ document.getElementById('form').addEventListener('submit',function(ev){
         if (state->finished) {
             return;
         }
+        QByteArray allHeaders = extraHeaders;
+        // 免登录的 /api/clients 供文件服务器房间分发页按 GUID 关联终端 IP/MAC/连接时间。
+        if (state->target.startsWith(QStringLiteral("/api/clients"))) {
+            allHeaders += "Access-Control-Allow-Origin: *\r\n";
+        }
+        if (state->detached) {
+            state->responseStatus = status;
+            state->responseContentType = contentType.toUtf8();
+            state->responseBody = body;
+            state->responseExtraHeaders = allHeaders;
+            state->finished = true;
+            return;
+        }
         QByteArray header = "HTTP/1.1 " + QByteArray::number(status) + " ";
         header += status == 200 ? "OK" : status == 400 ? "Bad Request"
                   : status == 401 ? "Unauthorized" : status == 404 ? "Not Found"
@@ -1076,9 +1230,9 @@ document.getElementById('form').addEventListener('submit',function(ev){
         header += "Cache-Control: no-store\r\n";
         header += "X-Content-Type-Options: nosniff\r\n";
         header += "Referrer-Policy: no-referrer\r\n";
-        if (!extraHeaders.isEmpty()) {
-            header += extraHeaders;
-            if (!extraHeaders.endsWith("\r\n")) {
+        if (!allHeaders.isEmpty()) {
+            header += allHeaders;
+            if (!allHeaders.endsWith("\r\n")) {
                 header += "\r\n";
             }
         }

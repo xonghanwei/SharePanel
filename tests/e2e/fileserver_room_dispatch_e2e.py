@@ -7,6 +7,8 @@
   RD-03 房间目录初始化与音频/视频/灯光分类隔离
   RD-04 本地上传/下载文件服务器房间目录二进制一致
   RD-05 中转上传至音视频房间媒体目录与多终端 file.command 契约
+  RD-06 接入服务器 /api/clients 免登录 CORS（旧栈 + Drogon）
+  RD-07 页面左栏按房间分组并展示 IP/名称/ID/账号/连接时间/在线时长
 
 用法：python3 tests/e2e/fileserver_room_dispatch_e2e.py [--host 127.0.0.1]
 """
@@ -47,6 +49,7 @@ def main():
 
     fs, fs_drogon = 19606, 19638
     av, av_drogon = 19610, 19635
+    access, access_drogon = 18080, 19636
     page = "/raw?root=0&path=.web/room-dispatch.html"
 
     # RD-01: standalone page served inline on both stacks
@@ -142,6 +145,46 @@ def main():
         for s3, b3 in cmds)
     check("RD-05", relay_ok and listed_ok and cmd_ok,
           "中转上传 ok=%s 列表可见=%s 多终端逐目标响应=%s" % (relay_ok, listed_ok, cmd_ok))
+
+    # RD-06: access server /api/clients CORS (legacy + Drogon)
+    ok = True
+    detail = ""
+    allowed = {"*", "http://192.168.1.13:19606"}
+    for port in (access, access_drogon):
+        s, _, h = fetch(port, "OPTIONS", "/api/clients",
+                        headers={"Origin": "http://192.168.1.13:19606",
+                                 "Access-Control-Request-Method": "GET"})
+        s2, b2, h2 = fetch(port, "GET", "/api/clients",
+                           headers={"Origin": "http://192.168.1.13:19606"})
+        try:
+            clients = json.loads(b2.decode("utf-8")).get("clients", [])
+        except Exception:
+            clients = []
+        identity = all(k in clients[0] for k in ("guid", "name", "account", "ip", "mac",
+                                                  "connectedAt", "onlineSeconds")) if clients else True
+        if (s not in (200, 204) or h.get("access-control-allow-origin") not in allowed
+                or s2 != 200 or h2.get("access-control-allow-origin") not in allowed
+                or not identity):
+            ok = False
+            detail = "port=%d OPTIONS=%d/%s GET=%d/%s identity=%s" % (
+                port, s, h.get("access-control-allow-origin"),
+                s2, h2.get("access-control-allow-origin"), identity)
+    check("RD-06", ok, detail or "接入服务器双栈免登录 /api/clients 支持 CORS 且含完整身份字段")
+
+    # RD-07: page groups terminals by room and merges access-client identity by GUID
+    s, b, _ = fetch(fs, "GET", page)
+    txt = b.decode("utf-8", "replace")
+    required = [
+        "accessBase", "cfgAccess", "accessClients", "accessByGuid",
+        "for(const r of S.rooms)", 'class="grouphead', "data-group=",
+        "S.accessByGuid.get(m.guid)", "ID '+esc(m.guid)", "账号 '+esc(m.account||c.account",
+        "IP '+esc(c.ip", "MAC '+esc(c.mac", "连接 '+(c.connectedAt",
+        "fmtOnline(c.onlineSeconds)", "其他接入客户端",
+    ]
+    missing = [token for token in required if token not in txt]
+    check("RD-07", s == 200 and not missing,
+          "按房间分组 + GUID 关联 IP/名称/ID/账号/连接时间/在线时长" if not missing
+          else "缺失标记: %s" % ",".join(missing))
 
     # cleanup
     fetch(fs, "POST", "/api/fs/delete", {"root": 0, "path": rel})

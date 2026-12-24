@@ -65,6 +65,18 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
 .item .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .item .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .item .meta{font-size:10px;color:var(--muted)}
+.item.player{align-items:flex-start;flex-wrap:wrap;gap:5px}
+.item.player .grow{line-height:1.45}
+.item.player .detail{font-size:10px;color:var(--muted);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.item.readonly{opacity:.72}
+.grouphead{display:flex;justify-content:space-between;align-items:center;gap:6px;
+  padding:6px 8px;margin:8px 0 5px;background:#172742;border:1px solid #294266;
+  border-radius:6px;font-size:12px;font-weight:600;cursor:pointer}
+.grouphead:first-child{margin-top:0}
+.grouphead:hover{border-color:var(--accent)}
+.grouphead.active{background:#1b3b60;border-color:var(--accent)}
+.groupempty{padding:6px 12px;font-size:11px;color:#6e839f}
 .thumb{width:44px;height:30px;border-radius:4px;background:#0a1322;border:1px solid var(--line);
   object-fit:cover;flex:none}
 .noframe{width:44px;height:30px;border-radius:4px;background:#0a1322;border:1px solid var(--line);
@@ -206,6 +218,7 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
     <h2>服务地址设置</h2>
     <div class="field"><label>文件服务器</label><input type="text" id="cfgFs"></div>
     <div class="field"><label>音视频管理服务器</label><input type="text" id="cfgAv"></div>
+    <div class="field"><label>接入服务器（终端 IP/账号）</label><input type="text" id="cfgAccess"></div>
     <div class="field"><label>音视频 WS 端口</label><input type="text" id="cfgWs"></div>
     <p style="color:var(--muted);font-size:11px">默认按当前页面主机自动推导；修改后保存在浏览器 localStorage。</p>
     <div style="text-align:right;margin-top:14px">
@@ -220,7 +233,8 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
     <h2>功能模块交互关系与数据流向</h2>
     <div class="flow">
       <b>① 终端状态流（左栏）</b><br>
-      主播/分播 → 音视频管理服务器（<code>/api/rooms</code> <code>/api/players</code> <code>/api/frame</code>）→ 左栏按房间展示；
+      主播/分播 → 音视频管理服务器（<code>/api/rooms</code> <code>/api/players</code> <code>/api/frame</code>）→ 左栏按房间号分组展示；
+      同时按 GUID 关联接入服务器免登录 <code>/api/clients</code> 补全 IP、MAC、账号、连接时间与在线时长；
       WebSocket <code>/ws/monitor</code> 的 <code>monitor.tick</code> 触发自动刷新。<br><br>
       <b>② 房间文件流（中栏）</b><br>
       来源 A（默认）：本地文件 → <code>POST /upload?dir=room-&lt;roomId&gt;-&lt;groupId&gt;/&lt;分类&gt;&amp;name=</code> → 文件服务器 <code>store-dir</code> → <code>/api/tree</code> 列表；下载走 <code>/download?path=</code>，目录初始化走 <code>/api/fs/mkdir</code>。<br>
@@ -244,12 +258,14 @@ const CATEGORIES = ['音频','视频','灯光'];
 const defaultCfg = () => ({
   fsBase: location.origin,
   avBase: location.protocol + '//' + location.hostname + ':19610',
+  accessBase: location.protocol + '//' + location.hostname + ':18080',
   wsPort: '19611'
 });
 let CFG = Object.assign(defaultCfg(), JSON.parse(localStorage.getItem(STORE_KEY) || '{}'));
 
 const S = {
-  rooms: [], players: [], fsState: null, fsNodes: [],
+  rooms: [], players: [], accessClients: [], accessByGuid: new Map(),
+  fsState: null, fsNodes: [],
   groupId: 0, source: 'fs', category: '音频',
   fsFiles: [], avFiles: [],
   selectedFiles: new Map(), selectedGuids: new Set(),
@@ -259,6 +275,10 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const enc = s => encodeURIComponent(String(s));
 const fmt = n => !Number.isFinite(n) ? '-' : n < 1024 ? n+' B' : n < 1048576 ? (n/1024).toFixed(1)+' KB' : (n/1048576).toFixed(2)+' MB';
+const fmtOnline = sec => !Number.isFinite(sec) || sec < 0 ? '-'
+  : sec < 60 ? Math.floor(sec)+'秒'
+  : sec < 3600 ? Math.floor(sec/60)+'分'+Math.floor(sec%60)+'秒'
+  : Math.floor(sec/3600)+'时'+Math.floor((sec%3600)/60)+'分';
 const now = () => new Date().toLocaleTimeString('zh-CN', {hour12:false});
 const roomOf = r => 'room-' + r.roomId + '-' + r.groupId;
 const curRoom = () => S.rooms.find(r => Number(r.groupId) === S.groupId) || {};
@@ -302,34 +322,75 @@ function renderRooms(){
   if(S.groupId !== Number(prev)) S.selectedGuids.clear();
   renderHeader();
 }
-function currentMembers(){
-  const view = S.players.find(p => Number(p.groupId) === S.groupId) || {};
+function membersOf(groupId){
+  const view = S.players.find(p => Number(p.groupId) === Number(groupId)) || {};
   return (view.members || []).slice().sort((a,b)=>(b.primary?1:0)-(a.primary?1:0));
 }
+function currentMembers(){ return membersOf(S.groupId); }
 function renderPlayers(){
-  const members = currentMembers();
-  $('playerCount').textContent = members.length + ' 在线';
-  for(const guid of [...S.selectedGuids]){
-    if(!members.some(m=>m.guid===guid)) S.selectedGuids.delete(guid);
+  const allOnline = S.rooms.reduce((n,r) => n + membersOf(r.groupId).length, 0);
+  $('playerCount').textContent = allOnline + ' 终端 / ' + S.accessClients.length + ' 接入';
+  const valid = new Set(currentMembers().map(m => m.guid));
+  for(const guid of [...S.selectedGuids]) if(!valid.has(guid)) S.selectedGuids.delete(guid);
+
+  let html = '';
+  for(const r of S.rooms){
+    const members = membersOf(r.groupId);
+    const active = Number(r.groupId) === S.groupId;
+    html += '<div class="grouphead'+(active?' active':'')+'" data-group="'+r.groupId+'">'
+      + '<span>房间 '+r.roomId+' / 分组 '+r.groupId+'</span>'
+      + '<span class="badge '+(members.length?'on':'')+'">'+members.length+' 在线</span></div>';
+    if(!members.length){
+      html += '<div class="groupempty">'+(r.waitingNewPrimary?'等待新主播上线':'该房间暂无在线主播/分播')+'</div>';
+      continue;
+    }
+    for(const m of members){
+      const c = S.accessByGuid.get(m.guid) || {};
+      const role = m.primary ? '<span class="badge primary">主播</span>' : '<span class="badge">分播</span>';
+      const state = m.playing ? '<span class="badge on">播放</span>' : '<span class="badge">待机</span>';
+      const wait = m.waitingNewPrimary ? '<span class="badge wait">等待新主播</span>' : '';
+      const frame = m.hasFrame
+        ? '<img class="thumb" src="'+esc(CFG.avBase)+'/api/frame?groupId='+r.groupId+'&guid='+enc(m.guid)+'&t='+Date.now()+'" alt="">'
+        : '<div class="noframe">无画面</div>';
+      html += '<div class="item player'+(S.selectedGuids.has(m.guid)?' sel':'')+(active?'':' readonly')+'"'
+        + ' data-guid="'+esc(m.guid)+'" data-group="'+r.groupId+'">'
+        + '<input type="checkbox" data-guid="'+esc(m.guid)+'"'
+        + (S.selectedGuids.has(m.guid)?' checked':'')+(active?'':' disabled')+'>'
+        + frame + '<div class="grow"><div class="name">'+esc(m.name||c.name||m.guid)+'</div>'
+        + '<div class="detail">ID '+esc(m.guid)+' · 账号 '+esc(m.account||c.account||'-')+'</div>'
+        + '<div class="detail">IP '+esc(c.ip||'-')+' · MAC '+esc(c.mac||'-')+'</div>'
+        + '<div class="detail">连接 '+(c.connectedAt||'-')+' · 在线 '+fmtOnline(c.onlineSeconds)+'</div>'
+        + '<div>'+role+' '+state+' '+wait+'</div></div></div>';
+    }
   }
-  $('playerList').innerHTML = members.map(m => {
-    const role = m.primary ? '<span class="badge primary">主播</span>' : '<span class="badge">分播</span>';
-    const state = m.playing ? '<span class="badge on">播放</span>' : '<span class="badge">待机</span>';
-    const wait = m.waitingNewPrimary ? '<span class="badge wait">等待新主播</span>' : '';
-    const frame = m.hasFrame
-      ? '<img class="thumb" src="'+esc(CFG.avBase)+'/api/frame?groupId='+S.groupId+'&guid='+enc(m.guid)+'&t='+Date.now()+'" alt="">'
-      : '<div class="noframe">无画面</div>';
-    return '<div class="item'+(S.selectedGuids.has(m.guid)?' sel':'')+'" data-guid="'+esc(m.guid)+'">'
-      + '<input type="checkbox" data-guid="'+esc(m.guid)+'"'+(S.selectedGuids.has(m.guid)?' checked':'')+'>'
-      + frame + '<div class="grow"><div class="name">'+esc(m.name||m.guid)+'</div>'
-      + '<div class="meta">'+esc(m.guid)+'</div>'
-      + '<div>'+role+' '+state+' '+wait+'</div></div></div>';
-  }).join('') || '<div class="empty">当前房间暂无在线主播/分播</div>';
+  const playerGuids = new Set(S.players.flatMap(p => (p.members||[]).map(m => m.guid)));
+  const others = S.accessClients.filter(c => !playerGuids.has(c.guid));
+  if(others.length){
+    html += '<div class="grouphead">其他接入客户端（非主播/分播）</div>';
+    html += others.map(c => '<div class="item player readonly" style="cursor:default">'
+      + '<div class="grow"><div class="name">'+esc(c.name||c.account||c.guid)+'</div>'
+      + '<div class="detail">ID '+esc(c.guid)+' · 账号 '+esc(c.account||'-')+'</div>'
+      + '<div class="detail">IP '+esc(c.ip||'-')+' · MAC '+esc(c.mac||'-')+'</div>'
+      + '<div class="detail">分组 '+esc(c.groupId||'-')+' · '+esc(c.roleName||'-')
+      + ' · 连接 '+esc(c.connectedAt||'-')+'</div></div></div>').join('');
+  }
+  $('playerList').innerHTML = html || '<div class="empty">暂无房间与在线终端</div>';
+  $('playerList').querySelectorAll('.grouphead[data-group]').forEach(el=>{
+    el.onclick = () => {
+      S.groupId = Number(el.dataset.group);
+      S.selectedGuids.clear();
+      refreshAll();
+    };
+  });
   $('playerList').querySelectorAll('input[type=checkbox]').forEach(cb=>{
     cb.onchange = e => { e.stopPropagation(); toggleGuid(cb.dataset.guid, cb.checked); };
   });
-  $('playerList').querySelectorAll('.item').forEach(el=>{
-    el.onclick = e => { if(e.target.tagName==='INPUT')return; toggleGuid(el.dataset.guid, !S.selectedGuids.has(el.dataset.guid)); };
+  $('playerList').querySelectorAll('.item.player[data-guid]').forEach(el=>{
+    el.onclick = e => {
+      if(e.target.tagName==='INPUT') return;
+      if(Number(el.dataset.group) !== S.groupId) return;
+      toggleGuid(el.dataset.guid, !S.selectedGuids.has(el.dataset.guid));
+    };
   });
   renderDispatch();
 }
@@ -586,6 +647,11 @@ async function refreshAll(){
     S.rooms = Array.isArray(r)?r:[]; S.players = Array.isArray(p)?p:[]; S.fsNodes = n.nodes||[];
     S.avOnline = true;
   }catch(e){ S.avOnline = false; }
+  try{
+    const c = await request(CFG.accessBase.replace(/\/$/,'') + '/api/clients');
+    S.accessClients = (c && c.clients) || [];
+    S.accessByGuid = new Map(S.accessClients.map(x => [x.guid, x]));
+  }catch(e){ S.accessClients = []; S.accessByGuid = new Map(); }
   renderRooms(); renderPlayers(); renderNodes(); renderHeader(); await loadFiles();
 }
 function connectWs(){
@@ -638,13 +704,15 @@ function bind(){
   $('btnDel').onclick = deleteSelected;
   $('btnPush').onclick = pushSelected;
   $('btnCfg').onclick = ()=>{
-    $('cfgFs').value = CFG.fsBase; $('cfgAv').value = CFG.avBase; $('cfgWs').value = CFG.wsPort;
+    $('cfgFs').value = CFG.fsBase; $('cfgAv').value = CFG.avBase;
+    $('cfgAccess').value = CFG.accessBase; $('cfgWs').value = CFG.wsPort;
     $('cfgModal').style.display='flex';
   };
   $('btnCfgCancel').onclick = ()=>$('cfgModal').style.display='none';
   $('btnCfgSave').onclick = ()=>{
     CFG = {fsBase:$('cfgFs').value.trim()||location.origin,
            avBase:$('cfgAv').value.trim()||defaultCfg().avBase,
+           accessBase:$('cfgAccess').value.trim()||defaultCfg().accessBase,
            wsPort:$('cfgWs').value.trim()||'19611'};
     localStorage.setItem(STORE_KEY, JSON.stringify(CFG));
     $('cfgModal').style.display='none';
