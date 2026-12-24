@@ -294,3 +294,15 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | GC-09 | 参数校验 | 同上 | 传空 GUID | `400 ok=false` | ✅ |
 | GC-10 | 不提供服务器本地日志查询 | 分组服务器运行 | `GET /api/logs` | `404`，日志统一由日志服务器 19630 查询 | ✅ |
 | GC-11 | 页面卡片结构与桌面 UI 一致性 | 分组服务器 Web 运行 | `GET /`；`group-management-ui --self-test-ms 2500` | 保留「分组详情与运行状态」卡片、新增「客户端信息」卡片与「重启」按钮，无「日志查看」面板；桌面 UI 输出 `UI_READY` | ✅ |
+
+### 12.1 接入服务器客户端连接监控页与超级管理员控制台入口（AC-08 ~ AC-12）
+
+> 用例脚本：`tests/e2e/access_clients_e2e.py`。结果记录：`docs/ACCESS_CLIENTS_RESULTS.md`。
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| AC-08 | 主页面聚焦在线客户端连接信息 | 已登录接入服务器 `18080` | `GET /` | 标题为「客户端连接监控」，表格含连接时间/IP/MAC/ID(GUID)/账号/名称/分组/角色/在线时长/最近活跃；不含分组管理、程序类型、运行日志板块 | ✅ |
+| AC-09 | 标题栏右侧超级管理员控制台入口 | 同上 | `GET /` | 标题栏右侧含 `SharePanel 超级管理员控制台` 链接且 `href="/super/"` | ✅ |
+| AC-10 | 超级管理员控制台独立页面 | 已登录 | `GET /super/` | 标题为「SharePanel 超级管理员控制台」，含分组管理/客户端账号管理/程序类型/角色/进程启停，含返回 `/` 入口，无日志面板 | ✅ |
+| AC-11 | `/api/clients` 字段完整 | 客户端在线 | `GET /api/clients` | 每客户端含 `guid/account/ip/mac/connectedAt/connectedAtUs/onlineSeconds/lastSeen` | ✅ |
+| AC-12 | 局域网客户端真实 IP 与 ARP MAC | 客户端从局域网接入 | 从 Windows 局域网连接 `19600` 鉴权后查询 `/api/clients` | `ip` 为客户端真实 IP，`mac` 为服务器 ARP 表中的物理地址；本机回环 MAC 显示 `-` | ✅ |

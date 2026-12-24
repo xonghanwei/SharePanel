@@ -28,13 +28,18 @@
 
 `--supervisor-bin / --supervisor-config / --log-dir` 自动探测 Linux 生产默认路径，Windows 下回退到同级目录，避免尝试执行不存在的 Linux 路径。
 
-### 2.3 Web 页面
+### 2.3 Web 页面（接入监控页 + 超级管理员控制台页）
 
-`apps/sharepanel-admin-web/web/admin_console.html` 新增三个板块，每 5 秒与运行状态同步刷新：
+接入服务器 Web 拆分为两个同进程页面，共享超级管理员登录态与同一套 `/api/*`：
 
-- 当前在线客户端表
-- 客户端与服务器上下线记录（全部 / 客户端 / 服务器过滤）
-- 守护进程托管与进程启停表（启动 / 退出(指令) / 重启 / 强杀(kill)，展示退出指令通道状态；各服务器 Web 地址在守护进程 Web 控制台查看）
+| 路径 | HTML 文件 | 内容 |
+|---|---|---|
+| `GET /` | `apps/sharepanel-admin-web/web/access_clients.html` | **客户端连接监控**：当前所有在线客户端的连接时间、IP、MAC、ID(GUID)、账号、名称/别名、分组、角色、主/从、传输/地址、在线时长、最近活跃；标题栏右侧嵌入「SharePanel 超级管理员控制台」入口（`href="/super/"`）与退出登录 |
+| `GET /super/` | `apps/sharepanel-admin-web/web/super_admin_console.html` | **SharePanel 超级管理员控制台**：运行状态、客户端与服务器上下线记录、守护进程托管与进程启停、分组管理、程序类型、分组角色、客户端账号管理；标题栏右侧提供返回「接入服务器客户端监控」入口 |
+
+- IP 来源于 TCP 会话 `route.host`（`TcpServerChannel::peerAddress/peerPort`）；MAC 由服务器 ARP 缓存（`/proc/net/arp`、`ip neigh show`、Windows `arp -a`）按 IP 反查，同局域网终端可显示真实 MAC，跨网段/本机回环显示 `-`；连接时间来源于 `GroupSharedState::GroupSessionRecord::connectedAtUs`。
+- 超级管理员控制台保留「守护进程托管与进程启停表」（启动 / 退出(指令) / 重启 / 强杀(kill)）；各服务器 Web 地址在守护进程 Web 控制台查看。
+- CLI `--html`（默认 `access_clients.html`）与 `--super-html`（默认同目录 `super_admin_console.html`，环境变量 `SHAREPANEL_ADMIN_HTML` / `SHAREPANEL_SUPER_ADMIN_HTML`）可分别指定两个页面路径。
 
 ## 3. 接入服务器桌面 UI
 
