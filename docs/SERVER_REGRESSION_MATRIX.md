@@ -121,7 +121,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 ## 4.1 Drogon Web 升级版双栈测试表（DP）
 
-> 升级版保留原方法旧接口；`SP_ENABLE_DROGON_WEB=ON` 时新旧 Web 共用 dispatcher 并行运行，`--drogon-web-port 0` 即降级回退。详见 `docs/DROGON_P0_P1_RESULTS.md`、`docs/DROGON_P2_RESULTS.md`、`docs/DROGON_P3_RESULTS.md`。
+> 升级版保留原方法旧接口；`SP_ENABLE_DROGON_WEB=ON` 时新旧 Web 共用 dispatcher 并行运行，`--drogon-web-port 0` 即降级回退。详见 `docs/DROGON_P0_P1_RESULTS.md`、`docs/DROGON_P2_RESULTS.md`、`docs/DROGON_P3_RESULTS.md`、`docs/DROGON_P4_RESULTS.md`。
 
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
@@ -142,6 +142,11 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | DP-15 | 进程控制接口双栈行为一致 | 同上，已登录 | `POST /api/process/action` 传合法/非法进程名与动作；对比旧栈与 Drogon 栈 | 双栈状态码与响应体一致，非法输入 400 且不执行任意命令 | ✅ |
 | DP-16 | 电视墙与 JPEG 帧流双栈一致及并发 | 音视频管理 `19610`/`19635` 并行，主播上报帧 | 对比 `/`、`/api/state`、`/api/rooms`、`/api/players`、`/api/frames`、`/api/frame`、`/api/file-command`、`/api/logs` 共 8 路径；100 并发请求 `/api/frame` | 8 路径状态码与响应体（含 `image/jpeg` 二进制 `FF D8 FF`）一致；`/api/logs` 404；100/100 HTTP 200 | ✅ |
 | DP-17 | 六实例并行、无锁与降级回退 | 守护进程 `19631` + 日志 `19632` + 三类分组 `19633`～`19635` + 接入 `19636` | 检查 6 个 Drogon 端口、`/proc/locks`；关闭任一 `--drogon-web-port` 后请求旧 Web；`SP_ENABLE_DROGON_WEB=OFF` 构建 | 6/6 Drogon 实例在线且 `/tmp/drogon.lock` 无锁占用；回退后旧 Web/WS 完整可用，Drogon 端口不监听；OFF 构建 0 error | ✅ |
+| DP-18 | 表演服务器 HTTP 双栈契约一致 | 表演服务器 `18081` + Drogon `19637` 并行 | 对比 `/`、`/api/status`、`/api/state`、`/api/queues`、`/api/describe`、`/api/ping`、`/api/nope` 与 POST `/api/control`、`/api/command` | 9 条路径状态码、响应体（屏蔽 `wallClock`）与 `Content-Type` 逐字节一致 | ✅ |
+| DP-19 | 表演服务器 WS 双栈握手与实时帧 | 旧 WS `18081/ws` 与 Drogon `19637/ws` | 建立双栈 WS，读首帧；向 Drogon WS 发送 `ping` | 两侧均 101 握手、首帧 `type=status` 且含 `data/state`；`ping` 返回 `pong` | ✅ |
+| DP-20 | 文件服务器 HTTP/API 双栈契约一致 | 文件服务器 `19606` + Drogon `19638` 并行 | 对比 `/`、`/api/state`、`/api/nodes`、`/api/tree`、`/api/autostart`、`/api/transfers`、`/api/cloud`、`/api/dist`、`/api/list?path=`、`/api/nope` 与 POST `/api/fs/mkdir` | 11 条路径状态码、响应体与 `Content-Type` 逐字节一致 | ✅ |
+| DP-21 | 文件服务器上传下载双栈二进制一致 | 同上 | 分别经旧栈与 Drogon `POST /upload?dir=&name=` 上传，再经双栈 `GET /download?path=` 交叉下载 4 组 | HTTP 200、二进制内容逐字节一致，含 `Content-Disposition` 头；测试文件清理 | ✅ |
+| DP-22 | 八实例并行、无锁、并发与降级回退 | `19631`～`19638` 全部启用 | 检查 8 个端口与 `/proc/locks`；50+50 并发 `/api/state`；以 `--drogon-web-port 0` 启动隔离的表演/文件服务器实例 | 8/8 实例在线且 `/tmp/drogon.lock` 无锁占用；100/100 HTTP 200；回退实例旧 Web 200 且 Drogon 端口不监听；ON/OFF 构建 0 error | ✅ |
 
 ---
 

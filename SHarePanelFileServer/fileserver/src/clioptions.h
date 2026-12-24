@@ -11,6 +11,8 @@ struct CliOptions {
     // 监听与服务
     quint16 listenPort = 9600;
     quint16 httpPort = 9601; // 浏览器访问端口（0 表示关闭 HTTP）
+    quint16 drogonWebPort = 0; // P4 Drogon 并行 HTTP 端口（0 表示关闭）
+    QString drogonWebHost = QStringLiteral("0.0.0.0");
     quint16 discoveryPort = 9610; // 终端发现 UDP 端口（0 表示关闭发现）
     QString nodeName;             // 终端发现显示的节点名（空则取主机名）
     QStringList peers;            // 种子节点：host 或 host:discoveryPort（跨网段发现）

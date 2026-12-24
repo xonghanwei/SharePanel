@@ -1,7 +1,7 @@
 # 服务器全模块回归测试结果
 
 - 目标主机：`127.0.0.1`
-- 执行时间：`2026-12-24 18:30:32`
+- 执行时间：`2026-12-24 18:53:14`
 - 总计：**46** 项，PASS **43**，FAIL **0**，N/A **3**
 - 用例定义与执行说明：`docs/SERVER_REGRESSION_MATRIX.md`
 - 自动化脚本：`tests/e2e/server_full_regression.py`
@@ -49,8 +49,8 @@
 | CM-05 | CM | MQTT 账号 mqtttst 认证与错密拒绝 | PASS | 0 5 |
 | CM-06 | CM | LightShowServer Web 控制台 | PASS | HTTP 200 7720 bytes |
 | CM-07 | CM | FileServer HTTP/TCP 服务 | PASS | HTTP 200 66507 bytes + TCP 19605 |
-| CM-08 | CM | Linux 核心 CTest 通过（无界面排除 tst_ui） | PASS | spgs_player_sync_e2e_tests 15/15 Test #15: spgs_player_sync_e2e_tests .......   Passed    0.05 sec  100% tests passed, 0 tests failed out of 15  Total Test time (real) =   0.17 sec Test project /home/xong/SHarePanelLightShowServer/build-linux     Start 1: tst_web 1/3 Test #1: tst_web ..........................   Passed    1.89 sec     Start 2: tst_core 2/3 Test #2: tst_core ....................... |
+| CM-08 | CM | Linux 核心 CTest 通过（无界面排除 tst_ui） | PASS | spgs_player_sync_e2e_tests 15/15 Test #15: spgs_player_sync_e2e_tests .......   Passed    0.05 sec  100% tests passed, 0 tests failed out of 15  Total Test time (real) =   0.16 sec Test project /home/xong/SHarePanelLightShowServer/build-linux     Start 1: tst_web 1/3 Test #1: tst_web ..........................   Passed    1.84 sec     Start 2: tst_core 2/3 Test #2: tst_core ....................... |
 | CM-09 | CM | 六台服务器 Web 状态、中文名称且不提供日志查询 | PASS | 6/6 Web+/api/state+displayName+无日志查询接口与面板 OK |
 | CM-10 | CM | 守护进程 Web 仅显示服务器状态与 Web 地址且不提供日志查询 | PASS | {'processCount': 7, 'runningCount': 7, 'displayName': '守护进程', 'namedProcesses': 7, 'nonServer': [], 'web': {'enabled': True, 'host': '0.0.0.0', 'port': 19620}} |
-| CM-11 | CM | 日志服务器集中管理、日期筛选与守护进程日志上报 | PASS | {'serverCount': 7, 'logCount': 5351, 'dates': ['2026-12-24'], 'todayEntries': 76890, 'daemonForwarded': True, 'origins': ['分组通讯转接服务器', '守护进程', '接入服务器', '文件服务器', '网关管理服务器', '表演服务器', '音视频管理服务器']} |
+| CM-11 | CM | 日志服务器集中管理、日期筛选与守护进程日志上报 | PASS | {'serverCount': 7, 'logCount': 5282, 'dates': ['2026-12-24'], 'todayEntries': 82206, 'daemonForwarded': True, 'origins': ['分组通讯转接服务器', '守护进程', '接入服务器', '文件服务器', '网关管理服务器', '表演服务器', '音视频管理服务器']} |
 | CM-12 | CM | 全部托管服务器进程内嵌软件看门狗 | PASS | {'watchdogEnabled': 11, 'missing': []} |

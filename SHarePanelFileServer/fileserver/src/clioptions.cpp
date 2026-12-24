@@ -541,6 +541,14 @@ CliResult parseCliOptions(const QStringList &arguments)
         QStringLiteral("cloud-mqtt-min-interval"),
         QStringLiteral("MQTT 两次发送的最小间隔（毫秒，0~60000，默认 200）"),
         QStringLiteral("ms"));
+    const QCommandLineOption drogonWebPortOpt(
+        QStringLiteral("drogon-web-port"),
+        QStringLiteral("P4 Drogon 并行 Web 端口（0=不启用，默认 0）"), QStringLiteral("port"),
+        QStringLiteral("0"));
+    const QCommandLineOption drogonWebHostOpt(
+        QStringLiteral("drogon-web-host"),
+        QStringLiteral("P4 Drogon 并行 Web 监听地址（默认 0.0.0.0）"), QStringLiteral("host"),
+        QStringLiteral("0.0.0.0"));
     const QCommandLineOption cloudMqttMaxQueueOpt(
         QStringLiteral("cloud-mqtt-max-queue"),
         QStringLiteral("MQTT 限流缓存队列上限（条，1~10000，默认 64）"),
@@ -578,7 +586,7 @@ CliResult parseCliOptions(const QStringList &arguments)
                        cloudMqttReconnectMaxOpt, cloudMqttStatusIntervalOpt,
                        cloudMqttNoCleanSessionOpt, cloudMqttHeartbeatOpt,
                        cloudMqttMaxPayloadOpt, cloudMqttMinIntervalOpt,
-                       cloudMqttMaxQueueOpt});
+                       cloudMqttMaxQueueOpt, drogonWebPortOpt, drogonWebHostOpt});
 
     if (!parser.parse(arguments)) {
         result.status = CliStatus::Error;
@@ -597,6 +605,12 @@ CliResult parseCliOptions(const QStringList &arguments)
     }
 
     CliOptions &opts = result.options;
+
+    bool drogonPortOk = false;
+    const int drogonPortValue = parser.value(QStringLiteral("drogon-web-port")).toInt(&drogonPortOk);
+    if (drogonPortOk && drogonPortValue >= 0 && drogonPortValue <= 65535)
+        opts.drogonWebPort = static_cast<quint16>(drogonPortValue);
+    opts.drogonWebHost = parser.value(QStringLiteral("drogon-web-host"));
 
     opts.watchdogTimeoutMs = parser.value(QStringLiteral("watchdog-timeout-ms")).toInt();
     opts.watchdogHeartbeatMs = parser.value(QStringLiteral("watchdog-heartbeat-ms")).toInt();

@@ -2,7 +2,7 @@
 
 日期：2026-12-24
 环境基线：`192.168.1.13`（Ubuntu 24.04.5 / Qt 6.4.2 / PostgreSQL 16 / **Drogon 1.8.7**，apt 官方包）
-性质：评估方案 + P0～P3 升级实施记录；原方法旧接口与降级开关始终保留
+性质：评估方案 + P0～P4 升级实施记录；原方法旧接口与降级开关始终保留
 
 ## 1. 结论摘要
 
@@ -14,7 +14,7 @@
 2. `192.168.1.13` 当前生效版本已切换为 Ubuntu 官方源 **Drogon 1.8.7**（`libdrogon-dev` + `drogon`），实测 `postgresql: yes (pipeline mode: yes)`、`mariadb: yes`、`sqlite3: yes`、`hiredis: yes`，并已通过 Drogon ORM 直连生产库 `sharepanel` 查询成功；但仍建议 Web 层迁移时保留现有 Qt SQL / libpq 数据层，不把 ORM 迁移与 Web 迁移耦合。原源码版 1.9.12（无 PG 后端）已整体备份至 `/opt/drogon-1.9.12-backup`，可按需恢复。
 3. Drogon 目前**仅安装在 192.168.1.13**，RK3576（Ubuntu 22.04 / cmake 3.22.1 / g++ 11.4）、Windows、Android NDK 均未安装，全量迁移会带来跨平台构建与部署负担。
 4. 局域网设备级并发规模下，现有 Web 层不是性能瓶颈；迁移的主要收益是长期可维护性、成熟 HTTP/WebSocket/中间件能力，而非即时吞吐提升。
-5. 已按「P0 公共桥接 → P1 日志/守护进程试点 → P2 三类分组服务器 HTTP+WS → P3 接入服务器与音视频帧流」完成实施，全部保持旧接口与 `--drogon-web-port 0` 降级回退；P4（表演服务器与文件服务器）按收益评估维持现状。
+5. 已按「P0 公共桥接 → P1 日志/守护进程试点 → P2 三类分组服务器 HTTP+WS → P3 接入服务器与音视频帧流 → P4 表演服务器与文件服务器」完成全部实施，全部保持旧接口与 `--drogon-web-port 0` 降级回退。
 
 ## 2. 现状清单
 
@@ -97,9 +97,9 @@
 | **P1（已完成）** | 日志服务器 `19630` + Drogon `19632`（`/api/ingest`、`/api/logs?date=`、`/api/dates`）与守护进程 `19620` + Drogon `19631`（`/api/state`、`/api/process/start|stop|restart`、`/api/ui/visibility`） | 2 人日 | 已完成：DP 10/10、全模块 43 PASS / 0 FAIL / 3 N/A、WD 3/3、AC 10/10、GC 11/11；详见 `docs/DROGON_P0_P1_RESULTS.md` |
 | **P2（已完成）** | `GroupServerWebBase` 统一扩展 Drogon HTTP + WS（`/ws/monitor`），三类分组服务器并行 `19633`/`19634`/`19635`，旧接口与旧 WS 不变 | 3 人日 | 已完成：DP 5/5、GC 11/11、WS ping/pong 0～1ms、跨栈广播正常；详见 `docs/DROGON_P2_RESULTS.md` |
 | **P3（已完成）** | 接入服务器 `18080` + Drogon `19636`（会话鉴权、聚合监控、进程启停）；音视频管理 `19610`/`19635`（JPEG 帧流、电视墙双栈并发） | 6 人日 | 已完成：DP 5/5（连续 3 轮）、AC 10/10、AC 14/14、音视频 E2E 24/24、全模块 43 PASS / 0 FAIL / 3 N/A；首页免登录/`/super/` 登录次序不变；详见 `docs/DROGON_P3_RESULTS.md` |
-| **P4（暂缓）** | 表演服务器（已用 QHttpServer）与文件服务器（2230 行 + 大文件流 + Android 约束） | 8 人日 | 仅在评估收益为正时启动；当前维持现状 |
+| **P4（已完成）** | 表演服务器 `18081` + Drogon `19637`（HTTP+WS）、文件服务器 `19606` + Drogon `19638`（`HttpResponseSink` 共用 36 条路由） | 8 人日 | 已完成：DP 5/5、全模块 43 PASS / 0 FAIL / 3 N/A、P1 10/10、P2 5/5、P3 5/5、WD 3/3；8 个 Drogon 实例并行无锁；详见 `docs/DROGON_P4_RESULTS.md` |
 
-合计 P0～P3 已交付约 **12 人日**（不含 Windows / RK3576 / Android 的 Drogon 移植）；P0～P3 全部保持旧接口与回退开关，详见 `docs/DROGON_P0_P1_RESULTS.md`、`docs/DROGON_P2_RESULTS.md`、`docs/DROGON_P3_RESULTS.md`。
+合计 P0～P4 已交付约 **20 人日**（不含 Windows / RK3576 / Android 的 Drogon 移植）；全部保持旧接口与回退开关，详见 `docs/DROGON_P0_P1_RESULTS.md`、`docs/DROGON_P2_RESULTS.md`、`docs/DROGON_P3_RESULTS.md`、`docs/DROGON_P4_RESULTS.md`。
 
 ## 7. 验证与验收基线
 
@@ -117,17 +117,19 @@
 | `tests/e2e/drogon_p1_e2e.py` | 10/10 PASS（P0/P1 已完成） |
 | `tests/e2e/drogon_p2_e2e.py` | 5/5 PASS（P2 已完成） |
 | `tests/e2e/drogon_p3_e2e.py` | 5/5 PASS（P3 已完成，连续 3 轮） |
+| `tests/e2e/drogon_p4_e2e.py` | 5/5 PASS（P4 已完成） |
 
-Drogon 专项验收实测（DP-01～DP-17）：
+Drogon 专项验收实测（DP-01～DP-22）：
 - 100 并发 `/api/state` 与 `/api/logs?date=...` 稳定性、无 FD 泄漏；
 - 三类分组服务器旧 WS 与 Drogon `/ws/monitor` tick 契约一致，ping/pong 延迟 0～1ms，跨栈广播正常；
 - 接入服务器免登录/受保护路径、Cookie 会话、`/super/` 控制台与进程控制双栈逐字节一致；音视频 `/api/frame` JPEG 二进制与电视墙 8 路径一致 + 100 并发 100/100；
-- `shutdown` 指令后 `drogon::app().quit()` 正常退出、守护进程 7/7 running/healthy，6 个 Drogon 实例 `19631`～`19636` 并行无 `/tmp/drogon.lock` 阻塞；
-- `SP_ENABLE_DROGON_WEB=ON/OFF` 构建均 0 error。
+- `shutdown` 指令后 `drogon::app().quit()` 正常退出、守护进程 7/7 running/healthy，8 个 Drogon 实例 `19631`～`19638` 并行无 `/tmp/drogon.lock` 阻塞；
+- 表演服务器 WS 首帧与 ping/pong 双栈一致；文件服务器 36 条路由（含上传/下载二进制与 `Content-Disposition`）双栈一致，100 并发 100/100；
+- `SP_ENABLE_DROGON_WEB=ON/OFF`（CMake + qmake）构建均 0 error。
 
 ## 8. 待决策事项
 
-1. **P0～P3 已完成并作为升级版本交付**（旧接口、并行端口与开关回退均验证）；是否启动 P4 待确认。
+1. **P0～P4 已完成并作为升级版本交付**（旧接口、并行端口与开关回退均验证）；Drogon Web 迁移路线全部落地。
 2. 迁移范围限定为 **192.168.1.13 生产 Linux**，还是要求 Windows / RK3576 / Android 同步支持？
 3. 当前 1.8.7 已具备可用的 PostgreSQL ORM，是否需要在 Web 迁移中一并改用 Drogon ORM（建议先保持 Qt SQL / libpq，与 Web 层解耦）；如未来需要 TLS/c-ares，是否恢复 `/opt/drogon-1.9.12-backup` 并以 `-DBUILD_POSTGRESQL=ON` 重编？
-4. 表演服务器与文件服务器是否维持现状（建议先维持，避免 QHttpServer 重复改造、大文件流与 Android 约束风险）？
+4. 文件服务器大文件下载当前经 Drogon 响应缓冲返回（小文件双栈已验证一致）；若后续需要 GB 级文件，可改用 Drogon streaming response 或继续由旧 `19606` 端口提供。

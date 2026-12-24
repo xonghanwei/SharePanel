@@ -521,6 +521,18 @@ static int runApplication(int argc, char *argv[])
                       QStringLiteral("网页版已启动：%1（局域网免鉴权，可浏览/上传/下载）")
                           .arg(http.listenDescription()));
     }
+#if defined(SP_ENABLE_DROGON_WEB) && defined(__linux__)
+    if (options.drogonWebPort != 0) {
+        QString drogonError;
+        if (http.startDrogonUpgrade(options.drogonWebPort, options.drogonWebHost, &drogonError))
+            Log::info(Log::listenerScope(),
+                      QStringLiteral("Drogon 并行网页版已启动：http://%1:%2/")
+                          .arg(options.drogonWebHost).arg(options.drogonWebPort));
+        else
+            Log::warn(Log::listenerScope(),
+                      QStringLiteral("Drogon 并行网页版启动失败：%1").arg(drogonError));
+    }
+#endif
 
     Log::info(Log::listenerScope(),
               QStringLiteral("FileServer %1 启动：监听 %2，store-dir=%3，线程 %4+%5/%6")

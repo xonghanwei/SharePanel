@@ -11,6 +11,8 @@ class Discovery;
 class QThreadPool;
 class SeedMaintainer;
 class TransferManager;
+struct HttpRequest;
+class HttpResponseSink;
 
 /**
  * 浏览器访问入口（HTTP/1.1，局域网内免鉴权）：
@@ -38,6 +40,15 @@ public:
 
     /** 工作线程入口（由 ConnectionTask 调用） */
     void handleConnection(qintptr descriptor);
+
+    /** 旧 QTcpSocket 与 Drogon 并行栈共用的路由分发器 */
+    void dispatch(HttpResponseSink &sink, const HttpRequest &request,
+                  const QByteArray &pending);
+
+#if defined(SP_ENABLE_DROGON_WEB) && defined(__linux__)
+    /** 启动 Drogon 并行 HTTP 端口（0=关闭）；旧 HTTP/二进制协议保持不变。 */
+    bool startDrogonUpgrade(quint16 port, const QString &host, QString *error = nullptr);
+#endif
 
 protected:
     void run() override;

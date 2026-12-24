@@ -64,6 +64,15 @@ INCLUDEPATH += $$SHAREPANEL_CLIENT_SDK_ROOT/include
 LIBS += -L$$SHAREPANEL_CLIENT_LIB_DIR -lSharePanelClientSdk
 PRE_TARGETDEPS += $$SHAREPANEL_CLIENT_LIB_DIR/libSharePanelClientSdk.a
 
+# P4 可选 Drogon 并行 Web 栈：qmake 传 SP_ENABLE_DROGON_WEB=1 启用（仅 Linux 生产）。
+# 默认关闭，Windows / Android / RK3576 构建不依赖 Drogon。
+isEmpty(SP_ENABLE_DROGON_WEB): SP_ENABLE_DROGON_WEB = 0
+equals(SP_ENABLE_DROGON_WEB, 1) {
+    DEFINES += SP_ENABLE_DROGON_WEB=1
+    INCLUDEPATH += $$PWD/../include $$PWD/../../SHarePanelServer/include /usr/include/drogon /usr/include/trantor /usr/include/jsoncpp
+    LIBS += -ldrogon -ltrantor -ljsoncpp
+}
+
 win32: LIBS += -lws2_32 -ladvapi32 -lwbemuuid -lole32 -loleaut32
 
 SOURCES += \

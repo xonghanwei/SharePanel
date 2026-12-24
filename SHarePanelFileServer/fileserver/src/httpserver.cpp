@@ -49,6 +49,10 @@
 #include <cerrno>
 #include <cstring>
 
+#if defined(SP_ENABLE_DROGON_WEB) && defined(__linux__)
+#include "SharePanel/Web/DrogonQtBridge.h"
+#endif
+
 namespace {
 
 constexpr int kHeaderLimit = 16 * 1024;
@@ -61,6 +65,8 @@ constexpr qint64 kChunk = 256 * 1024;
 constexpr qint64 kSendHighWater = 4 * 1024 * 1024;
 
 // 内嵌 Web 控制台见 webui.h
+
+} // namespace
 
 struct HttpRequest
 {
@@ -81,6 +87,74 @@ struct WebContext {
     DistManager *dist = nullptr;
 };
 
+/**
+ * 响应/请求体传输抽象：旧 QTcpSocket 工作线程与 Drogon 并行栈共用同一套路由处理器。
+ * 旧 socket 路径零行为变化；Drogon 路径用内存缓冲承接完整 HTTP 响应。
+ */
+class HttpResponseSink
+{
+public:
+    virtual ~HttpResponseSink() = default;
+    virtual qint64 write(const char *data, qint64 len) = 0;
+    virtual qint64 bytesToWrite() const = 0;
+    virtual bool waitForBytesWritten(int msecs) = 0;
+    virtual qint64 bytesAvailable() const = 0;
+    virtual bool waitForReadyRead(int msecs) = 0;
+    virtual QByteArray read(qint64 maxSize) = 0;
+    virtual QByteArray readAll() = 0;
+    virtual void disconnectFromHost() = 0;
+    virtual bool waitForDisconnected(int msecs) = 0;
+};
+
+class SocketSink final : public HttpResponseSink
+{
+public:
+    explicit SocketSink(QTcpSocket &socket) : m_socket(socket) {}
+    qint64 write(const char *data, qint64 len) override { return m_socket.write(data, len); }
+    qint64 bytesToWrite() const override { return m_socket.bytesToWrite(); }
+    bool waitForBytesWritten(int msecs) override { return m_socket.waitForBytesWritten(msecs); }
+    qint64 bytesAvailable() const override { return m_socket.bytesAvailable(); }
+    bool waitForReadyRead(int msecs) override { return m_socket.waitForReadyRead(msecs); }
+    QByteArray read(qint64 maxSize) override { return m_socket.read(maxSize); }
+    QByteArray readAll() override { return m_socket.readAll(); }
+    void disconnectFromHost() override { m_socket.disconnectFromHost(); }
+    bool waitForDisconnected(int msecs) override { return m_socket.waitForDisconnected(msecs); }
+private:
+    QTcpSocket &m_socket;
+};
+
+class BufferSink final : public HttpResponseSink
+{
+public:
+    qint64 write(const char *data, qint64 len) override {
+        m_buffer.append(data, static_cast<int>(len));
+        return len;
+    }
+    qint64 bytesToWrite() const override { return 0; }
+    bool waitForBytesWritten(int) override { return true; }
+    qint64 bytesAvailable() const override { return m_pending.size(); }
+    bool waitForReadyRead(int) override { return !m_pending.isEmpty(); }
+    QByteArray read(qint64 maxSize) override {
+        const QByteArray out = m_pending.left(static_cast<int>(maxSize));
+        m_pending.remove(0, out.size());
+        return out;
+    }
+    QByteArray readAll() override {
+        const QByteArray out = m_pending;
+        m_pending.clear();
+        return out;
+    }
+    void disconnectFromHost() override {}
+    bool waitForDisconnected(int) override { return true; }
+    const QByteArray &buffer() const { return m_buffer; }
+    void setPending(const QByteArray &data) { m_pending = data; }
+private:
+    QByteArray m_buffer;
+    QByteArray m_pending;
+};
+
+namespace {
+
 QByteArray statusText(int code)
 {
     switch (code) {
@@ -97,7 +171,7 @@ QByteArray statusText(int code)
     }
 }
 
-void sendRaw(QTcpSocket &socket, const QByteArray &data)
+void sendRaw(HttpResponseSink &socket, const QByteArray &data)
 {
     qint64 sent = 0;
     while (sent < data.size()) {
@@ -111,7 +185,7 @@ void sendRaw(QTcpSocket &socket, const QByteArray &data)
     }
 }
 
-void sendResponse(QTcpSocket &socket, int code, const QByteArray &contentType,
+void sendResponse(HttpResponseSink &socket, int code, const QByteArray &contentType,
                   const QByteArray &body, const QByteArray &extra = QByteArray())
 {
     QByteArray head;
@@ -125,13 +199,13 @@ void sendResponse(QTcpSocket &socket, int code, const QByteArray &contentType,
     sendRaw(socket, head + body);
 }
 
-void sendJson(QTcpSocket &socket, int code, const QJsonObject &object)
+void sendJson(HttpResponseSink &socket, int code, const QJsonObject &object)
 {
     const QByteArray body = QJsonDocument(object).toJson(QJsonDocument::Compact);
     sendResponse(socket, code, QByteArrayLiteral("application/json; charset=utf-8"), body);
 }
 
-void sendError(QTcpSocket &socket, int code, const QString &message)
+void sendError(HttpResponseSink &socket, int code, const QString &message)
 {
     QJsonObject object;
     object.insert(QStringLiteral("ok"), false);
@@ -204,7 +278,7 @@ bool isHiddenName(const QString &name)
     return name.startsWith(QLatin1Char('.'));
 }
 
-void handleList(QTcpSocket &socket, const ServerConfig &config, const QString &rel)
+void handleList(HttpResponseSink &socket, const ServerConfig &config, const QString &rel)
 {
     QString abs;
     QString error;
@@ -243,7 +317,7 @@ void handleList(QTcpSocket &socket, const ServerConfig &config, const QString &r
     sendJson(socket, 200, root);
 }
 
-void handleDownload(QTcpSocket &socket, const ServerConfig &config, const QString &rel)
+void handleDownload(HttpResponseSink &socket, const ServerConfig &config, const QString &rel)
 {
     QString abs;
     QString error;
@@ -299,7 +373,7 @@ QString sanitizeName(const QString &raw)
     return name;
 }
 
-void handleUpload(QTcpSocket &socket, const WebContext &ctx, const HttpRequest &request,
+void handleUpload(HttpResponseSink &socket, const WebContext &ctx, const HttpRequest &request,
                   const QByteArray &pending)
 {
     const ServerConfig &config = *ctx.config;
@@ -525,7 +599,7 @@ void handleUpload(QTcpSocket &socket, const WebContext &ctx, const HttpRequest &
 }
 
 /** 上传前查询续传位置：已有 .part 的长度、目标文件是否已存在 */
-void handleUploadStatus(QTcpSocket &socket, const WebContext &ctx,
+void handleUploadStatus(HttpResponseSink &socket, const WebContext &ctx,
                         const QHash<QString, QString> &query)
 {
     const ServerConfig &config = *ctx.config;
@@ -750,7 +824,7 @@ QJsonArray seedsJson(const Discovery *discovery, const NodeConfig &node)
     return array;
 }
 
-bool readJsonBody(QTcpSocket &socket, const HttpRequest &request, const QByteArray &pending,
+bool readJsonBody(HttpResponseSink &socket, const HttpRequest &request, const QByteArray &pending,
                   QJsonObject *object, QString *error)
 {
     if (request.contentLength < 0) {
@@ -788,7 +862,7 @@ QJsonObject okObject()
     return object;
 }
 
-void handleApiState(QTcpSocket &socket, const WebContext &ctx)
+void handleApiState(HttpResponseSink &socket, const WebContext &ctx)
 {
     QJsonObject node;
     node.insert(QStringLiteral("sn"), ctx.node->sn());
@@ -836,7 +910,7 @@ QJsonObject nodeEntry(const NodeConfig &node, const ServerConfig &config, bool s
  *   GET /api/nodes                 本机 + 全部已知终端
  *   GET /api/nodes?sn=FS-...       按 SN 精确查一个节点（本机或终端）
  */
-void handleApiNodes(QTcpSocket &socket, const WebContext &ctx, const QHash<QString, QString> &query)
+void handleApiNodes(HttpResponseSink &socket, const WebContext &ctx, const QHash<QString, QString> &query)
 {
     const QString wanted = query.value(QStringLiteral("sn")).trimmed();
     QJsonArray nodes;
@@ -885,7 +959,7 @@ void handleApiNodes(QTcpSocket &socket, const WebContext &ctx, const QHash<QStri
  *   POST /api/node/name {"name":"..."}
  * 名称会被清洗（过滤非法字符），并与其它终端做重名校验；成功后立即落盘并更新广播心跳。
  */
-void handleNodeRename(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleNodeRename(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     const QString raw = body.value(QStringLiteral("name")).toString();
     const QString sanitized = NodeConfig::sanitizeNodeName(raw);
@@ -926,7 +1000,7 @@ void handleNodeRename(QTcpSocket &socket, const WebContext &ctx, const QJsonObje
 }
 
 /** 目录清单（懒加载树的一层）；隐藏点文件与内部目录 */
-void handleApiTree(QTcpSocket &socket, const WebContext &ctx, const QHash<QString, QString> &query)
+void handleApiTree(HttpResponseSink &socket, const WebContext &ctx, const QHash<QString, QString> &query)
 {
     const int root = query.value(QStringLiteral("root"), QStringLiteral("-1")).toInt();
     const int index = root >= 0 ? root : ctx.node->activeRoot();
@@ -1051,12 +1125,12 @@ QStringList autostartServiceArguments(const ServerConfig &config)
     return args;
 }
 
-void handleAutostartStatus(QTcpSocket &socket)
+void handleAutostartStatus(HttpResponseSink &socket)
 {
     sendJson(socket, 200, autostartStatusJson());
 }
 
-void handleAutostartSet(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleAutostartSet(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     const bool enable = body.value(QStringLiteral("enabled")).toBool();
     const QString serviceName = Autostart::defaultServiceName();
@@ -1071,7 +1145,7 @@ void handleAutostartSet(QTcpSocket &socket, const WebContext &ctx, const QJsonOb
     sendJson(socket, 200, object);
 }
 
-void handlePeerTree(QTcpSocket &socket, const WebContext &ctx,
+void handlePeerTree(HttpResponseSink &socket, const WebContext &ctx,
                     const QHash<QString, QString> &query)
 {
     const QString peerId = query.value(QStringLiteral("peerId"));
@@ -1131,7 +1205,7 @@ QByteArray mimeForSuffix(const QString &suffix)
     return table.value(suffix, QByteArrayLiteral("application/octet-stream"));
 }
 
-void handleApiPreview(QTcpSocket &socket, const WebContext &ctx, const QHash<QString, QString> &query)
+void handleApiPreview(HttpResponseSink &socket, const WebContext &ctx, const QHash<QString, QString> &query)
 {
     const int root = query.value(QStringLiteral("root"), QStringLiteral("-1")).toInt();
     const int index = root >= 0 ? root : ctx.node->activeRoot();
@@ -1200,7 +1274,7 @@ void handleApiPreview(QTcpSocket &socket, const WebContext &ctx, const QHash<QSt
     sendJson(socket, 200, object);
 }
 
-void handleApiTransfers(QTcpSocket &socket, const WebContext &ctx)
+void handleApiTransfers(HttpResponseSink &socket, const WebContext &ctx)
 {
     QJsonObject object = okObject();
     object.insert(QStringLiteral("transfers"),
@@ -1213,7 +1287,7 @@ void handleApiTransfers(QTcpSocket &socket, const WebContext &ctx)
  * since 省略或为负时返回最近 limit 条；否则只返回 seq > since 的增量。
  * 级别筛选与关键词搜索在前端完成，便于对已拉取的历史统一过滤。
  */
-void handleApiLogs(QTcpSocket &socket, const HttpRequest &request)
+void handleApiLogs(HttpResponseSink &socket, const HttpRequest &request)
 {
     const QHash<QString, QString> query = parseQuery(request.query);
     const qint64 since = query.value(QStringLiteral("since"), QStringLiteral("-1")).toLongLong();
@@ -1247,7 +1321,7 @@ void handleApiLogs(QTcpSocket &socket, const HttpRequest &request)
     sendJson(socket, 200, object);
 }
 
-void handleFsMkdir(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleFsMkdir(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     QString abs;
     QString error;
@@ -1261,7 +1335,7 @@ void handleFsMkdir(QTcpSocket &socket, const WebContext &ctx, const QJsonObject 
     sendJson(socket, 200, okObject());
 }
 
-void handleFsDelete(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleFsDelete(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     const int root = body.value(QStringLiteral("root")).toInt(-1);
     const QString rel = body.value(QStringLiteral("path")).toString();
@@ -1291,7 +1365,7 @@ void handleFsDelete(QTcpSocket &socket, const WebContext &ctx, const QJsonObject
     sendJson(socket, 200, okObject());
 }
 
-void handleFsRename(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleFsRename(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     const int root = body.value(QStringLiteral("root")).toInt(-1);
     const QString from = body.value(QStringLiteral("from")).toString();
@@ -1321,7 +1395,7 @@ void handleFsRename(QTcpSocket &socket, const WebContext &ctx, const QJsonObject
     sendJson(socket, 200, okObject());
 }
 
-void handleRootsAdd(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleRootsAdd(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     QString error;
     if (!ctx.node->addRoot(body.value(QStringLiteral("path")).toString(),
@@ -1334,7 +1408,7 @@ void handleRootsAdd(QTcpSocket &socket, const WebContext &ctx, const QJsonObject
     sendJson(socket, 200, object);
 }
 
-void handleRootsRemove(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleRootsRemove(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     QString error;
     if (!ctx.node->removeRoot(body.value(QStringLiteral("index")).toInt(-1), &error)) {
@@ -1346,7 +1420,7 @@ void handleRootsRemove(QTcpSocket &socket, const WebContext &ctx, const QJsonObj
     sendJson(socket, 200, object);
 }
 
-void handleRootsActive(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleRootsActive(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     QString error;
     if (!ctx.node->setActiveRoot(body.value(QStringLiteral("index")).toInt(-1), &error)) {
@@ -1356,7 +1430,7 @@ void handleRootsActive(QTcpSocket &socket, const WebContext &ctx, const QJsonObj
     sendJson(socket, 200, okObject());
 }
 
-void handlePeersAdd(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handlePeersAdd(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     QString host = body.value(QStringLiteral("host")).toString().trimmed();
     const int port = body.value(QStringLiteral("port")).toInt(0);
@@ -1375,7 +1449,7 @@ void handlePeersAdd(QTcpSocket &socket, const WebContext &ctx, const QJsonObject
     sendJson(socket, 200, object);
 }
 
-void handlePeersRemove(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handlePeersRemove(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     const QString spec = body.value(QStringLiteral("host")).toString().trimmed();
     ctx.node->removeSeed(spec);
@@ -1426,7 +1500,7 @@ bool parseCloudAddress(const QString &raw, QString *host, quint16 *port, QString
 }
 
 /** GET /api/cloud：云连接配置（脱敏）与 TCP/MQTT 双协议状态，绝不含 IP/端口 */
-void handleCloudStatus(QTcpSocket &socket, const WebContext &ctx)
+void handleCloudStatus(HttpResponseSink &socket, const WebContext &ctx)
 {
     QJsonObject object = okObject();
     if (ctx.cloud) {
@@ -1446,7 +1520,7 @@ void handleCloudStatus(QTcpSocket &socket, const WebContext &ctx)
  * 地址与令牌是「只写不回显」字段（tcpAddress/mqttAddress/tcpToken），
  * 响应与后续 GET 都只返回「已配置 / 未配置」。
  */
-void handleCloudConfig(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleCloudConfig(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     if (!ctx.cloud) {
         sendError(socket, 503, QStringLiteral("云服务器连接未初始化"));
@@ -1597,7 +1671,7 @@ void handleCloudConfig(QTcpSocket &socket, const WebContext &ctx, const QJsonObj
 }
 
 /** POST /api/cloud/action：connect / disconnect（立即生效） */
-void handleCloudAction(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleCloudAction(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     if (!ctx.cloud) {
         sendError(socket, 503, QStringLiteral("云服务器连接未初始化"));
@@ -1636,7 +1710,7 @@ void handleCloudAction(QTcpSocket &socket, const WebContext &ctx, const QJsonObj
 }
 
 /** GET /api/dist：MQTT 文件分发状态（发起端任务 + 接收端进度），不含任何地址信息 */
-void handleDistStatus(QTcpSocket &socket, const WebContext &ctx)
+void handleDistStatus(HttpResponseSink &socket, const WebContext &ctx)
 {
     QJsonObject object = okObject();
     object.insert(QStringLiteral("dist"),
@@ -1649,7 +1723,7 @@ void handleDistStatus(QTcpSocket &socket, const WebContext &ctx)
  * 请求体：{"paths":["a.txt","sub/b.txt"],"targets":["FS-.."]可选}
  * 任一文件超过 MQTT 单文件上限时自动改走云端暂存（响应 route=spool）。
  */
-void handleDistStart(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleDistStart(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     if (!ctx.dist) {
         sendError(socket, 503, QStringLiteral("文件分发未初始化"));
@@ -1676,7 +1750,7 @@ void handleDistStart(QTcpSocket &socket, const WebContext &ctx, const QJsonObjec
 }
 
 /** POST /api/dist/cancel：取消当前分发任务（taskId 可选，空表示当前任务） */
-void handleDistCancel(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleDistCancel(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     if (!ctx.dist) {
         sendError(socket, 503, QStringLiteral("文件分发未初始化"));
@@ -1698,7 +1772,7 @@ void handleDistCancel(QTcpSocket &socket, const WebContext &ctx, const QJsonObje
  *   POST /api/seeds/auto {"force":true,"offlineSecs":8}
  * 返回替换摘要（候选排序、实际接替、同步结果），网页用浮动提示展示。
  */
-void handleSeedsAuto(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleSeedsAuto(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     if (!ctx.seeds) {
         sendError(socket, 503, QStringLiteral("终端发现未启用，无法自动维护种子节点"));
@@ -1725,7 +1799,7 @@ void handleSeedsAuto(QTcpSocket &socket, const WebContext &ctx, const QJsonObjec
  *   POST /api/seeds/sync {"version":2,"by":"FS-...","seeds":["10.0.0.3:9610"]}
  * 版本大者生效；版本相同时按发起节点 SN 字典序仲裁，保证并发替换不分裂。
  */
-void handleSeedsSync(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleSeedsSync(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     const qint64 version = static_cast<qint64>(body.value(QStringLiteral("version")).toDouble());
     const QString by = body.value(QStringLiteral("by")).toString().trimmed();
@@ -1783,7 +1857,7 @@ void handleSeedsSync(QTcpSocket &socket, const WebContext &ctx, const QJsonObjec
     sendJson(socket, 200, object);
 }
 
-void handleTransferCreate(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleTransferCreate(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     if (!ctx.transfers) {
         sendError(socket, 500, QStringLiteral("传输管理器未启动"));
@@ -1858,7 +1932,7 @@ void handleTransferCreate(QTcpSocket &socket, const WebContext &ctx, const QJson
     sendJson(socket, 200, object);
 }
 
-void handleTransferCancel(QTcpSocket &socket, const WebContext &ctx, const QJsonObject &body)
+void handleTransferCancel(HttpResponseSink &socket, const WebContext &ctx, const QJsonObject &body)
 {
     if (!ctx.transfers || !ctx.transfers->cancel(body.value(QStringLiteral("id")).toString())) {
         sendError(socket, 400, QStringLiteral("任务不存在或已结束"));
@@ -1868,7 +1942,7 @@ void handleTransferCancel(QTcpSocket &socket, const WebContext &ctx, const QJson
 }
 
 /** 以附件或内联方式发送文件 */
-void sendFileContent(QTcpSocket &socket, const QFileInfo &info, bool inlineFile)
+void sendFileContent(HttpResponseSink &socket, const QFileInfo &info, bool inlineFile)
 {
     QFile file(info.absoluteFilePath());
     if (!file.open(QIODevice::ReadOnly)) {
@@ -1903,7 +1977,7 @@ void sendFileContent(QTcpSocket &socket, const QFileInfo &info, bool inlineFile)
     }
 }
 
-void handleRootDownload(QTcpSocket &socket, const WebContext &ctx, const QHash<QString, QString> &query,
+void handleRootDownload(HttpResponseSink &socket, const WebContext &ctx, const QHash<QString, QString> &query,
                         bool inlineFile)
 {
     const int root = query.value(QStringLiteral("root"), QStringLiteral("-1")).toInt();
@@ -2015,6 +2089,9 @@ void HttpServer::stop()
         delete m_discovery;
         m_discovery = nullptr;
     }
+#if defined(SP_ENABLE_DROGON_WEB) && defined(__linux__)
+    sc::web::DrogonQtBridge::shutdownAll();
+#endif
 }
 
 void HttpServer::run()
@@ -2063,10 +2140,11 @@ void HttpServer::handleConnection(qintptr descriptor)
         return;
     socket.setSocketOption(QAbstractSocket::KeepAliveOption, 1);
 
+    SocketSink sink(socket);
     QByteArray buffer;
     while (!buffer.contains("\r\n\r\n")) {
         if (buffer.size() > kHeaderLimit) {
-            sendResponse(socket, 431, QByteArrayLiteral("text/plain; charset=utf-8"),
+            sendResponse(sink, 431, QByteArrayLiteral("text/plain; charset=utf-8"),
                          QByteArrayLiteral("请求头过大"));
             socket.disconnectFromHost();
             return;
@@ -2129,8 +2207,17 @@ void HttpServer::handleConnection(qintptr descriptor)
 
     // 部分浏览器在上传前先发 Expect: 100-continue，不回 100 会白等到超时。
     if (expectContinue)
-        sendRaw(socket, QByteArrayLiteral("HTTP/1.1 100 Continue\r\n\r\n"));
+        sendRaw(sink, QByteArrayLiteral("HTTP/1.1 100 Continue\r\n\r\n"));
 
+    dispatch(sink, request, pending);
+    socket.disconnectFromHost();
+    if (socket.state() != QAbstractSocket::UnconnectedState)
+        socket.waitForDisconnected(5000);
+}
+
+void HttpServer::dispatch(HttpResponseSink &socket, const HttpRequest &request,
+                          const QByteArray &pending)
+{
     const WebContext ctx{&m_config, &m_node, m_discovery, m_seedMaintainer, m_transfers,
                          m_config.cloud, m_config.dist};
     const QHash<QString, QString> query = parseQuery(request.query);
@@ -2222,8 +2309,68 @@ void HttpServer::handleConnection(qintptr descriptor)
     } else {
         sendError(socket, 405, QStringLiteral("不支持的方法：%1").arg(QString::fromLatin1(request.method)));
     }
-
-    socket.disconnectFromHost();
-    if (socket.state() != QAbstractSocket::UnconnectedState)
-        socket.waitForDisconnected(5000);
 }
+
+#if defined(SP_ENABLE_DROGON_WEB) && defined(__linux__)
+bool HttpServer::startDrogonUpgrade(quint16 port, const QString &host, QString *error)
+{
+    if (port == 0)
+        return true;
+    sc::web::DrogonQtBridge::Options options;
+    options.port = port;
+    options.host = host.isEmpty() ? "0.0.0.0" : host.toStdString();
+    options.serverName = "file-server";
+    options.timeoutMs = 30000;
+    std::string bridgeError;
+    const bool ok = sc::web::DrogonQtBridge::start(
+        options, this,
+        [this](const sc::web::WebRequest &webRequest) -> sc::web::WebResponse {
+            HttpRequest request;
+            request.method = QByteArray::fromStdString(webRequest.method);
+            const QString target = QString::fromStdString(webRequest.path + webRequest.query);
+            const int question = target.indexOf(QLatin1Char('?'));
+            request.path = question >= 0 ? target.left(question) : target;
+            request.query = question >= 0 ? target.mid(question + 1) : QString();
+            const QByteArray body = QByteArray::fromStdString(webRequest.body);
+            request.contentLength = body.size();
+
+            BufferSink sink;
+            sink.setPending(body);
+            dispatch(sink, request, body);
+            const QByteArray raw = sink.buffer();
+
+            sc::web::WebResponse response;
+            const int headEnd = raw.indexOf("\r\n\r\n");
+            if (headEnd < 0) {
+                response.status = 500;
+                response.body = "invalid internal response";
+                return response;
+            }
+            const QByteArray head = raw.left(headEnd);
+            const QList<QByteArray> lines = head.split('\n');
+            if (!lines.isEmpty()) {
+                const QList<QByteArray> first = lines.first().trimmed().split(' ');
+                if (first.size() >= 2)
+                    response.status = first.at(1).toInt();
+            }
+            for (int i = 1; i < lines.size(); ++i) {
+                const QByteArray line = lines.at(i).trimmed();
+                const int colon = line.indexOf(':');
+                if (colon <= 0)
+                    continue;
+                const QByteArray key = line.left(colon).trimmed().toLower();
+                const QByteArray value = line.mid(colon + 1).trimmed();
+                if (key == "content-type")
+                    response.contentType = value.toStdString();
+                else if (key == "content-disposition")
+                    response.headers.push_back({"content-disposition", value.toStdString()});
+            }
+            response.body.assign(raw.constData() + headEnd + 4, raw.size() - headEnd - 4);
+            return response;
+        },
+        &bridgeError);
+    if (!ok && error)
+        *error = QString::fromStdString(bridgeError);
+    return ok;
+}
+#endif
