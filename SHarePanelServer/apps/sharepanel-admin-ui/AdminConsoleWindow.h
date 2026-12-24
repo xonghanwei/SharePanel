@@ -6,8 +6,11 @@
 #include <QMainWindow>
 #include <QString>
 #include <QStringList>
+#include <QUrl>
 
 #include "SharePanel/SDK/SharePanelServerSdk.h"
+
+class AccessConsoleTab;
 
 class QComboBox;
 class QLabel;
@@ -19,8 +22,11 @@ class QWidget;
 
 class AdminConsoleWindow final : public QMainWindow {
 public:
-    explicit AdminConsoleWindow(QWidget* parent = nullptr);
+    explicit AdminConsoleWindow(QWidget* parent = nullptr,
+                                const QUrl& consoleUrl = QUrl());
     ~AdminConsoleWindow() override;
+
+    QString statusText() const;
 
 private:
     void buildUi();
@@ -81,6 +87,7 @@ private:
     QLabel* connectionBadge_ = nullptr;
     QLabel* statusLabel_ = nullptr;
     QTabWidget* tabs_ = nullptr;
+    AccessConsoleTab* accessConsoleTab_ = nullptr;
 
     QTableWidget* programTypeTable_ = nullptr;
     QLabel* programTypeEmptyLabel_ = nullptr;

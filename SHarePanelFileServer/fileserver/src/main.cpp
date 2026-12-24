@@ -22,6 +22,7 @@
 #include <windows.h>
 #endif
 
+#include "SharePanel/Supervisor/SupervisorControl.h"
 #include "autostart.h"
 #include "clioptions.h"
 #include "cloudlink.h"
@@ -622,6 +623,8 @@ static int runApplication(int argc, char *argv[])
     }
 
     installSignalHandlers();
+    sc::supervisor::SupervisorControl::attach(
+        app, [](const QString&) { g_stopRequested.storeRelease(1); });
 
     QTimer poll;
     QObject::connect(&poll, &QTimer::timeout, &app, [&app]() {

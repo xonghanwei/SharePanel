@@ -45,6 +45,7 @@ android {
 }
 
 INCLUDEPATH += $$PWD/src
+INCLUDEPATH += $$PWD/../include
 
 # SharePanelClientSdk 文件传输组件（TcpFrame + FileTransferCodec + FileBlockCodec）。
 # 默认指向同级 SHarePanelClient；可通过 qmake 变量覆盖：

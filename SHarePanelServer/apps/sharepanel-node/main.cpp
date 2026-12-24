@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "SharePanel/SDK/SharePanelServerSdk.h"
+#include "SharePanel/Supervisor/SupervisorControl.h"
 
 namespace {
 
@@ -428,6 +429,7 @@ int runServer(QCoreApplication& app, QCommandLineParser& parser) {
     }
 
     installStopWatcher(app);
+    sc::supervisor::SupervisorControl::attach(app);
     return app.exec();
 }
 

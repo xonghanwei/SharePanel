@@ -1,5 +1,7 @@
 #include "AdminConsoleWindow.h"
 
+#include "AccessConsoleTab.h"
+
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QBrush>
@@ -245,7 +247,8 @@ QHBoxLayout* makeDialogButtonRow(QDialog* dialog, QPushButton* primary,
 
 } // namespace
 
-AdminConsoleWindow::AdminConsoleWindow(QWidget* parent) : QMainWindow(parent) {
+AdminConsoleWindow::AdminConsoleWindow(QWidget* parent, const QUrl& consoleUrl)
+    : QMainWindow(parent) {
     if (qApp) {
         if (QStyle* fusion = QStyleFactory::create(QStringLiteral("Fusion"))) {
             qApp->setStyle(fusion);
@@ -256,12 +259,19 @@ AdminConsoleWindow::AdminConsoleWindow(QWidget* parent) : QMainWindow(parent) {
         qApp->setStyleSheet(QString::fromUtf8(kStyleSheet));
     }
     buildUi();
+    if (consoleUrl.isValid()) {
+        accessConsoleTab_->setEndpoint(consoleUrl);
+    }
 }
 
 AdminConsoleWindow::~AdminConsoleWindow() = default;
 
+QString AdminConsoleWindow::statusText() const {
+    return accessConsoleTab_ ? accessConsoleTab_->statusText() : QString();
+}
+
 void AdminConsoleWindow::buildUi() {
-    setWindowTitle(QStringLiteral("SharePanel 超级管理员控制台"));
+    setWindowTitle(QStringLiteral("SharePanel 接入服务器 · 超级管理员控制台"));
     resize(1160, 800);
     setMinimumSize(980, 640);
 
@@ -279,8 +289,10 @@ void AdminConsoleWindow::buildUi() {
     bodyLayout->setSpacing(12);
     bodyLayout->addWidget(buildConnectionCard());
 
+    accessConsoleTab_ = new AccessConsoleTab(this);
     tabs_ = new QTabWidget();
     tabs_->setDocumentMode(true);
+    tabs_->addTab(accessConsoleTab_, QStringLiteral("聚合监控"));
     tabs_->addTab(buildProgramTypeTab(), QStringLiteral("程序类型"));
     tabs_->addTab(buildGroupTab(), QStringLiteral("分组管理"));
     tabs_->addTab(buildAccountTab(), QStringLiteral("客户端账号"));
@@ -313,9 +325,9 @@ QWidget* AdminConsoleWindow::buildHeader() {
 
     auto* titleCol = new QVBoxLayout();
     titleCol->setSpacing(2);
-    auto* title = new QLabel(QStringLiteral("SharePanel 超级管理员控制台"));
+    auto* title = new QLabel(QStringLiteral("SharePanel 接入服务器 · 超级管理员控制台"));
     title->setObjectName(QStringLiteral("AppTitle"));
-    auto* subtitle = new QLabel(QStringLiteral("程序类型 · 分组 · 客户端账号"));
+    auto* subtitle = new QLabel(QStringLiteral("聚合监控 · 程序类型 · 分组 · 客户端账号"));
     subtitle->setObjectName(QStringLiteral("AppSubtitle"));
     titleCol->addWidget(title);
     titleCol->addWidget(subtitle);
@@ -497,8 +509,8 @@ QWidget* AdminConsoleWindow::buildConnectionCard() {
 QTableWidget* AdminConsoleWindow::createTable(const QStringList& headers,
                                               int stretchColumn) {
     auto* table = new QTableWidget();
-    configureTable(table, stretchColumn);
     table->setColumnCount(headers.size());
+    configureTable(table, stretchColumn);
     table->setHorizontalHeaderLabels(headers);
     return table;
 }
@@ -806,6 +818,7 @@ void AdminConsoleWindow::connectDatabase() {
 
     superAccount_ = account;
     superPassword_ = password;
+    accessConsoleTab_->setCredentials(account, password);
     connected_ = true;
     connectButton_->setText(QStringLiteral("重新连接"));
     QSettings settings;
@@ -821,13 +834,16 @@ void AdminConsoleWindow::connectDatabase() {
     updateConnectionBadge();
     refreshAll();
 
-    if (programTypes_.empty()) {
-        tabs_->setCurrentIndex(0);
-    } else if (groups_.empty()) {
-        tabs_->setCurrentIndex(1);
-    } else {
-        tabs_->setCurrentIndex(2);
+    if (tabs_->currentWidget() != accessConsoleTab_) {
+        if (programTypes_.empty()) {
+            tabs_->setCurrentIndex(1);
+        } else if (groups_.empty()) {
+            tabs_->setCurrentIndex(2);
+        } else {
+            tabs_->setCurrentIndex(3);
+        }
     }
+    accessConsoleTab_->refresh();
     setStatus(QStringLiteral("已连接：%1").arg(description));
 }
 
@@ -851,6 +867,9 @@ void AdminConsoleWindow::closeDatabase() {
     connected_ = false;
     superAccount_.clear();
     superPassword_.clear();
+    if (accessConsoleTab_) {
+        accessConsoleTab_->setCredentials(QString(), QString());
+    }
     programTypes_.clear();
     groups_.clear();
     accounts_.clear();

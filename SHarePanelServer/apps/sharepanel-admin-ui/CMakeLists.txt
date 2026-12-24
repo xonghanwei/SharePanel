@@ -11,12 +11,15 @@ add_executable(sharepanel-admin-ui
     main.cpp
     AdminConsoleWindow.cpp
     AdminConsoleWindow.h
+    AccessConsoleTab.cpp
+    AccessConsoleTab.h
 )
 
 target_link_libraries(sharepanel-admin-ui
     PRIVATE
         SharePanelServerSdk
         Qt${QT_VERSION_MAJOR}::Widgets
+        Qt${QT_VERSION_MAJOR}::Network
 )
 
 install(TARGETS sharepanel-admin-ui

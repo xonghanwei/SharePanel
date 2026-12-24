@@ -3,6 +3,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QEventLoop>
+#include <QJsonDocument>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTimer>
@@ -16,8 +17,10 @@
 
 #include "SharePanel/GroupServerBase/GroupServerLogBase.h"
 #include "SharePanel/GroupServerBase/GroupServerUnit.h"
+#include "SharePanel/GroupServerBase/GroupServerWebBase.h"
 #include "SharePanel/Runtime/ProcessWatchdog.h"
 #include "SharePanel/SDK/SharePanelServerSdk.h"
+#include "SharePanel/Supervisor/SupervisorControl.h"
 
 namespace {
 
@@ -42,6 +45,21 @@ public:
     }
     void markStopped() { setReady(false); }
     void markFailed(const QString& error) { setError(error); }
+    void refreshStats(const IntermediateServerHandle& server) {
+        const auto s = server.stats();
+        QJsonObject stats;
+        stats.insert(QStringLiteral("clientCount"), static_cast<qint64>(s.clientCount));
+        stats.insert(QStringLiteral("maxClientCount"), static_cast<qint64>(s.maxClientCount));
+        stats.insert(QStringLiteral("memberCount"), static_cast<qint64>(s.memberCount));
+        stats.insert(QStringLiteral("uplinkConnected"), s.uplinkConnected);
+        stats.insert(QStringLiteral("groupDeliveries"), static_cast<qint64>(s.groupDeliveries));
+        stats.insert(QStringLiteral("groupDeliveryFailures"),
+                     static_cast<qint64>(s.groupDeliveryFailures));
+        stats.insert(QStringLiteral("uplinkPublished"), static_cast<qint64>(s.uplinkPublished));
+        stats.insert(QStringLiteral("uplinkRejected"), static_cast<qint64>(s.uplinkRejected));
+        stats.insert(QStringLiteral("uplinkFailed"), static_cast<qint64>(s.uplinkFailed));
+        setStats(stats);
+    }
 
 private:
     QJsonObject statusExtras() const override {
@@ -49,6 +67,99 @@ private:
     }
 
     quint16 clientPort_;
+};
+
+// Mandatory Web status/log console for the gateway management server, built
+// on the same shared base as the other functional group servers.
+class GatewayManagementWeb final
+    : public sc::groupserver::GroupServerWebBase {
+public:
+    GatewayManagementWeb(const GatewayManagementGroupUnit& unit,
+                         const QString& host, quint16 port, QObject* parent)
+        : sc::groupserver::GroupServerWebBase(
+              sc::groupserver::GroupServerIdentity::GatewayManagement,
+              QStringLiteral("SharePanelGatewayManagement"), QHostAddress(host),
+              port, 0, 1024 * 1024, parent),
+          unit_(unit) {}
+
+private:
+    sc::groupserver::GroupServerHttpResponse handleRequest(
+        const sc::groupserver::GroupServerHttpRequest& request) override {
+        using Response = sc::groupserver::GroupServerHttpResponse;
+        const QString& path = request.path;
+        if (request.method == "GET" &&
+            (path == QLatin1String("/") || path == QLatin1String("/index.html"))) {
+            return Response{200, "OK", "text/html; charset=utf-8", renderPage()};
+        }
+        if (request.method == "GET" &&
+            (path == QLatin1String("/api/state") ||
+             path == QLatin1String("/api/status"))) {
+            QJsonObject state = unit_.status();
+            state.insert(QStringLiteral("webPort"), port());
+            return Response{200, "OK", "application/json; charset=utf-8",
+                            QJsonDocument(state).toJson(QJsonDocument::Compact)};
+        }
+        if (request.method == "GET" && path == QLatin1String("/api/logs")) {
+            int limit = 200;
+            const QString raw = request.query.queryItemValue(QStringLiteral("limit"));
+            bool ok = false;
+            const int parsed = raw.toInt(&ok);
+            if (ok && parsed > 0) limit = std::min(parsed, 1000);
+            QJsonObject result;
+            result.insert(QStringLiteral("kind"), QStringLiteral("gateway.management.logs"));
+            result.insert(QStringLiteral("entries"),
+                          sc::groupserver::GroupServerLogBase::forIdentity(
+                              sc::groupserver::GroupServerIdentity::GatewayManagement)
+                              .toJson(limit));
+            return Response{200, "OK", "application/json; charset=utf-8",
+                            QJsonDocument(result).toJson(QJsonDocument::Compact)};
+        }
+        return Response{404, "Not Found", "text/plain; charset=utf-8", "Not Found"};
+    }
+
+    QByteArray renderPage() const {
+        static const char* kPage = R"HTML(<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SharePanel 网关管理服务器</title>
+<style>
+:root{--bg:#0f141c;--panel:#18202c;--panel2:#1e2836;--line:#2b3849;--text:#e6edf5;--muted:#93a4b8;--ok:#35d07f;--err:#f36c6c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+header{padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+header h1{font-size:16px;margin:0}.badge{display:inline-block;padding:2px 8px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.badge.ok{color:var(--ok)}.badge.err{color:var(--err)}
+.layout{display:grid;grid-template-columns:minmax(360px,1fr) 420px;gap:10px;padding:10px;height:calc(100vh - 52px)}
+@media(max-width:900px){.layout{grid-template-columns:1fr;height:auto}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.panel h2{font-size:13px;margin:0;padding:10px 12px;border-bottom:1px solid var(--line);color:var(--muted)}
+.scroll{overflow:auto;padding:8px;flex:1}table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left}th{color:var(--muted);width:150px}
+.log{font:11px/1.6 Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+.log .INFO{color:#9fd3ff}.log .WARN{color:#f4b740}.log .ERROR{color:var(--err)}
+button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:5px 12px;cursor:pointer}
+</style></head><body>
+<header><h1>SharePanel 网关管理服务器 <span class="badge" id="identity">gateway-management</span></h1>
+<div style="display:flex;gap:6px;align-items:center"><span class="badge" id="ready">loading</span><button onclick="refresh()">刷新</button></div></header>
+<div class="layout"><div class="panel"><h2>运行状态</h2><div class="scroll"><table id="detail"></table></div></div>
+<div class="panel"><h2>运行日志 <span class="badge" id="logCount">0</span></h2><div class="scroll log" id="logs"></div></div></div>
+<script>
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+async function refresh(){try{
+ const [s,l]=await Promise.all([fetch('/api/state',{cache:'no-store'}).then(r=>r.json()),fetch('/api/logs?limit=200',{cache:'no-store'}).then(r=>r.json())]);
+ document.getElementById('ready').textContent=s.ready?'READY':'STOPPED';
+ document.getElementById('ready').className='badge '+(s.ready?'ok':'err');
+ const st=s.stats||{};
+ const rows=[['服务器名称','网关管理服务器（功能服务器）'],['身份标识',s.identity],['分组 ID',s.groupId],['成员接入端口',s.clientPort],['Web 接口',s.webPort],['上联状态',st.uplinkConnected?'已连接':'未连接'],['在线连接 / 成员',(st.clientCount||0)+' / '+(st.memberCount||0)],['组内投递 / 失败',(st.groupDeliveries||0)+' / '+(st.groupDeliveryFailures||0)],['启动时间',s.startedAtUs?new Date(s.startedAtUs/1000).toLocaleString():'-']];
+ document.getElementById('detail').innerHTML=rows.map(r=>'<tr><th>'+r[0]+'</th><td>'+r[1]+'</td></tr>').join('');
+ const e=l.entries||[];document.getElementById('logCount').textContent=e.length;
+ document.getElementById('logs').innerHTML=e.map(x=>'<div class="'+esc(x.level)+'">['+esc(x.time)+'] ['+esc(x.source)+'] '+esc(x.message)+'</div>').join('');
+}catch(err){document.getElementById('ready').textContent='API 错误: '+err.message}}
+refresh();setInterval(refresh,3000);
+</script></body></html>)HTML";
+        return QByteArray(kPage);
+    }
+
+    const GatewayManagementGroupUnit& unit_;
 };
 
 volatile sig_atomic_t g_stopRequested = 0;
@@ -101,9 +212,13 @@ void drainAndStop(QCoreApplication& app, IntermediateServerHandle* server) {
     app.exit(kPlannedShutdownExitCode);
 }
 
-void installStopWatcher(QCoreApplication& app, IntermediateServerHandle* server) {
+void installStopWatcher(QCoreApplication& app, IntermediateServerHandle* server,
+                        GatewayManagementGroupUnit* unit) {
     auto* timer = new QTimer(&app);
-    QObject::connect(timer, &QTimer::timeout, &app, [&app, server, timer]() {
+    QObject::connect(timer, &QTimer::timeout, &app, [&app, server, timer, unit]() {
+        if (unit && server) {
+            unit->refreshStats(*server);
+        }
         if (g_stopRequested == 0) {
             return;
         }
@@ -333,6 +448,12 @@ void configureParser(QCommandLineParser* parser) {
                            QStringLiteral("Ingress host reported to the upper server; "
                                           "prefer SHAREPANEL_INTERMEDIATE_CLIENT_HOST"),
                            QStringLiteral("host"), QStringLiteral("127.0.0.1")),
+        QCommandLineOption(QStringList() << QStringLiteral("web-port"),
+                           QStringLiteral("Management Web console port (0 disables)"),
+                           QStringLiteral("port"), QStringLiteral("19622")),
+        QCommandLineOption(QStringList() << QStringLiteral("web-host"),
+                           QStringLiteral("Management Web console bind host"),
+                           QStringLiteral("host"), QStringLiteral("0.0.0.0")),
         QCommandLineOption(QStringList() << QStringLiteral("management-promotion"),
                            QStringLiteral("Authenticate as a management client and let "
                                           "the upper server promote it via group_servers")),
@@ -590,7 +711,28 @@ int runIntermediateServer(QCoreApplication& app, QCommandLineParser& parser) {
                           << "rateLimitPerMin=" << channel.rateLimitPerMin;
     }
 
-    installStopWatcher(app, &server);
+    const QString webHost = optionValue(parser, "web-host",
+                                        "SHAREPANEL_INTERMEDIATE_WEB_HOST",
+                                        QStringLiteral("0.0.0.0"));
+    quint16 webPort = 0;
+    QString webArgError;
+    if (!optionPortStrict(parser, "web-port", "SHAREPANEL_INTERMEDIATE_WEB_PORT",
+                          19622, /*allowZero=*/true, &webPort, &webArgError)) {
+        qCritical().noquote() << webArgError;
+        return 2;
+    }
+    GatewayManagementWeb web(unit, webHost, webPort, &app);
+    if (webPort != 0) {
+        QString webError;
+        if (web.start(&webError)) {
+            qInfo().noquote() << "gateway management web ready http=" << webHost
+                              << ":" << web.port();
+        } else {
+            qWarning().noquote() << "gateway management web failed:" << webError;
+        }
+    }
+
+    installStopWatcher(app, &server, &unit);
 
     // The watchdog watches the event loop from a thread that takes no lock of
     // the application: a group server that hangs would otherwise keep its
@@ -638,6 +780,11 @@ int runIntermediateServer(QCoreApplication& app, QCommandLineParser& parser) {
             drainAndStop(app, &server);
         });
     }
+    sc::supervisor::SupervisorControl::attach(app, [&app, &server, &unit](const QString& reason) {
+        qInfo().noquote() << "supervisor shutdown request:" << reason;
+        unit.markStopped();
+        drainAndStop(app, &server);
+    });
     return app.exec();
 }
 

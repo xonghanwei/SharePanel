@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SharePanel 超级管理员控制台</title>
+<title>SharePanel 接入服务器 · 超级管理员控制台</title>
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
@@ -41,15 +41,94 @@ textarea:focus{border-color:#3b82f6}
 .pt-card .danger{flex:0 0 auto}
 .pt-attr{background:#1b2632;border:1px solid #2b3948;border-radius:999px;padding:2px 9px;font-size:12px;color:#c7d3dd}
 .pt-empty{color:#7a8894;font-size:12px}
+.status-grid{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+.status-item{background:#121920;border:1px solid #232c37;border-radius:8px;padding:10px 14px;min-width:150px}
+.status-item .k{color:#9fb0bd;font-size:12px}
+.status-item .v{font:600 16px ui-monospace,monospace;color:#e5edf5;margin-top:3px}
+.status-item .v.bad{color:#f87171}
+.log-box{max-height:260px;overflow:auto;background:#0b1016;border:1px solid #232c37;border-radius:8px;padding:10px 12px;font:12px/1.55 ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}
+.log-line{margin-bottom:2px}
+.log-src{color:#60a5fa}
+.kind-online{color:#4ade80}
+.kind-offline{color:#f87171}
+.link-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+.link-card{background:#121920;border:1px solid #232c37;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:8px}
+.link-card .title{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:15px;font-weight:600}
+.link-card .desc{color:#9fb0bd;font-size:12px;min-height:32px}
+.link-card .actions{display:flex;gap:8px;flex-wrap:wrap}
+.link-card a{text-decoration:none;display:inline-block;padding:6px 11px;border-radius:6px;background:#3b82f6;color:#fff;font-size:12px;font-weight:600}
+.link-card a:hover{filter:brightness(1.1)}
+.link-card a.ghost{background:#26303b;color:#c7d3dd}
+.link-card button{padding:6px 11px;font-size:12px}
+.badge{font-size:11px;font-weight:600;border-radius:999px;padding:2px 9px;background:#1b2632;color:#9fb0bd;border:1px solid #2b3948}
+.badge.ok{background:#123524;color:#4ade80;border-color:#1f5c3a}
+.badge.bad{background:#3c1c1c;color:#f87171;border-color:#6b2b2b}
+.mini{padding:5px 9px;font-size:12px}
+.tabs{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.tab{padding:6px 12px;border-radius:6px;background:#26303b;color:#c7d3dd;border:0;cursor:pointer;font-size:12px;font-weight:600}
+.tab.active{background:#3b82f6;color:#fff}
 </style>
 </head>
 <body>
 <header>
-  <div><h1>超级管理员控制台</h1><span class="sub">SharePanel Admin</span></div>
+  <div><h1>接入服务器 · 超级管理员控制台</h1><span class="sub">SharePanel Access Server</span></div>
   <button id="logout" class="ghost" type="button">退出登录</button>
 </header>
 <div id="toast"></div>
 <main>
+  <section>
+    <h2>运行状态与日志</h2>
+    <div id="serverState" class="status-grid"><span class="muted">加载中...</span></div>
+    <div class="toolbar">
+      <button id="refreshStatus" class="ghost" type="button">刷新状态与日志</button>
+      <span class="muted">自动每 5 秒刷新；日志来自守护进程托管的接入服务器输出。</span>
+    </div>
+    <div id="serverLogs" class="log-box">暂无日志</div>
+  </section>
+
+  <section>
+    <h2>当前在线客户端</h2>
+    <div class="toolbar">
+      <button id="refreshClients" class="ghost" type="button">刷新在线客户端</button>
+      <span id="onlineClientCount" class="muted">加载中...</span>
+    </div>
+    <table id="onlineClientsTable">
+      <thead><tr><th>名称 / guid</th><th>分组</th><th>角色</th><th>主/从</th><th>类型</th><th>传输 / 地址</th><th>最近活跃</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>客户端与服务器上下线记录</h2>
+    <div class="toolbar">
+      <div class="tabs" id="eventFilter">
+        <button class="tab active" data-kind="all" type="button">全部</button>
+        <button class="tab" data-kind="client" type="button">客户端</button>
+        <button class="tab" data-kind="server" type="button">服务器</button>
+      </div>
+      <button id="refreshEvents" class="ghost" type="button">刷新事件</button>
+      <span id="eventCount" class="muted"></span>
+    </div>
+    <div id="eventLogs" class="log-box">暂无事件</div>
+  </section>
+
+  <section>
+    <h2>全部服务器 Web / UI 入口</h2>
+    <p class="muted">按本机实际端口生成链接，便于从统一入口直达各服务器控制台与桌面 UI；绿色表示 Web 端口可连接。</p>
+    <div class="toolbar"><button id="refreshLinks" class="ghost" type="button">刷新服务器入口</button></div>
+    <div id="serverLinks" class="link-grid"><span class="muted">加载中...</span></div>
+  </section>
+
+  <section>
+    <h2>守护进程托管与进程启停</h2>
+    <p class="muted">「退出(指令)」通过守护进程约定的通讯接口让服务器自行退出；「强杀(kill)」作为兜底保留。</p>
+    <div class="toolbar"><button id="refreshProcesses" class="ghost" type="button">刷新进程</button></div>
+    <table id="processesTable">
+      <thead><tr><th>进程名</th><th>状态 / 健康</th><th>PID</th><th>重启</th><th>退出通道</th><th>操作</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
   <section>
     <h2>分组管理</h2>
     <form id="groupForm" class="toolbar">
@@ -112,7 +191,7 @@ textarea:focus{border-color:#3b82f6}
 <script>
 (function(){
   'use strict';
-  var state = { groups: [], accounts: [], programTypes: [], roles: [], clientRoles: [] };
+  var state = { groups: [], accounts: [], programTypes: [], roles: [], clientRoles: [], eventKind: 'all' };
 
   function toast(message, isError){
     var box = document.getElementById('toast');
@@ -599,10 +678,183 @@ textarea:focus{border-color:#3b82f6}
       .catch(function(){ location.replace('/login'); });
   });
 
+  function escHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
+  }
+
+  async function loadServerState(){
+    var json = await api('/api/state');
+    var sup = json.supervisor || {};
+    var procs = sup.processes || [];
+    var bad = procs.filter(function(p){ return p.state !== 'running' || (p.probeType !== 'none' && p.health !== 'healthy'); });
+    var items = [
+      ['服务器', json.server || '接入服务器'],
+      ['Web 端口', json.webPort],
+      ['数据库', json.databaseDriver],
+      ['分组数', json.groupCount],
+      ['守护进程', sup.available ? (procs.length + ' 进程 / ' + (bad.length ? bad.length + ' 异常' : '全部健康')) : '未连接'],
+      ['日志目录', json.logDir || '']
+    ];
+    document.getElementById('serverState').innerHTML = items.map(function(it){
+      var cls = it[1] === '未连接' || (typeof it[1] === 'string' && it[1].indexOf('异常') >= 0) ? ' bad' : '';
+      return '<div class="status-item"><div class="k">' + escHtml(it[0]) + '</div><div class="v' + cls + '">' + escHtml(it[1]) + '</div></div>';
+    }).join('');
+    if(bad.length){
+      document.getElementById('serverState').innerHTML += '<div class="status-item"><div class="k">异常进程</div><div class="v bad">' +
+        escHtml(bad.map(function(p){ return p.name + ':' + p.state + '/' + p.health; }).join(', ')) + '</div></div>';
+    }
+    return procs;
+  }
+
+  async function loadServerLogs(){
+    var json = await api('/api/logs?limit=80');
+    var logs = json.logs || [];
+    var box = document.getElementById('serverLogs');
+    if(!logs.length){ box.textContent = '暂无日志'; return; }
+    box.innerHTML = logs.map(function(entry){
+      return '<div class="log-line"><span class="log-src">[' + escHtml(entry.source) + ']</span> ' + escHtml(entry.line) + '</div>';
+    }).join('');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function loadOnlineClients(){
+    var json = await api('/api/clients');
+    var clients = json.clients || [];
+    document.getElementById('onlineClientCount').textContent = '共 ' + (json.onlineCount || 0) + ' 个在线客户端（含分组管理端）';
+    var tbody = document.querySelector('#onlineClientsTable tbody');
+    if(!clients.length){
+      tbody.innerHTML = '<tr><td colspan="7" class="muted">当前无在线客户端</td></tr>';
+      return;
+    }
+    tbody.innerHTML = clients.map(function(c){
+      var name = c.alias || c.name || c.guid;
+      var role = c.roleName || ('角色 ' + c.roleId);
+      var kind = c.kind === 'server-management' ? '<span class="badge">管理端</span>' : '<span class="badge ok">客户端</span>';
+      var seen = c.lastSeenUs ? new Date(c.lastSeenUs / 1000).toLocaleTimeString() : '';
+      return '<tr>' +
+        '<td><div><strong>' + escHtml(name) + '</strong></div><div class="muted">' + escHtml(c.guid) + '</div></td>' +
+        '<td>#' + escHtml(c.groupId) + ' ' + escHtml(c.groupName || '') + '</td>' +
+        '<td>' + escHtml(role) + '</td>' +
+        '<td>' + (c.primary ? '主' : '从') + '</td>' +
+        '<td>' + kind + '</td>' +
+        '<td>' + escHtml(c.transport || '') + ' ' + escHtml(c.transportAddress || '') + '</td>' +
+        '<td>' + escHtml(seen) + '</td></tr>';
+    }).join('');
+  }
+
+  async function loadEvents(){
+    var json = await api('/api/events?limit=200&kind=' + encodeURIComponent(state.eventKind));
+    var events = json.events || [];
+    document.getElementById('eventCount').textContent = '共记录 ' + (json.total || 0) + ' 条事件';
+    var box = document.getElementById('eventLogs');
+    if(!events.length){ box.textContent = '暂无事件'; return; }
+    box.innerHTML = events.slice().reverse().map(function(e){
+      var cls = e.kind.indexOf('online') >= 0 ? 'kind-online' : 'kind-offline';
+      return '<div class="log-line"><span class="' + cls + '">[' + escHtml(e.kind) + ']</span> ' +
+        escHtml(e.ts) + ' <span class="log-src">' + escHtml(e.source || '') + '</span> ' +
+        escHtml(e.actor || '') + ' ' + escHtml(e.name || '') + ' — ' + escHtml(e.detail || '') + '</div>';
+    }).join('');
+  }
+
+  async function loadLinks(){
+    var json = await api('/api/links');
+    var servers = json.servers || [];
+    state.links = servers;
+    var box = document.getElementById('serverLinks');
+    if(!servers.length){ box.innerHTML = '<span class="muted">暂无服务器入口</span>'; return; }
+    box.innerHTML = servers.map(function(s){
+      var badge = s.healthy ? '<span class="badge ok">在线</span>' : '<span class="badge bad">离线</span>';
+      var links = [];
+      if(s.webUrl){ links.push('<a href="' + escHtml(s.webUrl) + '" target="_blank" rel="noopener">打开 Web</a>'); }
+      if(s.uiUrl){ links.push('<a class="ghost" href="' + escHtml(s.uiUrl) + '" target="_blank" rel="noopener">打开 UI Web</a>'); }
+      if(s.uiKind === 'desktop' && s.uiCommand){
+        links.push('<button class="mini ghost" type="button" data-launch="' + escHtml(s.name) + '">启动桌面 UI</button>');
+      }
+      return '<div class="link-card">' +
+        '<div class="title"><span>' + escHtml(s.name) + '</span>' + badge + '</div>' +
+        '<div class="muted">' + escHtml(s.category) + ' · ' + escHtml(s.identity) +
+          (s.webPort ? ' · Web ' + escHtml(s.webPort) : '') +
+          (s.uiPort ? ' · UI ' + escHtml(s.uiPort) : '') + '</div>' +
+        '<div class="desc">' + escHtml(s.description || '') + '</div>' +
+        '<div class="actions">' + links.join('') +
+          (s.uiCommand ? '<span class="muted" style="font-size:11px;word-break:break-all">' + escHtml(s.uiCommand) + '</span>' : '') +
+        '</div></div>';
+    }).join('');
+  }
+
+  function processAction(action, name){
+    api('/api/process/action', {method:'POST', body:{action:action, name:name}})
+      .then(function(reply){ toast(name + '：' + action + ' 已提交'); return refreshStatus(); })
+      .catch(handleError);
+  }
+
+  async function loadProcesses(){
+    var json = await api('/api/state');
+    var procs = (json.supervisor && json.supervisor.processes) || [];
+    var tbody = document.querySelector('#processesTable tbody');
+    if(!procs.length){
+      tbody.innerHTML = '<tr><td colspan="6" class="muted">守护进程未连接</td></tr>';
+      return;
+    }
+    tbody.innerHTML = procs.map(function(p){
+      var healthy = p.probeType === 'none' || p.health === 'healthy';
+      var badge = p.state === 'running' && healthy ? '<span class="badge ok">' + escHtml(p.health) + '</span>' :
+                                                     '<span class="badge bad">' + escHtml(p.health || p.state) + '</span>';
+      var channel = p.shutdownCapable
+        ? (p.controlChannel ? '<span class="badge ok">已连接</span>' : '<span class="badge">已启用</span>')
+        : '<span class="muted">不支持</span>';
+      return '<tr><td>' + escHtml(p.name) + '</td>' +
+        '<td>' + escHtml(p.state) + ' ' + badge + '</td>' +
+        '<td>' + escHtml(p.pid || '-') + '</td>' +
+        '<td>' + escHtml(p.restarts || 0) + '</td>' +
+        '<td>' + channel + '</td>' +
+        '<td><button class="mini" type="button" data-act="start" data-name="' + escHtml(p.name) + '">启动</button> ' +
+        '<button class="mini danger" type="button" data-act="shutdown" data-name="' + escHtml(p.name) + '">退出(指令)</button> ' +
+        '<button class="mini ghost" type="button" data-act="restart" data-name="' + escHtml(p.name) + '">重启</button> ' +
+        '<button class="mini danger" type="button" data-act="kill" data-name="' + escHtml(p.name) + '">强杀(kill)</button></td></tr>';
+    }).join('');
+  }
+
+  function refreshStatus(){
+    return loadServerState().then(function(){
+      return Promise.all([loadServerLogs(), loadOnlineClients(), loadEvents(), loadLinks(), loadProcesses()]);
+    }).catch(handleError);
+  }
+
+  document.getElementById('refreshStatus').addEventListener('click', refreshStatus);
+  document.getElementById('refreshClients').addEventListener('click', function(){ loadOnlineClients().catch(handleError); });
+  document.getElementById('refreshEvents').addEventListener('click', function(){ loadEvents().catch(handleError); });
+  document.getElementById('refreshLinks').addEventListener('click', function(){ loadLinks().catch(handleError); });
+  document.getElementById('refreshProcesses').addEventListener('click', function(){ loadProcesses().catch(handleError); });
+  document.getElementById('eventFilter').addEventListener('click', function(event){
+    var btn = event.target.closest('button[data-kind]');
+    if(!btn){ return; }
+    state.eventKind = btn.getAttribute('data-kind');
+    document.querySelectorAll('#eventFilter .tab').forEach(function(b){ b.classList.remove('active'); });
+    btn.classList.add('active');
+    loadEvents().catch(handleError);
+  });
+  document.getElementById('serverLinks').addEventListener('click', function(event){
+    var btn = event.target.closest('button[data-launch]');
+    if(!btn){ return; }
+    var name = btn.getAttribute('data-launch');
+    var entry = (state.links || []).find(function(s){ return s.name === name; });
+    if(entry && entry.uiCommand){
+      toast('请在接入服务器桌面 UI 中启动，或执行：' + entry.uiCommand);
+    }
+  });
+  document.getElementById('processesTable').addEventListener('click', function(event){
+    var btn = event.target.closest('button[data-act]');
+    if(btn){ processAction(btn.getAttribute('data-act'), btn.getAttribute('data-name')); }
+  });
+
   api('/api/session').then(function(session){
     if(!session.authenticated){ location.replace('/login'); return; }
-    return loadProgramTypes().then(refreshGroups);
+    return loadProgramTypes().then(refreshGroups).then(refreshStatus);
   }).catch(handleError);
+  setInterval(function(){ if(document.visibilityState === 'visible'){ refreshStatus(); } }, 5000);
 })();
 </script>
 </body>

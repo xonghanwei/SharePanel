@@ -1,4 +1,8 @@
-add_executable(sharepanel-admin-web main.cpp)
+add_executable(sharepanel-admin-web
+    main.cpp
+    accessconsolemonitor.cpp
+    accessconsolemonitor.h
+)
 
 target_link_libraries(sharepanel-admin-web
     PRIVATE

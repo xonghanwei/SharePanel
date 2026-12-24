@@ -238,3 +238,21 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 ---
 
+## 12. 接入服务器聚合 Web / 桌面 UI 与守护进程优雅退出测试表（AC / SW）
+
+> 用例脚本：`tests/e2e/access_console_e2e.py`、`tests/e2e/supervisor_web_ui_e2e.py`。
+> 结果记录：`docs/ACCESS_CONSOLE_AND_GRACEFUL_SHUTDOWN.md`。
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| AC-01 | 超级管理员鉴权 | 接入服务器 Web 运行 18080 | 未登录访问 `/api/clients`；`POST /api/login` | 未登录 401；正确账号密码 200 并下发会话 Cookie | ✅ |
+| AC-02 | 当前在线客户端 | 已登录 | `GET /api/clients` | 返回全部在线客户端（含分组管理端），`onlineCount == len(clients)`，字段含 `guid/groupName/roleName/primary/transport/transportAddress` | ✅ |
+| AC-03 | 客户端与服务器上下线记录 | 已登录 | `GET /api/events?limit=200`、`GET /api/events?kind=server&limit=50` | 含 `client.online/offline`、`server.online/offline`；按 `kind` 过滤准确；事件持久化到 `access-console-events.jsonl` | ✅ |
+| AC-04 | 全部服务器 Web / UI 入口 | 已登录 | `GET /api/links` | 返回 7 类入口（接入/网关管理/音视频管理/表演/分组通讯转接/文件/守护进程），`webUrl` 含端口且不含双端口；至少 3 个 UI 入口 | ✅ |
+| AC-05 | Web 与 UI 聚合状态 | 已登录 | `GET /api/state` | 含 `onlineClients` 与 `supervisor.processes`（10 个托管进程） | ✅ |
+| AC-06 | 进程启停接口安全校验 | 已登录 | `POST /api/process/action` 传非法进程名与非法动作 | 均返回 HTTP 400 且 `ok=false`，不接受路径穿越或任意命令 | ✅ |
+| AC-07 | 桌面 UI 聚合监控 | 已登录、Qt Widgets 环境 | `sharepanel-admin-ui --console-url <url> --self-test-ms 1500` | 输出 `UI_READY`；聚合页签含在线客户端、上下线事件、服务器 Web/UI 入口与进程启停，与 Web 共用 `/api/*` | ✅ |
+| SW-09 | 优雅退出指令通道 | 守护进程与托管服务器运行 | `POST /api/process/shutdown`（或 `shutdown <name>`） | 守护进程发送 `{"kind":"shutdown"}`；服务器回复 `shutdown.ack` 并自行 `exitCode=0`，事件记录 `shutdown_command`，不触发自动重启 | ✅ |
+| SW-10 | 强制 kill 通道保留 | 同上 | `POST /api/process/kill`（或 `kill <name>`） | 子进程被 SIGKILL，事件记录 `event=kill`，作为退出指令超时的兜底保留 | ✅ |
+
+---
