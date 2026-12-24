@@ -2,6 +2,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
+#include <QFileInfo>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTimer>
@@ -16,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "SharePanel/Runtime/SoftwareWatchdog.h"
 #include "SharePanel/SDK/SharePanelServerSdk.h"
 #include "SharePanel/Supervisor/SupervisorControl.h"
 #include "accessconsolemonitor.h"
@@ -180,6 +182,7 @@ void configureParser(QCommandLineParser* parser) {
         QStringLiteral("SharePanel server node (group database and transport listeners)"));
     parser->addHelpOption();
     parser->addVersionOption();
+    sc::addSoftwareWatchdogOptions(*parser);
 
     parser->addOptions({
         QCommandLineOption(QStringList() << QStringLiteral("mode"),
@@ -271,12 +274,6 @@ void configureParser(QCommandLineParser* parser) {
         QCommandLineOption(QStringList() << QStringLiteral("log-dir"),
                            QStringLiteral("Supervisor log directory"),
                            QStringLiteral("path")),
-        QCommandLineOption(QStringList() << QStringLiteral("links"),
-                           QStringLiteral("Server links JSON override path"),
-                           QStringLiteral("path")),
-        QCommandLineOption(QStringList() << QStringLiteral("link-host"),
-                           QStringLiteral("Host used in generated server links"),
-                           QStringLiteral("host")),
     });
 }
 
@@ -467,10 +464,17 @@ int runServer(QCoreApplication& app, QCommandLineParser& parser) {
         const QString htmlPath = optionValue(
             parser, "html", "SHAREPANEL_ADMIN_HTML",
             QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("admin_console.html")));
-        const QString supervisorBin = optionValue(parser, "supervisor-bin",
-                                                  "SHAREPANEL_SUPERVISOR_BIN",
-                                                  QDir(QCoreApplication::applicationDirPath())
-                                                      .filePath(QStringLiteral("sharepanel-supervisor")));
+        QString supervisorBin = optionValue(parser, "supervisor-bin",
+                                            "SHAREPANEL_SUPERVISOR_BIN",
+                                            QDir(QCoreApplication::applicationDirPath())
+                                                .filePath(QStringLiteral("sharepanel-supervisor")));
+        if (!QFileInfo::exists(supervisorBin)) {
+            const QString linuxDefault = QStringLiteral(
+                "/home/xong/SHarePanelSupervisor/build-linux/sharepanel-supervisor");
+            if (QFileInfo::exists(linuxDefault)) {
+                supervisorBin = linuxDefault;
+            }
+        }
         const QString supervisorConfig = optionValue(parser, "supervisor-config",
                                                      "SHAREPANEL_SUPERVISOR_CONFIG", QString());
         const QString logDir = optionValue(parser, "log-dir",
@@ -498,12 +502,8 @@ int runServer(QCoreApplication& app, QCommandLineParser& parser) {
 
         AccessConsoleMonitor::Options monitorOptions;
         monitorOptions.logDir = logDir;
-        monitorOptions.linksPath = optionValue(parser, "links",
-                                               "SHAREPANEL_ACCESS_LINKS", QString());
         monitorOptions.supervisorBin = supervisorBin;
         monitorOptions.supervisorConfig = supervisorConfig;
-        monitorOptions.linkHost = optionValue(parser, "link-host",
-                                              "SHAREPANEL_ACCESS_LINK_HOST", QString());
         consoleMonitor = new AccessConsoleMonitor(admin, monitorOptions, &app);
         consoleMonitor->start();
         webOptions.monitor = consoleMonitor;
@@ -517,6 +517,7 @@ int runServer(QCoreApplication& app, QCommandLineParser& parser) {
     }
 
     installStopWatcher(app);
+    auto watchdog = sc::startSoftwareWatchdog(parser, QStringLiteral("接入服务器"), &app);
     sc::supervisor::SupervisorControl::attach(app);
     return app.exec();
 }

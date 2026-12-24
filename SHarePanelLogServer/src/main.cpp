@@ -1,4 +1,5 @@
 #include "SharePanel/Logging/UnifiedLog.h"
+#include "SharePanel/Runtime/SoftwareWatchdog.h"
 #include "SharePanel/Supervisor/SupervisorControl.h"
 
 #include <QCommandLineParser>
@@ -439,6 +440,7 @@ int main(int argc, char** argv) {
     parser.setApplicationDescription(QStringLiteral("SharePanel central log server"));
     parser.addHelpOption();
     parser.addVersionOption();
+    sc::addSoftwareWatchdogOptions(parser);
     QCommandLineOption hostOption(QStringLiteral("host"), "HTTP bind address", "host", "0.0.0.0");
     QCommandLineOption portOption(QStringLiteral("port"), "HTTP port", "port", "19630");
     QCommandLineOption storageOption(QStringLiteral("storage-dir"), "Log storage directory", "path",
@@ -467,6 +469,7 @@ int main(int argc, char** argv) {
               << ":" << port << "/ storage=" << parser.value(storageOption).toStdString()
               << std::endl;
     sc::supervisor::SupervisorControl::attach(app);
+    auto watchdog = sc::startSoftwareWatchdog(parser, QStringLiteral("日志服务器"), &app);
 
     const int selfTestMs = parser.value(selfTestOption).toInt();
     if (selfTestMs > 0) {

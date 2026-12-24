@@ -18,7 +18,7 @@
 #include "SharePanel/GroupServerBase/GroupServerLogBase.h"
 #include "SharePanel/GroupServerBase/GroupServerUnit.h"
 #include "SharePanel/GroupServerBase/GroupServerWebBase.h"
-#include "SharePanel/Runtime/ProcessWatchdog.h"
+#include "SharePanel/Runtime/SoftwareWatchdog.h"
 #include "SharePanel/SDK/SharePanelServerSdk.h"
 #include "SharePanel/Supervisor/SupervisorControl.h"
 
@@ -384,6 +384,7 @@ void configureParser(QCommandLineParser* parser) {
         QStringLiteral("SharePanel intermediate server (中间服务器) for one group"));
     parser->addHelpOption();
     parser->addVersionOption();
+    sc::addSoftwareWatchdogOptions(*parser);
 
     parser->addOptions({
         QCommandLineOption(QStringList() << QStringLiteral("group-id"),
@@ -482,18 +483,6 @@ void configureParser(QCommandLineParser* parser) {
         QCommandLineOption(QStringList() << QStringLiteral("exchange-disabled"),
                            QStringLiteral("Configure the exchange channels as disabled"),
                            QStringLiteral("disabled")),
-        QCommandLineOption(QStringList() << QStringLiteral("watchdog-timeout-ms"),
-                           QStringLiteral("End the process when the event loop is stuck "
-                                          "for this many milliseconds; 0 disables the watchdog"),
-                           QStringLiteral("ms"), QStringLiteral("30000")),
-        QCommandLineOption(QStringList() << QStringLiteral("watchdog-dump"),
-                           QStringLiteral("File the watchdog writes the diagnosis to"),
-                           QStringLiteral("path")),
-        QCommandLineOption(QStringList() << QStringLiteral("watchdog-self-test-ms"),
-                           QStringLiteral("Block the event loop for this many "
-                                          "milliseconds to verify the watchdog; "
-                                          "the process is expected to end itself"),
-                           QStringLiteral("ms")),
         QCommandLineOption(QStringList() << QStringLiteral("drain-self-test-ms"),
                            QStringLiteral("Drain the server and stop after this "
                                           "many milliseconds to verify the "
@@ -741,8 +730,12 @@ int runIntermediateServer(QCoreApplication& app, QCommandLineParser& parser) {
     ProcessWatchdog::Options watchdogOptions;
     watchdogOptions.timeoutMs = optionUInt(
         parser, "watchdog-timeout-ms", "SHAREPANEL_WATCHDOG_TIMEOUT_MS", 30000);
+    watchdogOptions.heartbeatMs = static_cast<int>(optionUInt(
+        parser, "watchdog-heartbeat-ms", "SHAREPANEL_WATCHDOG_HEARTBEAT_MS", 1000));
     watchdogOptions.dumpPath = optionValue(
         parser, "watchdog-dump", "SHAREPANEL_WATCHDOG_DUMP", {});
+    watchdogOptions.serverName = QStringLiteral("网关管理服务器");
+    watchdogOptions.object = QStringLiteral("gateway-management-server");
     // The watchdog has to outlive the whole run: it is declared here and not
     // inside a block, otherwise it would be destroyed before the event loop
     // even starts.

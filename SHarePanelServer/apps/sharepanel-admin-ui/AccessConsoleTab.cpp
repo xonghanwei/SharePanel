@@ -16,7 +16,6 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPlainTextEdit>
-#include <QProcess>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -117,13 +116,7 @@ void AccessConsoleTab::buildUi() {
     eventsView_->setPlaceholderText(QStringLiteral("客户端与服务器上下线事件"));
     tabs->addTab(eventsView_, QStringLiteral("上下线事件"));
 
-    // 3. Server Web/UI links
-    linksTable_ = makeTable(
-        {QStringLiteral("服务器"), QStringLiteral("类别"), QStringLiteral("Web 端口"),
-         QStringLiteral("状态"), QStringLiteral("说明"), QStringLiteral("入口")}, 4);
-    tabs->addTab(linksTable_, QStringLiteral("服务器 Web / UI 入口"));
-
-    // 4. Supervised processes
+    // 3. Supervised processes
     processesTable_ = makeTable(
         {QStringLiteral("进程名"), QStringLiteral("状态 / 健康"), QStringLiteral("PID"),
          QStringLiteral("重启"), QStringLiteral("退出通道"), QStringLiteral("操作")}, 0);
@@ -138,11 +131,6 @@ void AccessConsoleTab::buildUi() {
     connect(openWebButton_, &QPushButton::clicked, this,
             [this]() { QDesktopServices::openUrl(endpoint_); });
     connect(refreshButton_, &QPushButton::clicked, this, [this]() { refresh(); });
-    connect(linksTable_, &QTableWidget::cellDoubleClicked, this, [this](int row, int column) {
-        if (column == 5) {
-            launchDesktopUi(row);
-        }
-    });
     connect(processesTable_, &QTableWidget::cellClicked, this, [this](int row, int column) {
         if (column != 5) {
             return;
@@ -188,7 +176,6 @@ void AccessConsoleTab::refresh() {
     ensureLoggedIn([this]() {
         loadClients();
         loadEvents();
-        loadLinks();
         loadProcesses();
     });
 }
@@ -331,73 +318,6 @@ void AccessConsoleTab::loadEvents() {
         cursor.movePosition(QTextCursor::End);
         eventsView_->setTextCursor(cursor);
     });
-}
-
-void AccessConsoleTab::loadLinks() {
-    requestJson(QStringLiteral("/api/links"), [this](const QJsonObject& object) {
-        const QJsonArray servers = object.value(QStringLiteral("servers")).toArray();
-        linksTable_->setRowCount(servers.size());
-        links_ = QJsonArray();
-        for (int i = 0; i < servers.size(); ++i) {
-            const QJsonObject s = servers.at(i).toObject();
-            links_.append(s);
-            setCell(linksTable_, i, 0, s.value(QStringLiteral("name")).toString());
-            setCell(linksTable_, i, 1, s.value(QStringLiteral("category")).toString());
-            setCell(linksTable_, i, 2, QString::number(s.value(QStringLiteral("webPort")).toInt()));
-            setCell(linksTable_, i, 3, s.value(QStringLiteral("healthy")).toBool()
-                                           ? QStringLiteral("在线") : QStringLiteral("离线"));
-            setCell(linksTable_, i, 4, s.value(QStringLiteral("description")).toString());
-
-            auto* actions = new QWidget(linksTable_);
-            auto* layout = new QHBoxLayout(actions);
-            layout->setContentsMargins(4, 2, 4, 2);
-            layout->setSpacing(6);
-            const QString webUrl = s.value(QStringLiteral("webUrl")).toString();
-            const QString uiUrl = s.value(QStringLiteral("uiUrl")).toString();
-            if (!webUrl.isEmpty()) {
-                auto* webButton = new QPushButton(QStringLiteral("Web"), actions);
-                webButton->setProperty("url", webUrl);
-                connect(webButton, &QPushButton::clicked, this,
-                        [webUrl]() { QDesktopServices::openUrl(QUrl(webUrl)); });
-                layout->addWidget(webButton);
-            }
-            if (!uiUrl.isEmpty()) {
-                auto* uiButton = new QPushButton(QStringLiteral("UI Web"), actions);
-                uiButton->setProperty("url", uiUrl);
-                connect(uiButton, &QPushButton::clicked, this,
-                        [uiUrl]() { QDesktopServices::openUrl(QUrl(uiUrl)); });
-                layout->addWidget(uiButton);
-            }
-            if (s.value(QStringLiteral("uiKind")).toString() == QLatin1String("desktop") &&
-                !s.value(QStringLiteral("uiCommand")).toString().isEmpty()) {
-                auto* launchButton = new QPushButton(QStringLiteral("启动桌面 UI"), actions);
-                connect(launchButton, &QPushButton::clicked, this,
-                        [this, i]() { launchDesktopUi(i); });
-                layout->addWidget(launchButton);
-            }
-            layout->addStretch(1);
-            actions->setLayout(layout);
-            linksTable_->setCellWidget(i, 5, actions);
-        }
-    });
-}
-
-void AccessConsoleTab::launchDesktopUi(int row) {
-    if (row < 0 || row >= links_.size()) {
-        return;
-    }
-    const QJsonObject entry = links_.at(row).toObject();
-    const QString command = entry.value(QStringLiteral("uiCommand")).toString();
-    const QStringList parts = QProcess::splitCommand(command);
-    if (parts.isEmpty()) {
-        return;
-    }
-    if (QProcess::startDetached(parts.first(), parts.mid(1))) {
-        setStatus(QStringLiteral("已启动 %1 的桌面 UI：%2")
-                      .arg(entry.value(QStringLiteral("name")).toString(), parts.first()));
-    } else {
-        setStatus(QStringLiteral("无法启动桌面 UI：%1").arg(parts.first()), true);
-    }
 }
 
 void AccessConsoleTab::loadProcesses() {

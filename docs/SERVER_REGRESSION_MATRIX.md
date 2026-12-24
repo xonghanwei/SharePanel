@@ -115,6 +115,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | CM-09 | 六台服务器 Web 状态与中文名称齐全 | 守护进程托管全部服务器 | 逐台 `GET /`、`GET /api/state`、`GET /api/logs?limit=3`（接入服务器先用 `admin/admin` 登录） | 6/6 均 HTTP 200 且返回合法 JSON，`/api/state.displayName` 与正式中文名称一致 | ✅ |
 | CM-10 | 守护进程 Web 状态、中文名称、Web 地址与 UI 显隐入口 | 守护进程 Web `19620` 已启用 | `GET /api/state`、`GET /api/logs?name=access-server&limit=3`、`GET /` | `displayName="守护进程"`、11 个进程全 `running`、每进程有 `displayName`、各服务器有 `webUrl`、页面含「中文名称」「Web 地址」列与 `/api/ui/visibility` | ✅ |
 | CM-11 | 日志服务器集中管理统一格式日志 | `log-server` 运行 `19630` | `GET /api/state`、`GET /api/logs?limit=500`、`GET /` | `displayName="日志服务器"`、`serverCount>=5`、全部条目满足 `unified-log-v1`、覆盖 ≥5 类服务器来源、Web 页面可筛选查询 | ✅ |
+| CM-12 | 全部托管服务器进程内嵌软件看门狗 | 守护进程托管 11 个进程 | 扫描 `/home/xong/logs/supervisor/*.out.log` / `*.err.log` | 全部核心服务器与播放器/UI 进程日志含 `[watchdog] enabled` 或 `watchdog enabled timeoutMs=` | ✅ |
 
 ---
 
@@ -249,10 +250,10 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | AC-01 | 超级管理员鉴权 | 接入服务器 Web 运行 18080 | 未登录访问 `/api/clients`；`POST /api/login` | 未登录 401；正确账号密码 200 并下发会话 Cookie | ✅ |
 | AC-02 | 当前在线客户端 | 已登录 | `GET /api/clients` | 返回全部在线客户端（含分组管理端），`onlineCount == len(clients)`，字段含 `guid/groupName/roleName/primary/transport/transportAddress` | ✅ |
 | AC-03 | 客户端与服务器上下线记录 | 已登录 | `GET /api/events?limit=200`、`GET /api/events?kind=server&limit=50` | 含 `client.online/offline`、`server.online/offline`；按 `kind` 过滤准确；事件持久化到 `access-console-events.jsonl` | ✅ |
-| AC-04 | 全部服务器 Web / UI 入口 | 已登录 | `GET /api/links` | 返回 7 类入口（接入/网关管理/音视频管理/表演/分组通讯转接/文件/守护进程），`webUrl` 含端口且不含双端口；至少 3 个 UI 入口 | ✅ |
+| AC-04 | 接入服务器不重复嵌入其他服务器 Web 链接 | 已登录 | `GET /api/links` + `/` + 守护进程 `19620/api/state` | `/api/links` 返回 404，页面不含链接面板；守护进程 Web 提供 ≥6 个 `webUrl` | ✅ |
 | AC-05 | Web 与 UI 聚合状态 | 已登录 | `GET /api/state` | 含 `onlineClients` 与 `supervisor.processes`（11 个托管进程，含 `access-server-ui`） | ✅ |
 | AC-06 | 进程启停接口安全校验 | 已登录 | `POST /api/process/action` 传非法进程名与非法动作 | 均返回 HTTP 400 且 `ok=false`，不接受路径穿越或任意命令 | ✅ |
-| AC-07 | 桌面 UI 聚合监控 | 已登录、Qt Widgets 环境 | `sharepanel-admin-ui --console-url <url> --self-test-ms 1500` | 输出 `UI_READY`；聚合页签含在线客户端、上下线事件、服务器 Web/UI 入口与进程启停，与 Web 共用 `/api/*` | ✅ |
+| AC-07 | 桌面 UI 聚合监控 | 已登录、Qt Widgets 环境 | `sharepanel-admin-ui --console-url <url> --self-test-ms 1500` | 输出 `UI_READY`；聚合页签含在线客户端、上下线事件与进程启停，与 Web 共用 `/api/*`，不重复嵌入其他服务器 Web 链接 | ✅ |
 | SW-09 | 优雅退出指令通道 | 守护进程与托管服务器运行 | `POST /api/process/shutdown`（或 `shutdown <name>`） | 守护进程发送 `{"kind":"shutdown"}`；服务器回复 `shutdown.ack` 并自行 `exitCode=0`，事件记录 `shutdown_command`，不触发自动重启 | ✅ |
 | SW-10 | 强制 kill 通道保留 | 同上 | `POST /api/process/kill`（或 `kill <name>`） | 子进程被 SIGKILL，事件记录 `event=kill`，作为退出指令超时的兜底保留 | ✅ |
 | SW-11 | UI 隐藏指令与回执 | 模拟子进程注册 `uiCapable: true`，守护进程 Web 19620 | `POST /api/ui/visibility {"name":"gamma","visible":false}` 并读取 `/api/state` | 子进程收到 `ui.visibility` 并回带 token 的 `ui.visibility.ack`，状态 `uiVisible=false, uiApplied=true` | ✅ |
@@ -261,3 +262,14 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | SW-13 | Web 页面显示中文名称/进程名/Web 地址/PID/启动时间/在线状态 | 守护进程 Web 运行 | `GET /api/state`、`GET /` 与任务托盘 UI 自检 | `/api/state` 顶层 `displayName="守护进程"`，每进程含 `displayName/name/pid/startedAtMs/state/health`；页面含「中文名称」「在线状态」「启动时间 / 运行时长」列与 `onlineBadge/formatStarted`；托盘 UI 列一致 | ✅ |
 
 ---
+
+## 13. 软件看门狗测试表（WD）
+
+> 用例脚本：`tests/e2e/software_watchdog_e2e.py`、`tests/e2e/server_full_regression.py`（CM-12）。
+> 结果记录：`docs/SOFTWARE_WATCHDOG_RESULTS.md`。
+
+| 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
+|---|---|---|---|---|---|
+| WD-01 | 全服务器内嵌软件看门狗并默认启用 | 守护进程托管 11 个进程 | 解析守护进程配置中每个可执行程序执行 `--help`；检查 `/home/xong/logs/supervisor/*.out.log`、`*.err.log` | 每个程序均声明 `--watchdog-timeout-ms`；生产日志含 `[watchdog] enabled` 或 `watchdog enabled timeoutMs=` | ✅ |
+| WD-02 | 事件循环卡死自动退出与统一日志告警 | 192.168.1.13 已编译日志服务器 | 启动 `sharepanel-log-server --watchdog-timeout-ms 600 --watchdog-heartbeat-ms 100 --watchdog-self-test-ms 1500` | 阻塞事件循环后看门狗输出 `unified-log-v1` 的 `watchdog.timeout` ERROR 行与线程诊断，以退出码 `70` 自行结束，由守护进程重启 | ✅ |
+| CM-12 | 全部托管服务器进程内嵌软件看门狗 | 生产守护进程运行 | 扫描托管进程输出日志 | 全部核心服务器与播放器/UI 进程均显示看门狗已启用 | ✅ |

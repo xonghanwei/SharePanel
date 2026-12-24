@@ -5,7 +5,7 @@ Covers:
   AC-01 login / unauthorized guard
   AC-02 live connected clients from /api/clients
   AC-03 client + server online/offline events from /api/events
-  AC-04 aggregated Web/UI links from /api/links
+  AC-04 access-server Web does not embed other server Web links (supervisor Web provides webUrl)
   AC-05 /api/state includes onlineClients and supervisor processes
   AC-06 /api/process/action rejects unknown process / unsupported action
   AC-07 desktop UI self-test (when --ui-exe is provided)
@@ -100,18 +100,17 @@ def main():
         "server-only filter -> %d events" % len(filtered.get("events", [])))
 
     code, links = c.request("GET", "/api/links")
-    servers = links.get("servers", [])
-    names = {s.get("identity") for s in servers}
-    expected = {"access-server", "gateway-management", "av-management",
-                "show-server", "group-relay", "file-server", "supervisor"}
-    check("AC-04", code == 200 and expected.issubset(names),
-          "servers=%d identities=%s" % (len(servers), ",".join(sorted(names))))
-    urls_ok = all(s.get("webUrl", "").startswith("http://") and
-                  str(s.get("webPort")) in s.get("webUrl", "") for s in servers
-                  if s.get("webPort"))
-    check("AC-04", urls_ok, "all configured webUrl include port")
-    ui_entries = [s for s in servers if s.get("uiUrl") or s.get("uiCommand")]
-    check("AC-04", len(ui_entries) >= 3, "UI entries=%d" % len(ui_entries))
+    with c.opener.open(base + "/", timeout=10) as resp:
+        page = resp.read().decode("utf-8", errors="replace")
+    check("AC-04", code == 404 and "全部服务器 Web / UI 入口" not in page
+          and "loadLinks" not in page,
+          "no embedded server links in access-server Web (/api/links -> HTTP %s)" % code)
+    with urllib.request.urlopen("http://%s:19620/api/state" % args.host, timeout=10) as resp:
+        sup_state = json.loads(resp.read().decode("utf-8"))
+    sup_procs = sup_state.get("processes", [])
+    web_urls = [p.get("webUrl", "") for p in sup_procs if p.get("webUrl")]
+    check("AC-04", len(web_urls) >= 6 and all(u.startswith("http://") for u in web_urls),
+          "supervisor Web provides %d server webUrl entries" % len(web_urls))
 
     code, state = c.request("GET", "/api/state")
     procs = state.get("supervisor", {}).get("processes", [])

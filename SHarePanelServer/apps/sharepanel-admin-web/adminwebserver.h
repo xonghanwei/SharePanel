@@ -385,20 +385,6 @@ private:
         return result;
     }
 
-    QPair<std::string, std::string> sessionCredentials(const ConnectionPtr& state) const {
-        const QString token = sessionToken(state);
-        if (token.isEmpty()) {
-            return {};
-        }
-        std::lock_guard<std::mutex> lock(sessionsMutex_);
-        const auto it = sessions_.constFind(token);
-        if (it == sessions_.constEnd() ||
-            it->expiresMs <= QDateTime::currentMSecsSinceEpoch()) {
-            return {};
-        }
-        return {it->superAccount, it->superPassword};
-    }
-
     QJsonObject processAction(const QString& action, const QString& name) const {
         static const QStringList kAllowedActions = {
             QStringLiteral("start"), QStringLiteral("shutdown"),
@@ -593,17 +579,6 @@ private:
                                 : QJsonObject{{QStringLiteral("ok"), true},
                                               {QStringLiteral("events"), QJsonArray()},
                                               {QStringLiteral("total"), 0}});
-            return;
-        }
-        if (method == QLatin1String("GET") && path == QLatin1String("/api/links")) {
-            const auto credentials = sessionCredentials(state);
-            sendJson(state, options_.monitor
-                                ? options_.monitor->linksJson(
-                                      state->headers.value(QStringLiteral("host")),
-                                      QString::fromStdString(credentials.first),
-                                      QString::fromStdString(credentials.second))
-                                : QJsonObject{{QStringLiteral("ok"), true},
-                                              {QStringLiteral("servers"), QJsonArray()}});
             return;
         }
         if (method == QLatin1String("POST") && path == QLatin1String("/api/process/action")) {

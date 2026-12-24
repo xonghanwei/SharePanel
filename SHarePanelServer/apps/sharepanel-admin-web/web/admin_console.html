@@ -113,15 +113,8 @@ textarea:focus{border-color:#3b82f6}
   </section>
 
   <section>
-    <h2>全部服务器 Web / UI 入口</h2>
-    <p class="muted">按本机实际端口生成链接，便于从统一入口直达各服务器控制台与桌面 UI；绿色表示 Web 端口可连接。</p>
-    <div class="toolbar"><button id="refreshLinks" class="ghost" type="button">刷新服务器入口</button></div>
-    <div id="serverLinks" class="link-grid"><span class="muted">加载中...</span></div>
-  </section>
-
-  <section>
     <h2>守护进程托管与进程启停</h2>
-    <p class="muted">「退出(指令)」通过守护进程约定的通讯接口让服务器自行退出；「强杀(kill)」作为兜底保留。</p>
+    <p class="muted">各服务器 Web 地址统一在守护进程 Web 控制台查看；「退出(指令)」通过守护进程约定的通讯接口让服务器自行退出，「强杀(kill)」作为兜底保留。</p>
     <div class="toolbar"><button id="refreshProcesses" class="ghost" type="button">刷新进程</button></div>
     <table id="processesTable">
       <thead><tr><th>进程名</th><th>状态 / 健康</th><th>PID</th><th>重启</th><th>退出通道</th><th>操作</th></tr></thead>
@@ -758,32 +751,6 @@ textarea:focus{border-color:#3b82f6}
     }).join('');
   }
 
-  async function loadLinks(){
-    var json = await api('/api/links');
-    var servers = json.servers || [];
-    state.links = servers;
-    var box = document.getElementById('serverLinks');
-    if(!servers.length){ box.innerHTML = '<span class="muted">暂无服务器入口</span>'; return; }
-    box.innerHTML = servers.map(function(s){
-      var badge = s.healthy ? '<span class="badge ok">在线</span>' : '<span class="badge bad">离线</span>';
-      var links = [];
-      if(s.webUrl){ links.push('<a href="' + escHtml(s.webUrl) + '" target="_blank" rel="noopener">打开 Web</a>'); }
-      if(s.uiUrl){ links.push('<a class="ghost" href="' + escHtml(s.uiUrl) + '" target="_blank" rel="noopener">打开 UI Web</a>'); }
-      if(s.uiKind === 'desktop' && s.uiCommand){
-        links.push('<button class="mini ghost" type="button" data-launch="' + escHtml(s.name) + '">启动桌面 UI</button>');
-      }
-      return '<div class="link-card">' +
-        '<div class="title"><span>' + escHtml(s.name) + '</span>' + badge + '</div>' +
-        '<div class="muted">' + escHtml(s.category) + ' · ' + escHtml(s.identity) +
-          (s.webPort ? ' · Web ' + escHtml(s.webPort) : '') +
-          (s.uiPort ? ' · UI ' + escHtml(s.uiPort) : '') + '</div>' +
-        '<div class="desc">' + escHtml(s.description || '') + '</div>' +
-        '<div class="actions">' + links.join('') +
-          (s.uiCommand ? '<span class="muted" style="font-size:11px;word-break:break-all">' + escHtml(s.uiCommand) + '</span>' : '') +
-        '</div></div>';
-    }).join('');
-  }
-
   function processAction(action, name){
     api('/api/process/action', {method:'POST', body:{action:action, name:name}})
       .then(function(reply){ toast(name + '：' + action + ' 已提交'); return refreshStatus(); })
@@ -819,14 +786,13 @@ textarea:focus{border-color:#3b82f6}
 
   function refreshStatus(){
     return loadServerState().then(function(){
-      return Promise.all([loadServerLogs(), loadOnlineClients(), loadEvents(), loadLinks(), loadProcesses()]);
+      return Promise.all([loadServerLogs(), loadOnlineClients(), loadEvents(), loadProcesses()]);
     }).catch(handleError);
   }
 
   document.getElementById('refreshStatus').addEventListener('click', refreshStatus);
   document.getElementById('refreshClients').addEventListener('click', function(){ loadOnlineClients().catch(handleError); });
   document.getElementById('refreshEvents').addEventListener('click', function(){ loadEvents().catch(handleError); });
-  document.getElementById('refreshLinks').addEventListener('click', function(){ loadLinks().catch(handleError); });
   document.getElementById('refreshProcesses').addEventListener('click', function(){ loadProcesses().catch(handleError); });
   document.getElementById('eventFilter').addEventListener('click', function(event){
     var btn = event.target.closest('button[data-kind]');
@@ -835,15 +801,6 @@ textarea:focus{border-color:#3b82f6}
     document.querySelectorAll('#eventFilter .tab').forEach(function(b){ b.classList.remove('active'); });
     btn.classList.add('active');
     loadEvents().catch(handleError);
-  });
-  document.getElementById('serverLinks').addEventListener('click', function(event){
-    var btn = event.target.closest('button[data-launch]');
-    if(!btn){ return; }
-    var name = btn.getAttribute('data-launch');
-    var entry = (state.links || []).find(function(s){ return s.name === name; });
-    if(entry && entry.uiCommand){
-      toast('请在接入服务器桌面 UI 中启动，或执行：' + entry.uiCommand);
-    }
   });
   document.getElementById('processesTable').addEventListener('click', function(event){
     var btn = event.target.closest('button[data-act]');

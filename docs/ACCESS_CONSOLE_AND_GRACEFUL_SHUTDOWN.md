@@ -2,7 +2,7 @@
 
 ## 1. 目标与范围
 
-1. **接入服务器聚合控制台**：把当前全部在线接入客户端、客户端/服务器上下线记录、各服务器 Web/UI 入口统一呈现在一个 Web 页面和一个桌面 UI 中，避免记忆大量端口；桌面 UI 同时提供其他服务器桌面 UI 的启动入口。
+1. **接入服务器聚合控制台**：把当前全部在线接入客户端、客户端/服务器上下线记录与守护进程托管进程启停统一呈现在一个 Web 页面和一个桌面 UI 中。各服务器的 Web 地址统一由守护进程 Web 控制台（`webUrl` 列）提供，接入服务器不再重复嵌入其他服务器链接。
 2. **守护进程优雅退出通讯接口**：除 `kill` 外，约定本机带 token 的通讯协议，由守护进程向被托管服务器发送 `shutdown` 指令，服务器收到后自行完成收尾并退出；`kill` 通道保留作为兜底。
 3. **守护进程 UI 显隐控制指令**：复用同一控制通道下发 `ui.visibility`，由守护进程管理页面/任务托盘 UI 统一显示或隐藏各服务器桌面 UI（支持全局与单进程），并接收 `ui.visibility.ack` 回执。
 
@@ -14,7 +14,7 @@
 
 - **在线客户端**：定时轮询 `GroupAdminHandle::listGroups()` + `listClients(group.account, &peers)`，过滤 `online=1`，输出 `guid / name / alias / groupId / groupName / roleId / roleName / primary / transport / transportAddress / tcpConnectionId / lastSeenUs`；识别管理端客户端（`kind=server-management`）。
 - **上下线事件**：对比相邻轮询快照生成 `client.online` / `client.offline`；执行 `sharepanel-supervisor status --config ...` 对比进程状态生成 `server.online` / `server.offline`；尾读 `access-server.err.log` 中服务器注册/离线行。3 秒内同 `kind+name+source` 去重，持久化到 `access-console-events.jsonl`（上限 2000 条/2MB 轮转）。
-- **服务器 Web/UI 链接**：内置 7 类服务器默认端口表，可由 `--links <server-links.json>` 覆盖；`--link-host` 或 HTTP `Host` 头（自动剥离端口，兼容 IPv6 方括号）生成可点击 URL；每 3 秒 TCP 探测 Web 端口健康；`uiCommand` 支持 `%ACCOUNT%` / `%PASSWORD%` 占位符替换，仅对已登录超级管理员下发。
+- **服务器 Web 地址**：由守护进程 Web 控制台的 `webUrl` 列统一提供，接入服务器不再维护独立链接表、`/api/links` 或端口探测。
 - **进程启停**：`/api/process/action` 通过 `sharepanel-supervisor <action> <name> --config ...` 调用守护进程控制 socket；动作白名单 `start / shutdown / stop / kill / restart`，进程名仅允许字母数字及 `_ . -`，非法请求返回 HTTP 400。
 
 ### 2.2 接口表（均需超级管理员登录）
@@ -23,27 +23,25 @@
 |---|---|
 | `GET /api/clients` | 当前在线客户端列表与 `onlineCount` |
 | `GET /api/events?limit=&kind=` | 上下线事件（倒序，`kind` 支持 `all` / `client` / `server` 前缀过滤）与 `total` |
-| `GET /api/links` | 7 类服务器的 `webUrl / uiUrl / uiKind / uiCommand / healthy / supervisorName` |
 | `GET /api/state` | 在原有分组/数据库/守护进程状态基础上增加 `onlineClients` |
 | `POST /api/process/action` | `{action, name}`，启动/优雅退出/重启/强杀托管进程 |
 
-新增 CLI：`--links`、`--link-host`；`--supervisor-bin / --supervisor-config / --log-dir` 自动探测 Linux 生产默认路径，Windows 下回退到同级目录，避免尝试执行不存在的 Linux 路径。
+`--supervisor-bin / --supervisor-config / --log-dir` 自动探测 Linux 生产默认路径，Windows 下回退到同级目录，避免尝试执行不存在的 Linux 路径。
 
 ### 2.3 Web 页面
 
-`apps/sharepanel-admin-web/web/admin_console.html` 新增四个板块，每 5 秒与运行状态同步刷新：
+`apps/sharepanel-admin-web/web/admin_console.html` 新增三个板块，每 5 秒与运行状态同步刷新：
 
 - 当前在线客户端表
 - 客户端与服务器上下线记录（全部 / 客户端 / 服务器过滤）
-- 全部服务器 Web / UI 入口卡片（Web 直达、UI Web 直达、桌面 UI 启动提示、在线状态徽标）
-- 守护进程托管与进程启停表（启动 / 退出(指令) / 重启 / 强杀(kill)，展示退出指令通道状态）
+- 守护进程托管与进程启停表（启动 / 退出(指令) / 重启 / 强杀(kill)，展示退出指令通道状态；各服务器 Web 地址在守护进程 Web 控制台查看）
 
 ## 3. 接入服务器桌面 UI
 
 `D:/CodeBudd/SHarePanelServer/apps/sharepanel-admin-ui` 新增 `AccessConsoleTab.h/.cpp`，在 `AdminConsoleWindow` 中作为首个「聚合监控」页签，与 Web 共用同一 `/api/*` 契约：
 
-- 四个子页签：在线客户端、上下线事件、服务器 Web / UI 入口、进程启停。
-- 服务器入口提供「Web」「UI Web」按钮（`QDesktopServices::openUrl`）和「启动桌面 UI」按钮（`QProcess::startDetached` 解析 `uiCommand`）。
+- 三个子页签：在线客户端、上下线事件、进程启停。
+- 服务器 Web 地址统一在守护进程 Web 控制台查看。
 - 进程启停按钮与 Web 一致，提供「启动 / 退出(指令) / 重启 / 强杀」。
 - 新增 `--console-url`（默认 `http://127.0.0.1:18080/`）与 `--self-test-ms`。
 - 修复 Qt 6.4.2 `configureTable()` 在 `columnCount=0` 时调用 `setSectionResizeMode` 导致 Linux 桌面 UI 段错误的问题：先 `setColumnCount` 再配置表头。

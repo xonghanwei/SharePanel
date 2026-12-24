@@ -1,0 +1,346 @@
+{
+  "socket": "sharepanel-supervisor",
+  "log": "/home/xong/logs/supervisor",
+  "baseDirectory": "/home/xong",
+  "web": {
+    "host": "0.0.0.0",
+    "port": 19620,
+    "enabled": true
+  },
+  "defaults": {
+    "restart": {
+      "enabled": true,
+      "delayMs": 1500,
+      "maxDelayMs": 30000,
+      "maxRestarts": 10,
+      "windowMs": 120000
+    }
+  },
+  "processes": [
+    {
+      "name": "access-server",
+      "webUrl": "http://192.168.1.13:18080/",
+      "displayName": "接入服务器",
+      "env": {
+        "SHAREPANEL_DB_PASSWORD": "123"
+      },
+      "command": "/home/xong/SHarePanelServer/build-linux/apps/sharepanel-node/sharepanel-node",
+      "args": [
+        "--db-driver",
+        "postgres",
+        "--pg-host",
+        "127.0.0.1",
+        "--pg-port",
+        "5432",
+        "--pg-db",
+        "sharepanel",
+        "--pg-user",
+        "postgres",
+        "--host",
+        "0.0.0.0",
+        "--tcp-port",
+        "19600",
+        "--udp-port",
+        "0",
+        "--ws-port",
+        "0",
+        "--web-port",
+        "18080",
+        "--web-host",
+        "0.0.0.0",
+        "--html",
+        "/home/xong/SHarePanelServer/build-linux/apps/sharepanel-node/admin_console.html",
+        "--supervisor-config",
+        "/home/xong/SHarePanelSupervisor/config/sharepanel-supervisor.json",
+        "--supervisor-bin",
+        "/home/xong/SHarePanelSupervisor/build-linux/sharepanel-supervisor",
+        "--log-dir",
+        "/home/xong/logs/supervisor"
+      ],
+      "workingDirectory": "/home/xong",
+      "autostart": true,
+      "stdout": "access-server.out.log",
+      "stderr": "access-server.err.log",
+      "health": {
+        "type": "tcp",
+        "target": "127.0.0.1:19600",
+        "intervalMs": 5000,
+        "timeoutMs": 2000,
+        "failureThreshold": 3,
+        "action": "kill"
+      }
+    },
+    {
+      "name": "gateway-management-server",
+      "webUrl": "http://192.168.1.13:19622/",
+      "displayName": "网关管理服务器",
+      "env": {
+        "SHAREPANEL_DB_PASSWORD": "123",
+        "SHAREPANEL_INTERMEDIATE_CENTER_PASSWORD": "secret"
+      },
+      "command": "/home/xong/SHarePanelServer/build-linux/apps/sharepanel-intermediate/sharepanel-intermediate",
+      "args": [
+        "--db-driver",
+        "postgres",
+        "--pg-host",
+        "127.0.0.1",
+        "--pg-port",
+        "5432",
+        "--pg-db",
+        "sharepanel",
+        "--pg-user",
+        "postgres",
+        "--group-id",
+        "1001",
+        "--client-port",
+        "19601",
+        "--web-port",
+        "19622",
+        "--web-host",
+        "0.0.0.0",
+        "--uplink",
+        "true",
+        "--center-host",
+        "127.0.0.1",
+        "--center-port",
+        "19600",
+        "--center-account",
+        "web-gateway",
+        "--center-guid",
+        "smoke-web-proxy",
+        "--dispatch-token",
+        "gateway-gs-token",
+        "--client-host",
+        "192.168.1.13",
+        "--management-promotion"
+      ],
+      "workingDirectory": "/home/xong",
+      "autostart": true,
+      "stdout": "gateway-management-server.out.log",
+      "stderr": "gateway-management-server.err.log",
+      "health": {
+        "type": "tcp",
+        "target": "127.0.0.1:19601",
+        "intervalMs": 5000,
+        "timeoutMs": 2000,
+        "failureThreshold": 3,
+        "action": "kill"
+      }
+    },
+    {
+      "name": "av-management-server",
+      "webUrl": "http://192.168.1.13:19610/",
+      "displayName": "音视频管理服务器",
+      "env": {
+        "SHAREPANEL_DB_PASSWORD": "123"
+      },
+      "command": "/home/xong/SHarePanelPlayerGroupServer/build-linux/sharepanel-player-group-server",
+      "args": [
+        "--config",
+        "/home/xong/SHarePanelPlayerGroupServer/config/player-group-server.local.json"
+      ],
+      "workingDirectory": "/home/xong",
+      "autostart": true,
+      "stdout": "av-management-server.out.log",
+      "stderr": "av-management-server.err.log",
+      "health": {
+        "type": "http",
+        "target": "http://127.0.0.1:19610/api/rooms",
+        "intervalMs": 5000,
+        "timeoutMs": 2000,
+        "failureThreshold": 3,
+        "action": "kill"
+      }
+    },
+    {
+      "name": "show-server",
+      "webUrl": "http://192.168.1.13:18081/",
+      "displayName": "表演服务器",
+      "env": {
+        "QT_QPA_PLATFORM": "offscreen"
+      },
+      "command": "/home/xong/SHarePanelLightShowServer/bin/linux-x86-64/lightshow-server",
+      "args": [
+        "--web-host",
+        "0.0.0.0",
+        "--web-port",
+        "18081",
+        "--web-dir",
+        "/home/xong/SHarePanelLightShowServer/bin/linux-x86-64/www"
+      ],
+      "workingDirectory": "/home/xong",
+      "autostart": true,
+      "stdout": "show-server.out.log",
+      "stderr": "show-server.err.log",
+      "health": {
+        "type": "http",
+        "target": "http://127.0.0.1:18081/api/status",
+        "intervalMs": 5000,
+        "timeoutMs": 2000,
+        "failureThreshold": 3,
+        "action": "kill"
+      }
+    },
+    {
+      "name": "packet-relay-server",
+      "webUrl": "http://192.168.1.13:19612/",
+      "displayName": "分组通讯转接服务器",
+      "env": {
+        "SHAREPANEL_DB_PASSWORD": "123"
+      },
+      "command": "/bin/bash",
+      "args": [
+        "-c",
+        "XAUTH=$(ls /run/user/1000/.mutter-Xwaylandauth.* 2>/dev/null | head -n1); if [ -n \"$XAUTH\" ] && [ -S /tmp/.X11-unix/X0 ]; then exec env DISPLAY=:0 XAUTHORITY=\"$XAUTH\" QT_QPA_PLATFORM=xcb /home/xong/SHarePanelGroupServer/build-linux/sharepanel-group-server --config /home/xong/SHarePanelGroupServer/config/group-server.json --ui; else exec env QT_QPA_PLATFORM=offscreen /home/xong/SHarePanelGroupServer/build-linux/sharepanel-group-server --config /home/xong/SHarePanelGroupServer/config/group-server.json --ui; fi"
+      ],
+      "workingDirectory": "/home/xong/SHarePanelGroupServer",
+      "autostart": true,
+      "stdout": "packet-relay-server.out.log",
+      "stderr": "packet-relay-server.err.log",
+      "health": {
+        "type": "http",
+        "target": "http://127.0.0.1:19612/api/state",
+        "intervalMs": 5000,
+        "timeoutMs": 2000,
+        "failureThreshold": 3,
+        "action": "kill"
+      }
+    },
+    {
+      "name": "file-server",
+      "webUrl": "http://192.168.1.13:19606/",
+      "displayName": "文件服务器",
+      "env": {},
+      "command": "/home/xong/SHarePanelFileServer/bin/FileServer",
+      "args": [
+        "--listen-port",
+        "19605",
+        "--http-port",
+        "19606",
+        "--discovery-port",
+        "0",
+        "--store-dir",
+        "/home/xong/spgs-data/files"
+      ],
+      "workingDirectory": "/home/xong",
+      "autostart": true,
+      "stdout": "file-server.out.log",
+      "stderr": "file-server.err.log",
+      "health": {
+        "type": "http",
+        "target": "http://127.0.0.1:19606/api/state",
+        "intervalMs": 5000,
+        "timeoutMs": 2000,
+        "failureThreshold": 3,
+        "action": "kill"
+      }
+    },
+    {
+      "name": "av-management-ui",
+      "webUrl": "http://192.168.1.13:19710/",
+      "displayName": "音视频管理服务器桌面界面",
+      "env": {
+        "XDG_RUNTIME_DIR": "/run/user/1000"
+      },
+      "command": "/bin/bash",
+      "args": [
+        "-c",
+        "XAUTH=$(ls /run/user/1000/.mutter-Xwaylandauth.* 2>/dev/null | head -n1); if [ -n \"$XAUTH\" ] && [ -S /tmp/.X11-unix/X0 ]; then exec env DISPLAY=:0 XAUTHORITY=\"$XAUTH\" QT_QPA_PLATFORM=xcb /home/xong/SHarePanelPlayerGroupServer/build-linux/player-management-ui --host 127.0.0.1 --port 19610 --web-port 19710 --web-ws-port 19711; else exec env QT_QPA_PLATFORM=offscreen /home/xong/SHarePanelPlayerGroupServer/build-linux/player-management-ui --host 127.0.0.1 --port 19610 --web-port 19710 --web-ws-port 19711; fi"
+      ],
+      "workingDirectory": "/home/xong",
+      "autostart": true,
+      "stdout": "av-management-ui.out.log",
+      "stderr": "av-management-ui.err.log",
+      "health": {
+        "type": "tcp",
+        "target": "127.0.0.1:19710",
+        "intervalMs": 5000,
+        "timeoutMs": 2000,
+        "failureThreshold": 3,
+        "action": "kill"
+      }
+    },
+    {
+      "name": "player-primary",
+      "webUrl": "",
+      "displayName": "主播播放器",
+      "env": {},
+      "command": "/home/xong/SHarePanelPlayerGroupServer/build-linux/sharepanel-player",
+      "args": [
+        "--config",
+        "/home/xong/SHarePanelPlayerGroupServer/config/player-primary.local.json"
+      ],
+      "workingDirectory": "/home/xong",
+      "autostart": true,
+      "stdout": "player-primary.out.log",
+      "stderr": "player-primary.err.log",
+      "health": {
+        "type": "none"
+      }
+    },
+    {
+      "name": "player-replica-1",
+      "webUrl": "",
+      "displayName": "分播播放器",
+      "env": {},
+      "command": "/home/xong/SHarePanelPlayerGroupServer/build-linux/sharepanel-player",
+      "args": [
+        "--config",
+        "/home/xong/SHarePanelPlayerGroupServer/config/player-replica-1.local.json"
+      ],
+      "workingDirectory": "/home/xong",
+      "autostart": true,
+      "stdout": "player-replica-1.out.log",
+      "stderr": "player-replica-1.err.log",
+      "health": {
+        "type": "none"
+      }
+    },
+    {
+      "name": "access-server-ui",
+      "webUrl": "",
+      "displayName": "接入服务器聚合监控界面",
+      "env": {
+        "SHAREPANEL_LOG_SERVER_URL": "http://127.0.0.1:19630/api/ingest"
+      },
+      "command": "/bin/bash",
+      "args": [
+        "-c",
+        "XAUTH=$(ls /run/user/1000/.mutter-Xwaylandauth.* 2>/dev/null | head -n1); if [ -n \"$XAUTH\" ] && [ -S /tmp/.X11-unix/X0 ]; then exec env DISPLAY=:0 XAUTHORITY=\"$XAUTH\" QT_QPA_PLATFORM=xcb /home/xong/SHarePanelServer/build-linux/apps/sharepanel-admin-ui/sharepanel-admin-ui --console-url http://127.0.0.1:18080/; else exec env QT_QPA_PLATFORM=offscreen /home/xong/SHarePanelServer/build-linux/apps/sharepanel-admin-ui/sharepanel-admin-ui --console-url http://127.0.0.1:18080/; fi"
+      ],
+      "workingDirectory": "/home/xong",
+      "autostart": true,
+      "stdout": "access-server-ui.out.log",
+      "stderr": "access-server-ui.err.log",
+      "health": {
+        "type": "none"
+      }
+    },
+    {
+      "name": "log-server",
+      "displayName": "日志服务器",
+      "webUrl": "http://192.168.1.13:19630/",
+      "command": "/home/xong/SHarePanelLogServer/build-linux/sharepanel-log-server",
+      "args": [
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "19630",
+        "--storage-dir",
+        "/home/xong/logs/sharepanel"
+      ],
+      "workingDirectory": "/home/xong",
+      "autostart": true,
+      "stdout": "log-server.out.log",
+      "stderr": "log-server.err.log",
+      "health": {
+        "type": "tcp",
+        "target": "127.0.0.1:19630",
+        "intervalMs": 5000,
+        "timeoutMs": 2000,
+        "failureThreshold": 3,
+        "action": "kill"
+      }
+    }
+  ]
+}

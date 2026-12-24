@@ -8,6 +8,8 @@
 
 #include "AccessConsoleTab.h"
 #include "AdminConsoleWindow.h"
+#include "SharePanel/Runtime/SoftwareWatchdog.h"
+#include "SharePanel/Supervisor/SupervisorControl.h"
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
@@ -18,6 +20,7 @@ int main(int argc, char** argv) {
     parser.setApplicationDescription(
         QStringLiteral("SharePanel access server super administrator desktop console"));
     parser.addHelpOption();
+    sc::addSoftwareWatchdogOptions(parser);
     QCommandLineOption consoleUrlOption(
         QStringLiteral("console-url"),
         QStringLiteral("Access server Web console URL"),
@@ -35,6 +38,12 @@ int main(int argc, char** argv) {
 
     const QUrl consoleUrl(parser.value(consoleUrlOption));
     AdminConsoleWindow window(nullptr, consoleUrl);
+    sc::supervisor::SupervisorControl::attach(
+        app, {}, [&window](bool visible) {
+            window.setVisible(visible);
+            std::cout << "UI_READY visibility=" << (visible ? "show" : "hide")
+                      << std::endl;
+        });
     window.show();
 
     bool ok = false;
@@ -48,5 +57,7 @@ int main(int argc, char** argv) {
             }
         });
     }
+    auto watchdog = sc::startSoftwareWatchdog(
+        parser, QStringLiteral("接入服务器聚合监控界面"), &app);
     return app.exec();
 }

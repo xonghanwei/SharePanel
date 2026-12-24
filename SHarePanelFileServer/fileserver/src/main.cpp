@@ -9,8 +9,10 @@
 #include <QTimer>
 #include <QVector>
 
+#include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <thread>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -22,6 +24,7 @@
 #include <windows.h>
 #endif
 
+#include "SharePanel/Runtime/SoftwareWatchdog.h"
 #include "SharePanel/Supervisor/SupervisorControl.h"
 #include "autostart.h"
 #include "clioptions.h"
@@ -623,6 +626,19 @@ static int runApplication(int argc, char *argv[])
     }
 
     installSignalHandlers();
+    qputenv("SHAREPANEL_WATCHDOG_TIMEOUT_MS", QByteArray::number(options.watchdogTimeoutMs));
+    qputenv("SHAREPANEL_WATCHDOG_HEARTBEAT_MS", QByteArray::number(options.watchdogHeartbeatMs));
+    if (!options.watchdogDump.isEmpty()) {
+        qputenv("SHAREPANEL_WATCHDOG_DUMP", options.watchdogDump.toUtf8());
+    }
+    auto watchdog = sc::startSoftwareWatchdogFromEnv(QStringLiteral("文件服务器"), &app);
+    if (options.watchdogSelfTestMs > 0 && options.watchdogTimeoutMs > 0) {
+        QTimer::singleShot(300, &app, [ms = options.watchdogSelfTestMs]() {
+            std::printf("[watchdog] self test: blocking event loop for %d ms\n", ms);
+            std::fflush(stdout);
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        });
+    }
     sc::supervisor::SupervisorControl::attach(
         app, [](const QString&) { g_stopRequested.storeRelease(1); });
 

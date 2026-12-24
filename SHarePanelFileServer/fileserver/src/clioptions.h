@@ -40,6 +40,12 @@ struct CliOptions {
     bool ipcLock = true;          // 跨进程文件锁（QLockFile）
     int lockStaleSecs = 30;       // 跨进程锁过期判定秒数，0 表示不自动接管
 
+    // 软件看门狗（--watchdog-* / SHAREPANEL_WATCHDOG_*）
+    int watchdogTimeoutMs = 30000;
+    int watchdogHeartbeatMs = 1000;
+    QString watchdogDump;
+    int watchdogSelfTestMs = 0;
+
     // 开机自启动 / 后台常驻（Windows 服务、Linux systemd）
     bool installAutostart = false;   // --install-autostart
     bool uninstallAutostart = false; // --uninstall-autostart

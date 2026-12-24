@@ -37,7 +37,7 @@
 
 | 服务器 | 进程/可执行 | 业务监听 | Web 接口 | 状态/日志 API |
 |---|---|---|---|---|
-| 接入服务器 | `sharepanel-node` | `19600/tcp` 客户端接入 | `18080`（**内嵌于 `sharepanel-node`**，需超级管理员登录） | `/api/state`、`/api/logs`、`/api/session`、`/api/groups`、`/api/client-accounts`、`/api/roles`、`/api/program-types`、`/api/clients`、`/api/events`、`/api/links`、`/api/process/action` |
+| 接入服务器 | `sharepanel-node` | `19600/tcp` 客户端接入 | `18080`（**内嵌于 `sharepanel-node`**，需超级管理员登录） | `/api/state`、`/api/logs`、`/api/session`、`/api/groups`、`/api/client-accounts`、`/api/roles`、`/api/program-types`、`/api/clients`、`/api/events`、`/api/process/action` |
 | 网关管理服务器 | `sharepanel-intermediate` | `19601/tcp` 成员接入 | `19622`（内嵌） | `/api/state`、`/api/status`、`/api/logs` |
 | 音视频管理服务器 | `sharepanel-player-group-server` | `19602/tcp` 控制口、`19604/tcp` 成员接入 | `19610`（WS `19611`）；配套桌面+Web `19710`（WS `19711`） | `/api/rooms`、`/api/players`、`/api/frames`、`/api/files`、`/api/logs`、`/ws/monitor` |
 | 表演服务器 | `lightshow-server` | `18081/tcp` Web + 控制 | `18081` | `/api/status`、`/api/state`、`/api/queues`、`/api/logs`、`/api/control` |
@@ -45,7 +45,7 @@
 | 文件服务器 | `FileServer` | `19605/tcp` 文件传输 | `19606` | `/api/state`、`/api/nodes`、`/api/tree`、`/api/transfers`、`/api/logs`、`/api/transfer` |
 | 日志服务器 | `sharepanel-log-server` | `19630/tcp` Web + 日志接收 | `19630`（同进程） | `/api/state`、`/api/logs`、`/api/servers`、`/api/ingest`、`/api/health` |
 
-> 统一契约：七台服务器均提供 `GET /`（状态/日志/业务页面）、`GET /api/state`（运行状态）与 `GET /api/logs?limit=N`（运行日志），且 Web 与服务器同进程，由回归用例 `CM-09`、`CM-10`、`CM-11` 强制校验。接入服务器页面与 API 需超级管理员登录，其余功能服务器 Web 无登录门槛且仅限本机/私网访问。守护进程 Web `19620` 与任务托盘 UI 的进程表展示每进程 `webUrl`（可点击直达）。
+> 统一契约：七台服务器均提供 `GET /`（状态/日志/业务页面）、`GET /api/state`（运行状态）与 `GET /api/logs?limit=N`（运行日志），且 Web 与服务器同进程，由回归用例 `CM-09`、`CM-10`、`CM-11` 强制校验。接入服务器页面与 API 需超级管理员登录，其余功能服务器 Web 无登录门槛且仅限本机/私网访问。守护进程 Web `19620` 与任务托盘 UI 的进程表展示每进程 `webUrl`（可点击直达）；**接入服务器 Web 不再重复嵌入其他服务器的 Web 链接**（`AC-04` 校验）。
 >
 > 播放器终端（主播 / 分播）不是服务器，由守护进程一并托管，作为客户端连接音视频管理服务器 `19604`。
 
@@ -130,3 +130,16 @@ Web 接口：196xx+1 或 18xxx/tcp，**内嵌于本服务器进程**，必须提
 - 日志服务器按来源中文名称分目录落盘 `<storageDir>/<server>/YYYY-MM-DD.jsonl`，同时维护内存环形缓冲；Web `19630` 提供按服务器、消息类型、事件、关键字过滤与自动刷新，`/api/state`、`/api/logs`、`/api/servers` 均返回统一格式。
 - 接入来源合并点：守护进程事件 `jsonl` 与托管进程 stdout/stderr 尾读、分组类基类 `GroupServerLogBase::append()`、接入服务器聚合上下线事件、表演服务器 `WebServer::logMessage`、文件服务器 `Log::appendRingLocked`。
 - 回归用例 `CM-11` 校验日志服务器集中收录 ≥5 类服务器的统一格式日志；各服务器本地仍保留日志文件作为兜底，日常查询统一在日志服务器完成。
+
+## 10. 软件看门狗（全服务器强制）
+
+所有服务器进程（接入服务器、网关管理服务器、音视频管理服务器、表演服务器、分组通讯转接服务器、文件服务器、日志服务器）、守护进程及其托管的播放器与桌面 UI 进程均必须内嵌公共头 `SharePanel/Runtime/ProcessWatchdog.h` / `SoftwareWatchdog.h` 提供的软件看门狗，防止任一线程卡住、死锁或事件循环停止推进后进程仍保留 PID 与监听端口而无法退出。
+
+- **实现原理**：独立 `std::thread`（线程名 `sharepanel-watchdog`）只读取原子心跳计数，不获取业务层任何锁；心跳由所在事件循环的 `QTimer` 定期刷新。事件循环阻塞超过阈值即判定卡死，先向 stderr 输出一条 `unified-log-v1` 的 `watchdog.timeout` ERROR 日志（由守护进程尾读转发日志服务器），再写线程状态诊断，最后以退出码 `70` 调用 `std::_Exit()` 强制结束进程，由守护进程/systemd 重启恢复。
+- **统一参数**（CLI 与环境变量等价，默认启用）：
+  - `--watchdog-timeout-ms` / `SHAREPANEL_WATCHDOG_TIMEOUT_MS`：静默超时阈值，默认 `30000` ms，`0` 关闭。
+  - `--watchdog-heartbeat-ms` / `SHAREPANEL_WATCHDOG_HEARTBEAT_MS`：心跳间隔，默认 `1000` ms。
+  - `--watchdog-dump` / `SHAREPANEL_WATCHDOG_DUMP`：诊断文件路径，默认写 stderr。
+  - `--watchdog-self-test-ms` / `SHAREPANEL_WATCHDOG_SELF_TEST_MS`：阻塞事件循环以验证看门狗，预期以 `70` 退出。
+- **多线程保护**：分组通讯转接服务器除主事件循环看门狗外，每个分组工作线程还各自持有一个独立 `ProcessWatchdog`（`object=group-<groupId>`），任一分组线程卡死同样触发进程退出。
+- **与优雅退出并存**：`shutdown` 指令通道与 `kill` 兜底保持不变；看门狗只处理「连优雅退出指令都无法处理」的卡死场景。回归用例 `WD-01`、`WD-02`、`CM-12`、`SW-14` 强制校验。

@@ -109,6 +109,20 @@ CliResult parseCliOptions(const QStringList &arguments)
 
     parser.addHelpOption();
     parser.addVersionOption();
+    parser.addOptions({
+        QCommandLineOption(QStringLiteral("watchdog-timeout-ms"),
+                           QStringLiteral("软件看门狗超时（毫秒，0 关闭；默认 30000）"),
+                           QStringLiteral("ms"), QStringLiteral("30000")),
+        QCommandLineOption(QStringLiteral("watchdog-heartbeat-ms"),
+                           QStringLiteral("软件看门狗心跳间隔（毫秒；默认 1000）"),
+                           QStringLiteral("ms"), QStringLiteral("1000")),
+        QCommandLineOption(QStringLiteral("watchdog-dump"),
+                           QStringLiteral("软件看门狗诊断文件（默认输出到 stderr）"),
+                           QStringLiteral("path")),
+        QCommandLineOption(QStringLiteral("watchdog-self-test-ms"),
+                           QStringLiteral("阻塞事件循环以验证看门狗（毫秒，预期以 70 退出）"),
+                           QStringLiteral("ms"), QStringLiteral("0")),
+    });
 
     const QCommandLineOption listenPortOpt(
         QStringLiteral("listen-port"), QStringLiteral("监听端口（0 表示不监听）"),
@@ -583,6 +597,11 @@ CliResult parseCliOptions(const QStringList &arguments)
     }
 
     CliOptions &opts = result.options;
+
+    opts.watchdogTimeoutMs = parser.value(QStringLiteral("watchdog-timeout-ms")).toInt();
+    opts.watchdogHeartbeatMs = parser.value(QStringLiteral("watchdog-heartbeat-ms")).toInt();
+    opts.watchdogDump = parser.value(QStringLiteral("watchdog-dump"));
+    opts.watchdogSelfTestMs = parser.value(QStringLiteral("watchdog-self-test-ms")).toInt();
 
     opts.installAutostart = parser.isSet(installAutostartOpt);
     opts.uninstallAutostart = parser.isSet(uninstallAutostartOpt);

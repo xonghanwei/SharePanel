@@ -683,6 +683,21 @@ print(conn('%s','%s'), conn('%s','wrong'))""" % (a.mqtt_user, a.mqtt_password, a
                         "origins": sorted(expected & origins)}
         self.check("CM-11", "CM", "日志服务器集中管理统一格式日志", cm_log_server)
 
+        def cm_watchdog():
+            code, out, _ = self.shell(
+                "grep -lE '\\[watchdog\\] enabled|watchdog enabled timeoutMs=' "
+                "/home/xong/logs/supervisor/*.out.log /home/xong/logs/supervisor/*.err.log "
+                "2>/dev/null | xargs -r -n1 basename | sed 's/\\.\\(out\\|err\\)\\.log$//' | sort -u")
+            names = [x.strip() for x in out.splitlines() if x.strip()]
+            required = {"access-server", "gateway-management-server",
+                        "av-management-server", "packet-relay-server",
+                        "show-server", "file-server", "log-server",
+                        "player-primary", "player-replica-1", "av-management-ui"}
+            ok = code == 0 and required.issubset(set(names))
+            return ok, {"watchdogEnabled": len(names),
+                        "missing": sorted(required - set(names))}
+        self.check("CM-12", "CM", "全部托管服务器进程内嵌软件看门狗", cm_watchdog)
+
     def write_reports(self, report_path, json_path):
         counts = {"PASS": 0, "FAIL": 0}
         for r in self.results:

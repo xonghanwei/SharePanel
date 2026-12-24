@@ -81,12 +81,6 @@ int main(int argc, char** argv) {
         QStringLiteral("path"),
         envString("SHAREPANEL_SUPERVISOR_LOG_DIR",
                   QDir(QDir::homePath()).filePath(QStringLiteral("logs/supervisor"))));
-    const QCommandLineOption linksOption(
-        QStringLiteral("links"), QStringLiteral("Server links JSON override path"),
-        QStringLiteral("path"), envString("SHAREPANEL_ACCESS_LINKS", QString()));
-    const QCommandLineOption linkHostOption(
-        QStringLiteral("link-host"), QStringLiteral("Host used in generated server links"),
-        QStringLiteral("host"), envString("SHAREPANEL_ACCESS_LINK_HOST", QString()));
     parser.addOption(dbOption);
     parser.addOption(dbDriverOption);
     parser.addOption(pgHostOption);
@@ -102,8 +96,6 @@ int main(int argc, char** argv) {
     parser.addOption(supervisorBinOption);
     parser.addOption(supervisorConfigOption);
     parser.addOption(logDirOption);
-    parser.addOption(linksOption);
-    parser.addOption(linkHostOption);
     parser.process(app);
 
     const QString databasePath = parser.value(dbOption);
@@ -174,10 +166,8 @@ int main(int argc, char** argv) {
 
     AccessConsoleMonitor::Options monitorOptions;
     monitorOptions.logDir = webOptions.logDir;
-    monitorOptions.linksPath = parser.value(linksOption);
     monitorOptions.supervisorBin = webOptions.supervisorBin;
     monitorOptions.supervisorConfig = webOptions.supervisorConfig;
-    monitorOptions.linkHost = parser.value(linkHostOption);
     AccessConsoleMonitor monitor(admin, monitorOptions);
     monitor.start();
     webOptions.monitor = &monitor;
