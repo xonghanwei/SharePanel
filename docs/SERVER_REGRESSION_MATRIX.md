@@ -121,7 +121,7 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 ## 4.1 Drogon Web 升级版双栈测试表（DP）
 
-> 升级版保留原方法旧接口；`SP_ENABLE_DROGON_WEB=ON` 时新旧 Web 共用 dispatcher 并行运行，`--drogon-web-port 0` 即降级回退。详见 `docs/DROGON_P0_P1_RESULTS.md`。
+> 升级版保留原方法旧接口；`SP_ENABLE_DROGON_WEB=ON` 时新旧 Web 共用 dispatcher 并行运行，`--drogon-web-port 0` 即降级回退。详见 `docs/DROGON_P0_P1_RESULTS.md`、`docs/DROGON_P2_RESULTS.md`、`docs/DROGON_P3_RESULTS.md`。
 
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
@@ -137,6 +137,11 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 | DP-10 | 跨栈 WS 广播 | 同上 | 同时连接旧 WS 与 Drogon WS，经 Drogon WS 发送 `ping` | 旧 WS 与 Drogon WS 均收到 `pong`，验证 `broadcastTick()` 双栈同步 | ✅ |
 | DP-11 | 独立实例降级回退与双栈切换 | 临时 `sharepanel-group-server` 配置 | 先以 `--drogon-web-port 0` 启动，再以并行端口重启 | 回退阶段仅旧 Web 可用且 Drogon 端口关闭；启用后 HTML/`state` 一致且跨栈 WS 广播正常；SIGTERM 正常退出 | ✅ |
 | DP-12 | 三组 Drogon 并发稳定性 | 同上 | 100 并发请求三个 Drogon `/api/state` | 100/100 HTTP 200，无超时 | ✅ |
+| DP-13 | 接入服务器免登录/受保护路径双栈一致 | 接入服务器 `18080` + Drogon `19636` 并行 | 不登录请求 `/`、`/api/clients`、`/api/state`、`/super/`、`/api/events`、`/api/links`、`/api/login`、`/api/logout` | 8 条路径状态码与响应逐字节一致；首页免登录、`/super/` 与受保护 API 401 次序不变 | ✅ |
+| DP-14 | 接入服务器登录会话生命周期双栈一致 | 同上 | 错误密码登录、正确 `admin/admin` 登录、携带 `Set-Cookie` 访问 `/api/state` 与 `/super/`、`/api/process/action` 安全校验、登出 | 双栈错误密码 401、登录 200 且下发 `Set-Cookie`、会话内 `/api/state` 与 `/super/` 200、非法进程/动作 400、登出后 401 | ✅ |
+| DP-15 | 进程控制接口双栈行为一致 | 同上，已登录 | `POST /api/process/action` 传合法/非法进程名与动作；对比旧栈与 Drogon 栈 | 双栈状态码与响应体一致，非法输入 400 且不执行任意命令 | ✅ |
+| DP-16 | 电视墙与 JPEG 帧流双栈一致及并发 | 音视频管理 `19610`/`19635` 并行，主播上报帧 | 对比 `/`、`/api/state`、`/api/rooms`、`/api/players`、`/api/frames`、`/api/frame`、`/api/file-command`、`/api/logs` 共 8 路径；100 并发请求 `/api/frame` | 8 路径状态码与响应体（含 `image/jpeg` 二进制 `FF D8 FF`）一致；`/api/logs` 404；100/100 HTTP 200 | ✅ |
+| DP-17 | 六实例并行、无锁与降级回退 | 守护进程 `19631` + 日志 `19632` + 三类分组 `19633`～`19635` + 接入 `19636` | 检查 6 个 Drogon 端口、`/proc/locks`；关闭任一 `--drogon-web-port` 后请求旧 Web；`SP_ENABLE_DROGON_WEB=OFF` 构建 | 6/6 Drogon 实例在线且 `/tmp/drogon.lock` 无锁占用；回退后旧 Web/WS 完整可用，Drogon 端口不监听；OFF 构建 0 error | ✅ |
 
 ---
 
@@ -227,9 +232,9 @@ python3 tests/e2e/server_full_regression.py --host 127.0.0.1 --local-shell \
 
 | 用例 | 测试项 | 前置条件 | 操作步骤 | 预期结果 | 自动化 |
 |---|---|---|---|---|---|
-| UI-01 | Web 管理平台页面布局与接口 | MonitorWeb 运行 | `GET /` 检查页面标记 | HTTP 200 HTML，含 `素材库 / 监控电视墙 / 播放器连接 / 全部运行日志`、`/api/command`、`/api/upload`、`/api/logs` 与播放控制按钮 | ✅ |
+| UI-01 | Web 管理平台页面布局与接口 | MonitorWeb 运行 | `GET /` 检查页面标记 | HTTP 200 HTML，含 `素材库 / 监控电视墙 / 播放器连接`、`/api/command`、`/api/upload` 与播放控制按钮；不含「全部运行日志」面板与 `/api/logs` | ✅ |
 | UI-02 | Web 页面控制命令下发到全房间播放器 | 1 主 + 2 分播在线 | `POST /api/command`（`av.cmd.volume`, `value=66`）并轮询 `/api/players` | `ok=true`，3 个在线成员 `avValue=66` | ✅ |
-| UI-03 | 运行日志环形缓冲与 Web 查询 | 同上 | `GET /api/logs?limit=200` | 非零日志数组，含 `time/level/source/message` 与 `web command` 记录 | ✅ |
+| UI-03 | 服务器 Web 不提供本地日志查询 | 同上 | `GET /api/logs?limit=200` | 返回 404；日志统一由日志服务器 19630 提供 | ✅ |
 | UI-04 | Web 素材上传写入房间视频目录 | 同上 | `POST /api/upload?groupId=1002&category=视频&path=ui-upload.bin` | `ok=true`，`/api/files` 返回 `ui-upload.bin` 且落盘在房间视频目录 | ✅ |
 | UI-05 | Qt Widgets 桌面 UI 与 Web 同时可用 | MonitorWeb 运行 | 启动 `player-management-ui --host 127.0.0.1 --port <monitor> --self-test-ms 2500` | 输出 `UI_READY`，请求数 ≥3、房间数 ≥2、播放器数 ≥3，Web 服务不受影响 | ✅ |
 | UI-06 | Web 页面 WebSocket 端口与监听一致 | MonitorWeb 运行 | 检查 `GET /` 注入的 `location.hostname+':'+<wsPort>+'/ws/monitor'` 并对该端口做 WS 握手 | 页面端口与 `--monitor-ws-port` 一致，101 握手成功，浏览器显示 `WS 已连接` | ✅ |
