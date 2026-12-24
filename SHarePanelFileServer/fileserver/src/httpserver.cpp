@@ -25,6 +25,7 @@
 #include "log.h"
 #include "quotastate.h"
 #include "seedmaintainer.h"
+#include "sdk_transport.h"
 #include "transfermanager.h"
 #include "webui.h"
 
@@ -887,6 +888,8 @@ void handleApiState(HttpResponseSink &socket, const WebContext &ctx)
     object.insert(QStringLiteral("peers"), peersJson(ctx.discovery));
     object.insert(QStringLiteral("seeds"), seedsJson(ctx.discovery, *ctx.node));
     object.insert(QStringLiteral("storeDir"), ctx.config->storeDir);
+    object.insert(QStringLiteral("sdkGuid"),
+                  SdkFileTransport::defaultLocalGuid());
     object.insert(QStringLiteral("discoveryEnabled"), ctx.config->discoveryEnabled);
     sendJson(socket, 200, object);
 }

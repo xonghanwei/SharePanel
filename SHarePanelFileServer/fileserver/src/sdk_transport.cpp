@@ -281,6 +281,10 @@ void SdkFileTransport::rememberContext(const QJsonObject &obj)
     if (type != QLatin1String("req") && type != QLatin1String("ready") &&
         type != QLatin1String("data"))
         return;
+    if (type == QLatin1String("req")) {
+        m_context.pull = obj.value(QStringLiteral("op")).toString() ==
+                         QLatin1String("pull");
+    }
     const QString id = obj.value(QStringLiteral("id")).toString();
     if (!id.isEmpty())
         m_transferId = id;
@@ -355,7 +359,12 @@ bool SdkFileTransport::fromSdkMessage(const FileTransferMessage &src,
     case MessageType::Req: {
         obj->insert(QStringLiteral("t"), QStringLiteral("req"));
         obj->insert(QStringLiteral("v"), static_cast<int>(src.protocolVersion));
-        obj->insert(QStringLiteral("op"), operationToText(src.operation));
+        // SDK FileTransferService::pullFile keeps operation at its default Send
+        // and expresses direction via TransferFlagPull; honour the flag so the
+        // v3 InboundSession serves the file from this server's store-dir.
+        const FileOperation op = (src.flags & TransferFlagPull) != 0
+                                     ? FileOperation::Pull : src.operation;
+        obj->insert(QStringLiteral("op"), operationToText(op));
         obj->insert(QStringLiteral("path"), QString::fromStdString(src.path));
         obj->insert(QStringLiteral("size"), static_cast<double>(src.totalSize));
         obj->insert(QStringLiteral("offset"), static_cast<double>(src.offset));
@@ -499,6 +508,11 @@ bool SdkFileTransport::toSdkMessage(const QJsonObject &obj, const QByteArray &pa
     out->blockSize = static_cast<std::uint32_t>(obj.value(QStringLiteral("block")).toDouble(0));
     out->parallel = static_cast<std::uint32_t>(obj.value(QStringLiteral("par")).toDouble(1));
     out->error = obj.value(QStringLiteral("msg")).toString().toStdString();
+    // Every frame of a pull transfer (ready/data/done/ok) must carry
+    // TransferFlagPull so SDK FileTransferService recognises the direction.
+    out->flags = m_context.pull ? TransferFlagPull : TransferFlagPush;
+    if (m_context.pull)
+        out->operation = FileOperation::Pull;
 
     const QString sha = obj.value(QStringLiteral("sha256")).toString();
     if (!hexToDigest(sha, &out->sha256))
@@ -519,7 +533,7 @@ bool SdkFileTransport::toSdkMessage(const QJsonObject &obj, const QByteArray &pa
     if (type == QLatin1String("req")) {
         out->type = MessageType::Req;
         out->operation = operationFromText(obj.value(QStringLiteral("op")).toString());
-        std::uint8_t flags = TransferFlagPush;
+        std::uint8_t flags = m_context.pull ? TransferFlagPull : TransferFlagPush;
         if (out->operation == FileOperation::Pull)
             flags |= TransferFlagPull;
         if (obj.value(QStringLiteral("resume")).toBool(false))

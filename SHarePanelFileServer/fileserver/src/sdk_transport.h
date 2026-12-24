@@ -68,6 +68,7 @@ private:
     struct TransferContext {
         quint64 totalSize = 0;
         quint32 chunkSize = 0;
+        bool pull = false;
     };
 
     bool ensureBuffered(QString *code, QString *message);

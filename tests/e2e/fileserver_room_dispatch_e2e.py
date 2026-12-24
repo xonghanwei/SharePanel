@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""文件服务器房间分发 Web 页面端到端验证（零后端改动）。
+"""文件服务器房间分发 Web 页面与主播/分播直连拉取端到端验证。
 
 覆盖：
-  RD-01 新页面在旧栈与 Drogon 栈均以 text/html 内联返回
+  RD-01 新页面在旧栈与 Drogon 栈均以 text/html 内联返回，单来源单房间根目录
   RD-02 音视频管理服务器 CORS 预检与响应头（旧栈 + Drogon）
   RD-03 房间目录初始化与音频/视频/灯光分类隔离
   RD-04 本地上传/下载文件服务器房间目录二进制一致
-  RD-05 中转上传至音视频房间媒体目录与多终端 file.command 契约
+  RD-05 /api/state 暴露 sdkGuid 与 proto 端口，fileserver-pull 轻量通知契约
   RD-06 接入服务器 /api/clients 免登录 CORS（旧栈 + Drogon）
   RD-07 页面左栏按房间分组并展示 IP/名称/ID/账号/连接时间/在线时长
+  RD-08 主播与分播各自直连 FileServer（19605）拉取同一素材且 SHA-256 一致
 
 用法：python3 tests/e2e/fileserver_room_dispatch_e2e.py [--host 127.0.0.1]
 """
@@ -16,9 +17,12 @@ import argparse
 import hashlib
 import http.client
 import json
+import os
+import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 
 
 def fetch(port, method, path, body=None, headers=None, timeout=15):
@@ -52,7 +56,7 @@ def main():
     access, access_drogon = 18080, 19636
     page = "/raw?root=0&path=.web/room-dispatch.html"
 
-    # RD-01: standalone page served inline on both stacks
+    # RD-01: standalone page served inline on both stacks, single room root
     ok = True
     detail = ""
     for port in (fs, fs_drogon):
@@ -60,10 +64,12 @@ def main():
         txt = b.decode("utf-8", "replace")
         if (s != 200 or "text/html" not in h.get("content-type", "")
                 or "房间分发控制台" not in txt or "在线终端" not in txt
-                or "房间文件库" not in txt or "分发控制台" not in txt):
+                or "房间文件库" not in txt or "分发控制台" not in txt
+                or "sourceTabs" in txt or "roomSelect" in txt
+                or "音视频房间媒体目录" in txt):
             ok = False
             detail = "port=%d status=%d ct=%s" % (port, s, h.get("content-type"))
-    check("RD-01", ok, detail or "旧栈/Drogon 均内联返回 HTML，三栏模块完整")
+    check("RD-01", ok, detail or "双栈内联返回 HTML，单房间根目录与音频/视频/灯光分类")
 
     # RD-02: CORS on AV server (legacy + Drogon)
     ok = True
@@ -81,7 +87,7 @@ def main():
             detail = "port=%d OPTIONS=%d/%s GET=%d/%s" % (
                 port, s, h.get("access-control-allow-origin"),
                 s2, h2.get("access-control-allow-origin"))
-    check("RD-02", ok, detail or "旧栈/Drogon 预检与 GET 均返回 CORS *")
+    check("RD-02", ok, detail or "旧栈/Drogon 预检与 GET 均返回 CORS")
 
     # RD-03: room directory init and category isolation
     s, b, _ = fetch(av, "GET", "/api/rooms")
@@ -99,7 +105,7 @@ def main():
     check("RD-03", ok, "房间目录 %s/{音频,视频,灯光} 初始化与分类列举通过" % room_dir)
 
     # RD-04: upload/download binary parity in room-scoped directory
-    tag = "%d-%d" % (int(time.time()), __import__("os").getpid())
+    tag = "%d-%d" % (int(time.time()), os.getpid())
     name = "room-dispatch-%s.bin" % tag
     payload = ("dispatch-payload-%s-" % tag).encode("utf-8") * 128
     rel = room_dir + "/音频/" + name
@@ -111,40 +117,31 @@ def main():
     download_ok = (s2 == 200 and b2 == payload
                    and "content-disposition" in h2
                    and hashlib.sha256(b2).digest() == hashlib.sha256(payload).digest())
-    # category isolation: file must not appear under 视频
     s3, b3, _ = fetch(fs, "GET", "/api/tree?root=0&path=" +
                       urllib.parse.quote(room_dir + "/视频"))
     isolated = s3 == 200 and not any(e["name"] == name for e in json.loads(b3.decode("utf-8")).get("entries", []))
     check("RD-04", upload_ok and download_ok and isolated,
           "上传/下载 SHA256 一致，分类隔离通过")
 
-    # RD-05: relay to AV room media dir + multi-terminal file.command contract
-    s, b, _ = fetch(av, "POST",
-                    "/api/upload?groupId=%d&category=%s&path=%s" % (
-                        room["groupId"], urllib.parse.quote("音频"), name),
-                    payload, headers={"Content-Type": "application/octet-stream"})
-    relay_ok = s == 200 and json.loads(b.decode("utf-8")).get("ok")
-    s2, b2, _ = fetch(av, "GET",
-                      "/api/files?groupId=%d&category=%s" % (
-                          room["groupId"], urllib.parse.quote("音频")))
-    listed = json.loads(b2.decode("utf-8")) if s2 == 200 else []
-    listed_ok = any(e.get("path") == name for e in listed)
-    # file.command for multiple targets: contract accepted by endpoint (target offline is expected)
-    cmds = []
-    for guid in ("guid-primary-player", "guid-replica-1"):
-        s3, b3, _ = fetch(av, "POST", "/api/file-command",
-                          {"kind": "file.command", "op": "push",
-                           "groupId": room["groupId"], "category": "音频",
-                           "path": name, "targetGuid": guid})
-        cmds.append((s3, b3.decode("utf-8", "replace")))
-    # 无在线播放器时返回 file.command.resp ok=false（目标不在线），属预期契约；
-    # 页面据此逐目标展示失败原因，不误判接口异常。
-    cmd_ok = all(
-        s3 == 200 and json.loads(b3).get("kind") in ("file.command.resp", "group.command.ack")
-        and json.loads(b3).get("targetGuid")
-        for s3, b3 in cmds)
-    check("RD-05", relay_ok and listed_ok and cmd_ok,
-          "中转上传 ok=%s 列表可见=%s 多终端逐目标响应=%s" % (relay_ok, listed_ok, cmd_ok))
+    # RD-05: /api/state sdkGuid + fileserver-pull lightweight notice contract
+    s, b, _ = fetch(fs, "GET", "/api/state")
+    fstate = json.loads(b.decode("utf-8")) if s == 200 else {}
+    fs_guid = fstate.get("sdkGuid", "")
+    fs_port = (fstate.get("ports") or {}).get("proto")
+    s2, b2, _ = fetch(av, "POST", "/api/file-command",
+                      {"kind": "file.command", "op": "fileserver-pull",
+                       "groupId": room["groupId"], "roomId": room["roomId"],
+                       "roomDir": room_dir, "targetGuid": "guid-offline-probe",
+                       "fileserverHost": "127.0.0.1", "fileserverPort": fs_port,
+                       "fileserverGuid": fs_guid,
+                       "files": [{"category": "音频", "path": name, "size": len(payload)}]})
+    notice = json.loads(b2.decode("utf-8")) if s2 == 200 else {}
+    contract_ok = (bool(fs_guid) and fs_port == 19605 and s2 == 200
+                   and notice.get("kind") == "file.command.resp"
+                   and notice.get("op") == "fileserver-pull"
+                   and notice.get("targetGuid") == "guid-offline-probe")
+    check("RD-05", contract_ok,
+          "sdkGuid=%s proto=%s 轻量通知契约通过（离线目标明确拒绝）" % (fs_guid, fs_port))
 
     # RD-06: access server /api/clients CORS (legacy + Drogon)
     ok = True
@@ -179,21 +176,92 @@ def main():
         "for(const r of S.rooms)", 'class="grouphead', "data-group=",
         "S.accessByGuid.get(m.guid)", "ID '+esc(m.guid)", "账号 '+esc(m.account||c.account",
         "IP '+esc(c.ip", "MAC '+esc(c.mac", "连接 '+(c.connectedAt",
-        "fmtOnline(c.onlineSeconds)", "其他接入客户端",
+        "fmtOnline(c.onlineSeconds)", "其他接入客户端", "fileserver-pull", "sdkGuid",
     ]
     missing = [token for token in required if token not in txt]
     check("RD-07", s == 200 and not missing,
           "按房间分组 + GUID 关联 IP/名称/ID/账号/连接时间/在线时长" if not missing
           else "缺失标记: %s" % ",".join(missing))
 
-    # cleanup
-    fetch(fs, "POST", "/api/fs/delete", {"root": 0, "path": rel})
+    # RD-08: real primary + replica direct pull from FileServer TCP 19605
+    bin_player = "/home/xong/SHarePanelPlayerGroupServer/build-linux/sharepanel-player"
+    cfg_dir = "/home/xong/SHarePanelPlayerGroupServer/config"
+    media_base = "/home/xong/.local/share/SharePanel/sharepanel-player/player-media"
+    guids = ("guid-primary-player", "guid-replica-1")
+    direct_name = "fs-direct-%s.bin" % tag
+    direct_rel = room_dir + "/音频/" + direct_name
+    direct_payload = ("direct-%s-" % tag).encode("utf-8") * 256
+    expected_sha = hashlib.sha256(direct_payload).hexdigest()
+    procs = []
     try:
-        fetch(av, "POST", "/api/file-command",
-              {"kind": "file.command", "op": "delete", "groupId": room["groupId"],
-               "category": "音频", "path": name, "targetGuid": ""})
-    except Exception:
-        pass
+        s, b, _ = fetch(fs, "POST", "/upload?dir=" +
+                        urllib.parse.quote(room_dir + "/音频") + "&name=" + direct_name,
+                        direct_payload, headers={"Content-Type": "application/octet-stream"})
+        upload_direct = s == 200 and json.loads(b.decode("utf-8")).get("ok")
+
+        if os.path.isfile(bin_player) and os.path.isdir(cfg_dir):
+            for cfg in ("player-primary.local.json", "player-replica-1.local.json"):
+                log = open("/tmp/sp-rd08-" + cfg + ".log", "wb")
+                env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+                p = subprocess.Popen([bin_player, "--config", cfg_dir + "/" + cfg],
+                                     stdout=log, stderr=subprocess.STDOUT,
+                                     env=env, start_new_session=True)
+                procs.append((p, log))
+            deadline = time.time() + 20
+            online = []
+            while time.time() < deadline:
+                s, b, _ = fetch(av, "GET", "/api/players")
+                for view in json.loads(b.decode("utf-8")):
+                    if view.get("groupId") == room["groupId"]:
+                        online = [m["guid"] for m in view.get("members", [])]
+                if all(g in online for g in guids):
+                    break
+                time.sleep(0.4)
+            dispatched = {}
+            if all(g in online for g in guids):
+                for guid in guids:
+                    s, b, _ = fetch(av, "POST", "/api/file-command",
+                                    {"kind": "file.command", "op": "fileserver-pull",
+                                     "groupId": room["groupId"], "roomId": room["roomId"],
+                                     "roomDir": room_dir, "targetGuid": guid,
+                                     "fileserverHost": "127.0.0.1",
+                                     "fileserverPort": fs_port,
+                                     "fileserverGuid": fs_guid,
+                                     "files": [{"category": "音频", "path": direct_name,
+                                                "size": len(direct_payload)}]})
+                    j = json.loads(b.decode("utf-8")) if s == 200 else {}
+                    dispatched[guid] = bool(j.get("ok") and j.get("dispatched"))
+            received = {}
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                for guid in guids:
+                    path = os.path.join(media_base, guid, "音频", direct_name)
+                    if guid not in received and os.path.isfile(path):
+                        data = open(path, "rb").read()
+                        if hashlib.sha256(data).hexdigest() == expected_sha:
+                            received[guid] = len(data)
+                if len(received) == len(guids):
+                    break
+                time.sleep(0.4)
+            check("RD-08", upload_direct and len(dispatched) == len(guids)
+                  and all(dispatched.values()) and len(received) == len(guids),
+                  "主播/分播直连 19605 拉取完成=%s 大小=%s" % (sorted(received), sorted(set(received.values()))))
+        else:
+            check("RD-08", False, "未找到 sharepanel-player 可执行文件")
+    finally:
+        for p, log in procs:
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except Exception:
+                p.kill()
+            log.close()
+        for guid in guids:
+            dst = os.path.join(media_base, guid, "音频", direct_name)
+            if os.path.isfile(dst):
+                os.remove(dst)
+        fetch(fs, "POST", "/api/fs/delete", {"root": 0, "path": rel})
+        fetch(fs, "POST", "/api/fs/delete", {"root": 0, "path": direct_rel})
 
     passed = sum(1 for _, ok, _ in results if ok)
     print("SUMMARY: %d/%d PASS" % (passed, len(results)))

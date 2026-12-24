@@ -137,8 +137,7 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
   </header>
 
   <div class="roombar">
-    <label>当前房间</label>
-    <select id="roomSelect"></select>
+    <label>当前操作房间</label>
     <span class="badge" id="roomInfo">-</span>
     <span class="spacer"></span>
     <span class="badge" id="fsRootInfo">文件服务器根目录 -</span>
@@ -160,10 +159,6 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
     <!-- 中栏：房间文件库 -->
     <section class="col">
       <div class="colhead"><h2>房间文件库</h2><span class="sub" id="fileCount">0 个文件</span></div>
-      <div class="tabs" id="sourceTabs">
-        <div class="tab active" data-source="fs">文件服务器房间目录</div>
-        <div class="tab" data-source="av">音视频房间媒体目录</div>
-      </div>
       <div class="tabs" id="catTabs">
         <div class="tab active" data-cat="音频">音频</div>
         <div class="tab" data-cat="视频">视频</div>
@@ -196,7 +191,7 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
         <button class="primary" id="btnPush" style="width:100%;padding:9px">推送选中文件到多终端</button>
         <div class="progress" id="pushProgress"><i></i></div>
         <div class="meta" id="pushHint" style="font-size:11px;color:var(--muted)">
-          文件服务器来源将先中转到音视频房间媒体目录，再逐个推送给已勾选终端。
+          文件已存于文件服务器房间根目录；推送仅下发轻量通知，主播与分播通过 FileServer 组件直连文件服务器拉取，分播不再经主播中转。
         </div>
       </div>
       <div class="rightsec">
@@ -236,17 +231,16 @@ header h1 small{font-size:11px;color:var(--muted);font-weight:400;margin-left:6p
       主播/分播 → 音视频管理服务器（<code>/api/rooms</code> <code>/api/players</code> <code>/api/frame</code>）→ 左栏按房间号分组展示；
       同时按 GUID 关联接入服务器免登录 <code>/api/clients</code> 补全 IP、MAC、账号、连接时间与在线时长；
       WebSocket <code>/ws/monitor</code> 的 <code>monitor.tick</code> 触发自动刷新。<br><br>
-      <b>② 房间文件流（中栏）</b><br>
-      来源 A（默认）：本地文件 → <code>POST /upload?dir=room-&lt;roomId&gt;-&lt;groupId&gt;/&lt;分类&gt;&amp;name=</code> → 文件服务器 <code>store-dir</code> → <code>/api/tree</code> 列表；下载走 <code>/download?path=</code>，目录初始化走 <code>/api/fs/mkdir</code>。<br>
-      来源 B：本地文件 → <code>POST /api/upload?groupId=&amp;category=&amp;path=</code> → 音视频管理服务器房间媒体目录 → <code>/api/files</code> 列表（音视频管理服务器不提供房间文件下载接口，下载请切回来源 A）。<br><br>
-      <b>③ 多终端推送流（右栏）</b><br>
-      中栏选中文件 × 左栏勾选终端：<br>
-      若来源为 A，先 <code>GET /download</code> 取出文件并 <code>POST /api/upload</code> 中转至音视频房间媒体目录；<br>
-      随后对每个目标调用 <code>POST /api/file-command</code>（<code>op=push, targetGuid</code>）→ 主播 SDK 接收 → 房间内分播同步。<br><br>
+      <b>② 房间文件库（中栏，单一根目录）</b><br>
+      每个房间在文件服务器 <code>store-dir</code> 下只有一个根目录 <code>room-&lt;roomId&gt;-&lt;groupId&gt;/</code>，下设 <code>音频</code>、<code>视频</code>、<code>灯光</code> 三个子目录分别存放对应类型素材。<br>
+      本地上传：<code>POST /upload?dir=&lt;房间根目录&gt;/&lt;分类&gt;&amp;name=</code>（支持分片续传）；列表：<code>/api/tree?root=0&amp;path=</code>；下载到本地：<code>/download?path=</code>；目录初始化：<code>/api/fs/mkdir</code>；删除：<code>/api/fs/delete</code>。<br><br>
+      <b>③ 多终端素材分发流（右栏，仅推送，无客户端拉取服务）</b><br>
+      中栏选中文件 × 左栏勾选终端 → 对每个目标调用 <code>POST /api/file-command</code>（<code>op=fileserver-pull, targetGuid, roomDir, fileserverGuid, files</code>）下发轻量通知；<br>
+      主播与分播各自通过 <code>SharePanelClientSdk</code> 的 FileServer 组件直连 <code>19605</code> 从文件服务器房间根目录拉取素材，<b>分播不再经主播中转</b>。<br><br>
       <b>④ 房间隔离</b><br>
-      房间目录统一为 <code>room-&lt;roomId&gt;-&lt;groupId&gt;/音频|视频|灯光</code>，切换房间时同步重置文件列表与推送目标，避免跨房间误推。<br><br>
-      <b>⑤ 零侵入</b><br>
-      本页为独立静态文件，经文件服务器现有 <code>/raw?root=0&amp;path=.web/room-dispatch.html</code> 内联提供；文件服务器 C++ 代码与既有页面完全不变。
+      左栏按房间号分组显示所有在线终端；点击房间组头即可切换中栏文件库与右栏推送目标，切换时重置已选文件与终端，避免跨房间误推。<br><br>
+      <b>⑤ 页面形态</b><br>
+      本页为独立静态文件，经文件服务器现有 <code>/raw?root=0&amp;path=.web/room-dispatch.html</code> 内联提供；旧 Qt Web 与 Drogon 并行入口均可访问。
     </div>
     <div style="text-align:right;margin-top:14px"><button id="btnFlowClose">关闭</button></div>
   </div>
@@ -266,8 +260,8 @@ let CFG = Object.assign(defaultCfg(), JSON.parse(localStorage.getItem(STORE_KEY)
 const S = {
   rooms: [], players: [], accessClients: [], accessByGuid: new Map(),
   fsState: null, fsNodes: [],
-  groupId: 0, source: 'fs', category: '音频',
-  fsFiles: [], avFiles: [],
+  groupId: 0, category: '音频',
+  fsFiles: [],
   selectedFiles: new Map(), selectedGuids: new Set(),
   tasks: [], ws: null, fsOnline: false, avOnline: false, wsOnline: false
 };
@@ -309,17 +303,17 @@ function renderHeader(){
   $('fsRootInfo').textContent = '文件服务器根目录 ' + (S.fsState ? S.fsState.storeDir : '-');
   const r = curRoom();
   $('roomInfo').textContent = r.roomId != null
-    ? ('房间 '+r.roomId+' / 分组 '+r.groupId+' · 主播'+(r.memberCount||0)+'人 · 设备 '+(r.deviceAddress||'-'))
-    : '未选择房间';
+    ? ('房间 '+r.roomId+' / 分组 '+r.groupId+' · 根目录 '+roomOf(r)+'/ · 在线 '+(r.memberCount||0)+' 人')
+    : '暂无房间（在左侧点击房间组可切换文件库）';
 }
 function renderRooms(){
-  const sel = $('roomSelect'), prev = String(S.groupId);
-  sel.innerHTML = S.rooms.map(r =>
-    '<option value="'+r.groupId+'">房间 '+r.roomId+' / 分组 '+r.groupId+'</option>').join('');
-  if(S.rooms.some(r=>String(r.groupId)===prev)) sel.value = prev;
-  else if(S.rooms.length) sel.value = String(S.rooms[0].groupId);
-  S.groupId = Number(sel.value) || 0;
-  if(S.groupId !== Number(prev)) S.selectedGuids.clear();
+  const prev = S.groupId;
+  if(!S.rooms.some(r=>Number(r.groupId)===Number(prev)))
+    S.groupId = S.rooms.length ? Number(S.rooms[0].groupId) : 0;
+  if(S.groupId !== Number(prev)){
+    S.selectedGuids.clear();
+    S.selectedFiles.clear();
+  }
   renderHeader();
 }
 function membersOf(groupId){
@@ -338,7 +332,7 @@ function renderPlayers(){
     const members = membersOf(r.groupId);
     const active = Number(r.groupId) === S.groupId;
     html += '<div class="grouphead'+(active?' active':'')+'" data-group="'+r.groupId+'">'
-      + '<span>房间 '+r.roomId+' / 分组 '+r.groupId+'</span>'
+      + '<span>房间 '+r.roomId+' / 分组 '+r.groupId+(active?' · 当前文件库':'')+'</span>'
       + '<span class="badge '+(members.length?'on':'')+'">'+members.length+' 在线</span></div>';
     if(!members.length){
       html += '<div class="groupempty">'+(r.waitingNewPrimary?'等待新主播上线':'该房间暂无在线主播/分播')+'</div>';
@@ -379,6 +373,7 @@ function renderPlayers(){
     el.onclick = () => {
       S.groupId = Number(el.dataset.group);
       S.selectedGuids.clear();
+      S.selectedFiles.clear();
       refreshAll();
     };
   });
@@ -398,27 +393,21 @@ function toggleGuid(guid, on){
   if(on) S.selectedGuids.add(guid); else S.selectedGuids.delete(guid);
   renderPlayers();
 }
-function currentFiles(){
-  return S.source === 'fs' ? S.fsFiles : S.avFiles;
-}
-function fileKey(f){ return f.source + '|' + f.path; }
+function currentFiles(){ return S.fsFiles; }
+function fileKey(f){ return f.path; }
 function renderFiles(){
   const list = currentFiles();
   $('fileCount').textContent = list.length + ' 个文件';
   const dir = curDir();
-  $('pathBar').textContent = S.source === 'fs'
-    ? ((S.fsState?S.fsState.storeDir:'store-dir') + '/' + dir)
-    : ((curRoom().mediaRoot || '房间媒体目录') + '/' + S.category);
-  $('btnDel').disabled = S.source !== 'fs';
-  $('btnMkdir').disabled = S.source !== 'fs';
+  $('pathBar').textContent = (S.fsState?S.fsState.storeDir:'store-dir') + '/' + dir;
   $('fileList').innerHTML = list.map(f => {
     const key = fileKey(f), sel = S.selectedFiles.has(key);
     return '<div class="item'+(sel?' sel':'')+'" data-key="'+esc(key)+'">'
       + '<input type="checkbox" data-key="'+esc(key)+'"'+(sel?' checked':'')+'>'
       + '<div class="grow"><div class="name">'+esc(f.name)+'</div>'
-      + '<div class="meta">'+esc(f.category)+' · '+fmt(f.size)+' · '+esc(f.source==='fs'?'文件服务器':'房间媒体')+'</div></div>'
+      + '<div class="meta">'+esc(f.category)+' · '+fmt(f.size)+'</div></div>'
       + '<button class="mini ghost" data-dl="'+esc(key)+'">下载</button></div>';
-  }).join('') || '<div class="empty">'+(S.groupId?'当前房间/分类暂无文件':'请先选择房间')+'</div>';
+  }).join('') || '<div class="empty">'+(S.groupId?'当前房间/分类暂无文件':'暂无房间')+'</div>';
   $('fileList').querySelectorAll('input[type=checkbox]').forEach(cb=>{
     cb.onchange = e => { e.stopPropagation(); toggleFile(cb.dataset.key, cb.checked); };
   });
@@ -439,7 +428,7 @@ function renderDispatch(){
   $('selFileCount').textContent = S.selectedFiles.size;
   $('selGuidCount').textContent = S.selectedGuids.size;
   $('selFiles').innerHTML = [...S.selectedFiles.values()].map(f =>
-    '<div class="chip"><span>'+esc(f.source==='fs'?'[FS] ':'[AV] ')+esc(f.name)+'</span>'
+    '<div class="chip"><span>'+esc(f.category)+'/'+esc(f.name)+'</span>'
     +'<b data-rm="'+esc(fileKey(f))+'">×</b></div>').join('') || '<span style="color:var(--muted)">请在中间选择文件</span>';
   $('selFiles').querySelectorAll('b[data-rm]').forEach(b=>{
     b.onclick = ()=>{ S.selectedFiles.delete(b.dataset.rm); renderFiles(); };
@@ -518,12 +507,7 @@ async function uploadLocal(){
   try{
     for(const f of files){
       try{
-        if(S.source === 'fs') await uploadToFs(f);
-        else {
-          const r = await avReq('/api/upload?groupId='+S.groupId+'&category='+enc(S.category)+'&path='+enc(f.name),
-            {method:'POST', body:f, headers:{'Content-Type':'application/octet-stream'}, timeout:120000});
-          if(r && r.ok === false) throw new Error(r.error || '上传失败');
-        }
+        await uploadToFs(f);
         ok++; addTask('ok','上传成功 ['+S.category+'] '+f.name+' ('+fmt(f.size)+')');
       }catch(e){ addTask('err','上传失败 '+f.name+'：'+e.message); }
     }
@@ -545,19 +529,14 @@ function saveBlob(blob, name){
 }
 async function downloadOne(f){
   try{
-    if(f.source !== 'fs'){
-      toast('音视频房间媒体目录不提供下载接口；请切换到「文件服务器房间目录」');
-      addTask('info','下载跳过 [AV] '+f.name+'：音视频管理服务器无房间文件下载接口');
-      return;
-    }
     const blob = await fetchBlob(CFG.fsBase.replace(/\/$/,'') + '/download?path=' + enc(f.path));
     saveBlob(blob, f.name);
     addTask('ok','下载成功 '+f.name+' ('+fmt(blob.size)+')');
   }catch(e){ addTask('err','下载失败 '+f.name+'：'+e.message); toast('下载失败：'+e.message); }
 }
 async function deleteSelected(){
-  const list = [...S.selectedFiles.values()].filter(f=>f.source==='fs');
-  if(!list.length){ toast('仅文件服务器来源支持删除'); return; }
+  const list = [...S.selectedFiles.values()];
+  if(!list.length){ toast('请先选择要删除的文件'); return; }
   if(!confirm('确认删除选中的 '+list.length+' 个文件？')) return;
   let ok=0;
   for(const f of list){
@@ -576,62 +555,51 @@ async function pushSelected(){
   const files = [...S.selectedFiles.values()];
   const guids = [...S.selectedGuids];
   if(!S.groupId || !files.length || !guids.length){ toast('请选择房间、文件与终端'); return; }
+  const fsGuid = S.fsState && S.fsState.sdkGuid;
+  const fsPort = S.fsState && S.fsState.ports && S.fsState.ports.proto;
+  if(!fsGuid || !fsPort){
+    toast('文件服务器未返回 SDK 连接信息，请刷新后重试');
+    addTask('err','无法获取文件服务器 sdkGuid/protoPort');
+    return;
+  }
+  const room = curRoom();
+  const roomDir = roomOf(room);
+  const payloadFiles = files.map(f => ({category:f.category, path:f.name, size:f.size}));
   $('btnPush').disabled = true;
-  const total = files.length * guids.length;
+  const total = guids.length;
   let done = 0, ok = 0;
   progress('pushProgress', 0);
   $('pushStat').textContent = '0/'+total;
-  try{
-    for(const f of files){
-      let path = f.path, category = f.category;
-      if(f.source === 'fs'){
-        // 中转：文件服务器 -> 音视频房间媒体目录
-        const blob = await fetchBlob(CFG.fsBase.replace(/\/$/,'') + '/download?path=' + enc(f.path));
-        const up = await avReq('/api/upload?groupId='+S.groupId+'&category='+enc(category)+'&path='+enc(f.name),
-          {method:'POST', body:blob, headers:{'Content-Type':'application/octet-stream'}, timeout:120000});
-        if(up && up.ok === false) throw new Error('中转上传失败：'+(up.error||'unknown'));
-        path = f.name;
-        addTask('info','已中转至房间媒体目录 '+category+'/'+path);
-      }
-      for(const guid of guids){
-        try{
-          const resp = await avReq('/api/file-command', {
-            method:'POST', headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({kind:'file.command', op:'push', groupId:S.groupId,
-              category, path, targetGuid:guid})});
-          if(resp && resp.ok === false) throw new Error(resp.error || '推送被拒绝');
-          ok++; addTask('ok','推送 '+path+' → '+guid+' 已发起');
-        }catch(e){ addTask('err','推送 '+path+' → '+guid+' 失败：'+e.message); }
-        done++; progress('pushProgress', done/total);
-        $('pushStat').textContent = done+'/'+total;
-      }
-    }
-    toast('推送完成 '+ok+'/'+total+' 个目标');
-    await loadFiles();
-  }catch(e){
-    addTask('err','推送中止：'+e.message);
-    toast('推送中止：'+e.message);
-  }finally{ progress('pushProgress',-1); renderDispatch(); }
+  for(const guid of guids){
+    try{
+      const resp = await avReq('/api/file-command', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({kind:'file.command', op:'fileserver-pull',
+          groupId:S.groupId, roomId:room.roomId, roomDir, targetGuid:guid,
+          fileserverHost:location.hostname, fileserverPort:fsPort,
+          fileserverGuid:fsGuid, files:payloadFiles})});
+      if(resp && resp.ok === false) throw new Error(resp.error || '下发通知被拒绝');
+      ok++;
+      addTask('ok','已通知 '+guid+' 直连文件服务器拉取 '+payloadFiles.length+' 个文件');
+    }catch(e){ addTask('err','通知 '+guid+' 失败：'+e.message); }
+    done++; progress('pushProgress', done/total);
+    $('pushStat').textContent = done+'/'+total;
+  }
+  toast('分发通知完成 '+ok+'/'+total+' 个终端');
+  progress('pushProgress',-1);
+  renderDispatch();
 }
 
 async function loadFiles(){
   const keep = new Map(S.selectedFiles);
-  S.fsFiles = []; S.avFiles = [];
+  S.fsFiles = [];
   if(!S.groupId){ renderFiles(); return; }
   try{
-    if(S.source === 'fs'){
-      const d = await fsReq('/api/tree?root='+rootIndex()+'&path='+enc(curDir()));
-      S.fsFiles = (d.entries||[]).filter(e=>!e.dir).map(e=>({
-        source:'fs', name:e.name, path:curDir()+'/'+e.name, category:S.category, size:e.size,
-        groupId:S.groupId, roomId:curRoom().roomId
-      }));
-    } else {
-      const d = await avReq('/api/files?groupId='+S.groupId+'&category='+enc(S.category));
-      S.avFiles = (Array.isArray(d)?d:[]).map(e=>({
-        source:'av', name:e.path, path:e.path, category:e.category, size:e.size,
-        groupId:e.groupId, roomId:e.roomId
-      }));
-    }
+    const d = await fsReq('/api/tree?root='+rootIndex()+'&path='+enc(curDir()));
+    S.fsFiles = (d.entries||[]).filter(e=>!e.dir).map(e=>({
+      name:e.name, path:curDir()+'/'+e.name, category:S.category, size:e.size,
+      groupId:S.groupId, roomId:curRoom().roomId
+    }));
   }catch(e){ addTask('err','文件列表刷新失败：'+e.message); }
   S.selectedFiles.clear();
   for(const f of currentFiles()) if(keep.has(fileKey(f))) S.selectedFiles.set(fileKey(f), f);
@@ -670,15 +638,8 @@ function connectWs(){
 }
 
 function bind(){
-  $('roomSelect').onchange = e => { S.groupId = Number(e.target.value)||0; S.selectedGuids.clear(); refreshAll(); };
   $('btnRefresh').onclick = ()=>{ refreshAll(); toast('已刷新'); };
   $('btnFileRefresh').onclick = loadFiles;
-  $('sourceTabs').onclick = e => {
-    const t = e.target.closest('.tab'); if(!t)return;
-    S.source = t.dataset.source;
-    $('sourceTabs').querySelectorAll('.tab').forEach(x=>x.classList.toggle('active', x===t));
-    loadFiles();
-  };
   $('catTabs').onclick = e => {
     const t = e.target.closest('.tab'); if(!t)return;
     S.category = t.dataset.cat;
